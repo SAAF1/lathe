@@ -32,7 +32,7 @@ async function request(path, body) {
   return result.value
 }
 
-export function createDesignSystemSheet({ viewport, dock, onClose }) {
+export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }) {
   const host = ui.element('section', 'ds-sheet-host')
   host.id = 'design-system-sheet'
   host.hidden = true
@@ -227,7 +227,7 @@ export function createDesignSystemSheet({ viewport, dock, onClose }) {
       boards.replaceChildren(ui.element('p', 'ds-empty', state.error ?? 'Reading the design system…'))
       return
     }
-    const ctx = { selectedId: state.selected?.id, onSelect: select, onVerdict: setVerdict,
+    const ctx = { onOpenFrame, selectedId: state.selected?.id, onSelect: select, onVerdict: setVerdict,
       modes: state.sheet.foundations?.modes ?? [], allRamps: state.sheet.foundations?.ramps ?? [],
       onUses: item => {
         if (state.selected?.id !== item.id) feedback.clearDraft()

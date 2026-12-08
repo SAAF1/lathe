@@ -1,13 +1,15 @@
-import { execFile, fork } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { execFile, fork, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, realpath } from 'node:fs/promises'
+import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { listenerPids, singleListener } from '../../local-listener.mjs'
-import { candidateList, resolveWebAppRoot } from './setup.mjs'
+import { setTimeout as delay } from 'node:timers/promises'
+export { enclosingProxyRepo } from './repo-config.mjs'
+import { privateRepoState } from './repo-config.mjs'
+import { validateMap } from './map-validate.mjs'
 
 const exec = promisify(execFile)
 const helper = fileURLToPath(new URL('../../local-helper.mjs', import.meta.url))
@@ -19,43 +21,65 @@ export function proxyCommand(url, app, repo) {
     (repo && repo !== app ? ' --repo ' + quote(repo) : '')
 }
 
-async function projectFor(url, app, repo) {
-  const repoRoot = repo && await realpath(repo)
-  if (app) return { appRoot: await realpath(app), repoRoot }
-  let cwd
+export async function listenerRoot(url) {
   try {
-    cwd = (await singleListener(url.port || '80')).cwd
+    const { cwd } = await singleListener(url.port || '80')
     if (cwd === '/' || cwd === await realpath(homedir()) ||
         !['package.json', '.git', 'index.html'].some(name => existsSync(join(cwd, name)))) {
       throw Error('The listening process working directory does not identify a project: ' + cwd)
     }
+    return cwd
   } catch (error) {
-    throw Error(error.message + '\nSpecify the app folder with ' + proxyCommand(url.origin, null, repoRoot))
+    throw Error(error.message + '\nSpecify the app folder with ' + proxyCommand(url.origin, null))
   }
-  const entry = await resolveWebAppRoot(cwd)
-  if (entry.isMonorepo && entry.candidates.length !== 1) {
-    const reason = entry.candidates.length ? candidateList(entry) : 'Could not identify a web app in ' + cwd
-    throw Error(reason + '\nSpecify the app folder with ' + proxyCommand(url.origin, null, repoRoot ?? cwd))
-  }
-  const appRoot = await realpath(entry.appRoot)
-  return { appRoot, repoRoot: repoRoot ?? (cwd !== appRoot ? cwd : undefined) }
 }
 
-export async function launchProxy(url, { app, repo, port, noAi }) {
-  const { appRoot, repoRoot } = await projectFor(url, app, repo)
+export async function launchProxy(url, { entry, state, config, values, port, noAi }) {
+  const { appRoot, repoRoot } = entry
+  const publicUrl = new URL(config.url || 'http://127.0.0.1:' + port)
+  publicUrl.port = String(port)
+  if (Number(url.port || 80) === port) throw Error('The upstream and public proxy must use different ports')
   if ((await listenerPids(port)).length) throw Error('Port ' + port + ' is already in use. Choose another --port.')
-  const id = createHash('sha256').update(appRoot).digest('hex').slice(0, 16)
-  const state = join(process.env.INSPECTOR_STATE_DIR || join(homedir(), '.localhost-inspector'), 'projects', id)
+  const { canvasProject, linkedCanvas } = await import('./canvas.mjs')
+  let canvas = values.canvas ?? await linkedCanvas(appRoot)
+  if (canvas) {
+    canvas = await realpath(canvas)
+    if (!await canvasProject(canvas)) throw Error('Proxy-Canvas requires an initialized canvas')
+    validateMap(JSON.parse(await readFile(join(canvas, 'map.json'), 'utf8')))
+  }
   await mkdir(state, { recursive: true, mode: 0o700 })
   const flags = noAi ? ['--no-ai'] : []
   const target = url.port || '80'
+  // An older monorepo launch used the app folder as its private key. Never
+  // silently fork an existing journal when switching the entry point to its repo.
+  const legacy = privateRepoState(appRoot)
+  if (legacy !== state && existsSync(join(legacy, 'bindings.json'))) {
+    const bindingOrigin = 'http://127.0.0.1:' + target
+    const bindings = JSON.parse(await readFile(join(legacy, 'bindings.json'), 'utf8'))
+    if (bindings[bindingOrigin]?.source === appRoot) throw Error('This app already has an upstream journal in ' + legacy +
+      '. Open the app directory to use it, or reconcile it with the repo state in ' + state + ' before connecting.')
+  }
+  // The helper serializes its own writes. Two helper processes for this binding
+  // would each be able to accept the same revision. OS locks clear on exit.
+  const { DatabaseSync } = await import('node:sqlite')
+  const lock = new DatabaseSync(join(state, 'upstream-' + target + '.lock'))
+  try { lock.exec('BEGIN IMMEDIATE') } catch (error) {
+    lock.close()
+    if (error.errcode !== 5) throw error
+    throw Error('A proxy already owns the helper for upstream port ' + target + '. Use its public URL or stop it before reopening.')
+  }
   const children = new Map()
   const controller = new AbortController()
+  let appProcess, appClosed
   let failure
   const stopped = new Promise(done => controller.signal.addEventListener('abort', done, { once: true }))
   function stop() {
     if (controller.signal.aborted) return
     controller.abort()
+    if (appProcess?.pid) {
+      appProcess.stderr?.destroy()
+      try { process.kill(-appProcess.pid, 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH') throw error }
+    }
     for (const child of children.keys()) child.kill('SIGTERM')
   }
   async function start(file, args, env) {
@@ -78,22 +102,62 @@ export async function launchProxy(url, { app, repo, port, noAi }) {
   }
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, stop)
   try {
-    const bind = [helper, state, 'bind', target, appRoot, ...(repoRoot ? ['--repo', repoRoot] : []), noAi ? '--no-ai' : '--allow-ai']
-    await exec(process.execPath, bind, { signal: controller.signal }).catch(error => {
-      if (!controller.signal.aborted) throw Error(error.stderr?.trim() || error.message)
-    })
+    if (config.start && !(await listenerPids(target)).length) {
+      controller.signal.throwIfAborted()
+      let startStderr = ''
+      appProcess = spawn(config.start, { shell: true, detached: true, cwd: appRoot,
+        env: { ...process.env, PORT: target }, stdio: ['ignore', 'ignore', 'pipe'] })
+      appProcess.stderr?.setEncoding('utf8')
+      appProcess.stderr?.on('data', chunk => { startStderr = (startStderr + chunk).slice(-2000) })
+      appClosed = new Promise(done => {
+        appProcess.once('error', () => { failure = Error('Could not launch the configured start command'); stop() })
+        appProcess.once('close', () => {
+          if (!controller.signal.aborted) {
+            const detail = startStderr.trim().split(/\r?\n/).slice(-5).join('\n')
+            failure = Error('The configured start command exited' + (detail ? ':\n' + detail : ''))
+            stop()
+          }
+          done()
+        })
+      })
+      const deadline = Date.now() + 45000
+      while (!controller.signal.aborted) {
+        if ((await listenerPids(target)).length) break
+        if (Date.now() >= deadline) throw Error('The start command did not listen on upstream port ' + target + ' within 45 seconds')
+        await delay(200)
+      }
+    }
+    controller.signal.throwIfAborted()
+    const bind = [helper, state, 'bind', target, appRoot, ...(repoRoot !== appRoot ? ['--repo', repoRoot] : []), noAi ? '--no-ai' : '--allow-ai']
+    // Distinct upstreams in one repo share bindings.json during setup.
+    const registry = new DatabaseSync(join(state, 'bindings.lock'))
+    try {
+      registry.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE')
+      await exec(process.execPath, bind, { signal: controller.signal }).catch(error => {
+        if (!controller.signal.aborted) throw Error(error.stderr?.trim() || error.message)
+      })
+    } finally { registry.close() }
     controller.signal.throwIfAborted()
     const listening = await start(helper, [state, 'serve', ...flags], { ...process.env, INSPECTOR_HELPER_PORT: '0' })
-    const host = await start(proxy, ['--target', target, '--state', state, '--helper-port', String(listening.port),
-      '--listen', String(port), '--listen-host', '127.0.0.1', ...flags])
-    console.log(JSON.stringify({ ok: true, mode: 'proxy', url: host.origin, port, targetUrl: url.origin, appRoot,
-      reused: false, editingPosture: { aiFallback: noAi ? 'disabled' : 'allowed', directSourceWrite: 'disabled' } }))
+    const allowDirectWrite = Boolean(values['allow-direct-write'])
+    const helperPort = String(listening.port)
+    const host = canvas ? await start(fileURLToPath(new URL('./serve.mjs', import.meta.url)),
+      ['--proxy', appRoot, String(port), canvas], { ...process.env, INSPECTOR_PROXY_URL: publicUrl.origin,
+        INSPECTOR_UPSTREAM_PORT: target, INSPECTOR_CANVAS_HELPER_STATE: state, INSPECTOR_HELPER_PORT: helperPort,
+        INSPECTOR_NO_AI: noAi ? '1' : '0', INSPECTOR_ALLOW_DIRECT_WRITE: allowDirectWrite ? '1' : '0',
+        INSPECTOR_SKIP_CAPTURE: '1', INSPECTOR_STORYBOOK_URLS: JSON.stringify(config.storybook ?? null) })
+      : await start(proxy, ['--target', target, '--state', state, '--helper-port', helperPort,
+        '--listen', String(port), '--listen-host', publicUrl.hostname, ...(allowDirectWrite ? ['--allow-direct-write'] : []), noAi ? '--no-ai' : '--allow-ai'])
+    console.log(JSON.stringify({ ok: true, mode: canvas ? 'proxy-canvas' : 'proxy',
+      url: canvas ? host.origin + '/__inspector-flow/' : host.origin, ...(canvas && { canvas }), port, targetUrl: url.origin, appRoot,
+      reused: false, editingPosture: { aiFallback: noAi ? 'disabled' : 'allowed', directSourceWrite: allowDirectWrite ? 'allowed' : 'disabled' } }))
     await stopped
   } catch (error) {
     if (!controller.signal.aborted) throw error
   } finally {
     stop()
-    await Promise.all(children.values())
+    await Promise.all([...children.values(), appClosed])
+    lock.close()
     for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, stop)
   }
   if (failure) throw failure

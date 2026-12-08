@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { photoRoute, readPhotoFile } from './component-photo-files.mjs'
+import { createComponentPreviews } from './design-system-previews.mjs'
 import { lazyReviewContext } from './review-context-summary.mjs'
 import { addDesignSystemComment, buildDesignSystemSheet, designSystemGuidance, refreshSheetVerdicts, setDesignSystemVerdict } from './design-system-verdicts.mjs'
 import { canvasVariants } from './canvas.mjs'
@@ -44,11 +46,19 @@ function sameOriginJson(request, origin) {
 }
 
 // attachPreviews (design-system-previews.mjs) adds live component previews to the sheet a client reads.
-export function createReviewApi(canvasDir, getRows = () => canvasVariants(canvasDir), appRoot, { attachPreviews } = {}) {
+export function createReviewApi(canvasDir, getRows = () => canvasVariants(canvasDir), appRoot, { attachPreviews = createComponentPreviews() } = {}) {
   const lazyContext = lazyReviewContext(canvasDir, getRows)
-  const withPreviews = sheet => attachPreviews ? attachPreviews(sheet) : sheet
+  const withPreviews = sheet => attachPreviews(sheet, canvasDir)
   let cachedSheet = null
   return async function handleReviewApi(request, response, origin, route, url) {
+    if (route.startsWith(photoRoute)) {
+      if (request.method !== 'GET') return reply(response, 405, { ok: false, error: 'Method not allowed' })
+      const image = await readPhotoFile(canvasDir, route.slice(photoRoute.length)).catch(() => null)
+      if (!image) return reply(response, 404, { ok: false, error: 'Component photo missing' })
+      response.writeHead(200, { 'content-type': 'image/webp', 'x-content-type-options': 'nosniff',
+        'cache-control': 'private, max-age=31536000, immutable' }).end(image)
+      return
+    }
     if (['api/design-system', 'api/design-system/verdict', 'api/design-system/comment'].includes(route)) {
       const read = route === 'api/design-system'
       if (request.method !== (read ? 'GET' : 'POST')) return reply(response, 405, { ok: false, error: 'Method not allowed' })

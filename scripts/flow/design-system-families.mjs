@@ -70,8 +70,10 @@ export function familyFrame(frame, ctx) {
   if (frame.direct !== null) meta.append(usesButton(primary, ctx, frame.direct + ' direct ' + (frame.direct === 1 ? 'use' : 'uses')), files)
   else if (members.length > 1) meta.textContent = plural(family.uses, 'use') + files + ' · ' + members.length + ' parts'
   else meta.append(usesButton(primary, ctx, plural(family.uses, 'use')), files)
-  const withPreview = members.find(item => item.preview) && (primary.preview ? primary : members.find(item => item.preview))
-  const preview = withPreview && previewBlock(withPreview, { family: members.length > 1 })
+  const live = item => item.preview && item.preview.source !== 'capture'
+  const withPreview = (live(primary) && primary) || members.find(live) ||
+    (primary.preview && primary) || members.find(item => item.preview)
+  const preview = withPreview && previewBlock(withPreview, { family: members.length > 1, onOpenFrame: ctx.onOpenFrame })
   card.dataset.preview = preview ? withPreview.preview.source : 'none'
   card.append(meta, tags(primary, ctx, card.dataset.preview))
   // A package primitive such as Root names its package; local files need no file chip.

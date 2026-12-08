@@ -9,15 +9,25 @@ export function loopbackUrl(input) {
   return url
 }
 
-export async function probeCanvas(origin, signal = AbortSignal.timeout(1500)) {
+export async function probeCanvas(origin, signal = AbortSignal.timeout(1500), allowAlias = true) {
   const url = origin + flowPath
   const response = await fetch(url + 'map.json', {
     headers: probeHeaders, redirect: 'manual', signal,
   })
-  if (response.status === 404 && new URL(origin).hostname === 'localhost' &&
+  if (allowAlias && response.status === 404 && new URL(origin).hostname === 'localhost' &&
       response.headers.get('x-inspector-canonical-host') === '127.0.0.1') {
     await response.body?.cancel()
-    return probeCanvas(origin.replace('://localhost', '://127.0.0.1'), signal)
+    return probeCanvas(origin.replace('://localhost', '://127.0.0.1'), signal, false)
+  }
+  const canonicalHost = response.headers.get('x-inspector-canonical-host')
+  if (allowAlias && response.status === 307 && ['127.0.0.1', 'localhost'].includes(canonicalHost)) {
+    const canonical = new URL(url)
+    canonical.hostname = canonicalHost
+    // Follow the known same-port loopback alias once, never an app redirect.
+    if (canonical.origin !== origin && response.headers.get('location') === canonical.href + 'map.json') {
+      await response.body?.cancel()
+      return probeCanvas(canonical.origin, signal, false)
+    }
   }
   if (response.status !== 200 || !response.headers.get('content-type')?.includes('application/json')) {
     await response.body?.cancel()

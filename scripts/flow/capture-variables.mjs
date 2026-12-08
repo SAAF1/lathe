@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { launchBrowser } from './browser-launch.mjs'
+import { discoverComponentCatalog } from '../../component-catalog.mjs'
 import { standaloneAuditCatalog } from '../../token-policy.mjs'
 import { captureContext, verifyCaptureState } from './capture-previews.mjs'
 
@@ -13,11 +14,15 @@ export async function prepareAuditCapture(repo) {
   const catalogs = await standaloneAuditCatalog(repo)
   const scripts = await Promise.all(modules.map(name =>
     readFile(new URL('../../extension/' + name + '.js', import.meta.url), 'utf8')))
-  return { catalogs, scripts }
+  // The desktop photo pass also needs marker-only and non-configurable visual roots.
+  const { definitions } = await discoverComponentCatalog(repo, { includeVisualRoots: true }).catch(() => ({ definitions: [] }))
+  const photoRoots = definitions.map(({ source, name, markers }) => ({ source, name, markers,
+    fileHash: createHash('sha256').update(join(repo, source)).digest('hex') }))
+  return { catalogs, scripts, photoRoots }
 }
 
 export async function createAuditCapture(context, repo, prepared) {
-  const { catalogs, scripts } = prepared ?? await prepareAuditCapture(repo)
+  const { catalogs, scripts, photoRoots } = prepared ?? await prepareAuditCapture(repo)
   // Keep the scanner's namespace local to this disposable capture session.
   await context.addInitScript({ content: `(() => {
     const window = { LocalhostInspector: {} };
@@ -32,14 +37,16 @@ export async function createAuditCapture(context, repo, prepared) {
       return scan
     }, { info: { id: frame.route, label: frame.label, frameId: frame.id }, catalogs })
     // SPA navigation may have occurred between the earlier check and the scan.
-    return await verifyCaptureState(page, frame, origin) ? result : null
+    return await verifyCaptureState(page, frame, origin) ? { ...result, photoRoots } : null
   }
 }
 
 export function compactAuditScans(scans) {
   const seenZero = new Set()
-  return scans.map(scan => ({
-    ...scan,
+  // All routes use the same source catalog. Keep a single copy for standalone photo capture.
+  const photoRoots = scans.find(scan => scan.photoRoots)?.photoRoots
+  return scans.map(({ photoRoots: _roots, ...scan }, index) => ({
+    ...scan, ...(index === 0 && photoRoots ? { photoRoots } : {}),
     entries: (scan.entries ?? []).filter(entry => {
       if (entry.occurrences?.length) return true
       if (seenZero.has(entry.id)) return false

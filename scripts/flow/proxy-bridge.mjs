@@ -43,6 +43,8 @@ async function mountProxyInspector() {
   await window.phaseAInspectorReady
 }
 
-void mountProxyInspector().catch(error => {
+if (window.parent !== window && new URL(import.meta.url).searchParams.has('canvas')) {
+  await import('./preview-wheel.mjs')
+} else void mountProxyInspector().catch(error => {
   console.warn('Localhost Inspector proxy bridge failed to mount:', error?.message || error)
 })

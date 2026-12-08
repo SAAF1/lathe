@@ -9,7 +9,7 @@ let nextKey = 0
 let savedAppHost = null
 let activeDock = null
 
-export const provenance = { storybook: 'Storybook', vite: 'Vite live', none: 'No preview' }
+export const provenance = { storybook: 'Storybook', vite: 'Vite live', capture: 'In-app photo', none: 'No preview' }
 
 export function resetEmptyPreviews() {
   for (const frame of frames.values()) delete frame.dataset.empty
@@ -72,7 +72,28 @@ export function restoreAppInspector(dock) {
 }
 
 // The preview of one frame: the family's parts page when there is one, else the item's own frames.
-export function previewBlock(item, { family = false } = {}) {
+export function previewBlock(item, { family = false, onOpenFrame } = {}) {
+  if (item?.preview?.source === 'capture') {
+    const { imageUrl, width, height, frameId, frameLabel } = item.preview
+    const block = ui.element('div', 'ds-preview ds-photo')
+    const image = ui.element('img')
+    image.loading = 'lazy'
+    image.decoding = 'async'
+    image.alt = item.name
+    image.width = width
+    image.height = height
+    image.onerror = () => hideEmptyPreview(block)
+    image.src = imageUrl
+    const link = ui.element('button', 'ds-uses')
+    link.type = 'button'
+    link.textContent = 'Seen on ' + frameLabel
+    link.onclick = event => {
+      event.stopPropagation()
+      onOpenFrame(frameId)
+    }
+    block.append(image, link)
+    return block
+  }
   if (!item?.preview?.frames?.length) return null
   const shown = family && item.preview.family ? [item.preview.family] : item.preview.frames
   const keys = shown.map(frame => item.id + '\n' + frame.url)
@@ -151,6 +172,10 @@ function markEmpty(frame) {
   if (slot) slot.hidden = true
   const block = slot?.closest('.ds-preview')
   if (!block || [...block.querySelectorAll('.ds-preview-frame')].some(other => !other.hidden)) return
+  hideEmptyPreview(block)
+}
+
+function hideEmptyPreview(block) {
   block.hidden = true
   const card = block.closest('.ds-frame')
   card?.setAttribute('data-preview', 'none')

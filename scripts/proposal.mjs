@@ -6,6 +6,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
 import { pathToFileURL } from 'node:url'
 import { applyMergedChanges, candidateFiles, commitTree, directoryId, files, git, inside, snapshot, validatePath } from './proposal-source.mjs'
 import { checkAcceptance, checkRefresh, checkSavedVariantEdits } from './proposal-journal.mjs'
@@ -76,14 +77,14 @@ export function createProposal(sourceRoot, proposalDir, canvasTarget) {
   return initializeProposal(sourceRoot, proposalDir, true, canvasTarget)
 }
 
-async function resolveCanvasTarget(directory, activeUrl) {
+export async function resolveCanvasTarget(directory, activeUrl) {
   const { canvasProject } = await import('./flow/canvas.mjs')
   const canvas = realpathSync(directory)
   if (!await canvasProject(canvas)) throw Error('Expected an initialized canvas.')
   const map = JSON.parse(readFileSync(join(canvas, 'map.json'), 'utf8'))
   const active = new URL(activeUrl, map.origin)
   if (active.origin !== map.origin) {
-    if (active.protocol !== 'http:' || active.hostname !== '127.0.0.1' || !active.port || active.username || active.password)
+    if (active.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(active.hostname) || !active.port || active.username || active.password)
       throw Error('Expected the active local workspace URL.')
     const url = new URL('/__inspector-flow/map.json?previewOrigins=on-demand', active.origin)
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2500) })
@@ -99,7 +100,7 @@ async function resolveCanvasTarget(directory, activeUrl) {
   return { directory: canvas, context, origin: active.origin, id: randomUUID() }
 }
 
-export async function publishProposal(directory, label, section, note, contextFile) {
+export async function publishProposal(directory, label, section, note, contextFile, build) {
   const proposalDir = realpathSync(directory)
   const record = readProposal(proposalDir)
   const { canvasTarget } = record
@@ -120,7 +121,7 @@ export async function publishProposal(directory, label, section, note, contextFi
   const context = proposalContext(map, undefined, canvasTarget.context)
   const { addSourceVariant } = await import('./flow/canvas.mjs')
   await addSourceVariant(canvasTarget.directory, canvasTarget.id, context.frame, label, context.page,
-    record.appRoot, section, note, contextPayload)
+    record.appRoot, section, note, contextPayload, { proposal: record, build })
   const url = new URL(reviewUrl(canvasTarget.origin ?? map.origin, { ...context, expanded: true }))
   const hash = new URLSearchParams(url.hash.slice(1))
   hash.set('variant', canvasTarget.id)
@@ -258,13 +259,14 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       ])
       record = { ...proposal, screenSource, styles, authoringGuidance }
     }
-    else if (command === 'publish' && (args.length === 4 || (args.length === 6 && args[4] === '--context'))) {
-      record = await publishProposal(args[0], args[1], args[2], args[3], args[5])
+    else if (command === 'publish' && args.length >= 4) {
+      const options = parseArgs({ args: args.slice(4), options: { context: { type: 'string' }, build: { type: 'string' } } }).values
+      record = await publishProposal(...args.slice(0, 4), options.context, options.build && JSON.parse(options.build))
     }
     else if (command === 'status' && args.length === 1) record = proposalStatus(...args)
     else if (command === 'refresh' && args.length === 2) record = await refreshProposal(...args)
     else if (command === 'accept' && args.length === 1) record = await acceptProposal(...args)
-    else throw Error('Usage: proposal.mjs create APP NEW_DIRECTORY [--canvas CANVAS ACTIVE_URL] | publish PROPOSAL LABEL SECTION NOTE [--context FILE] | status PROPOSAL | refresh PROPOSAL NEW_DIRECTORY | accept PROPOSAL')
+    else throw Error('Usage: proposal.mjs create APP NEW_DIRECTORY [--canvas CANVAS ACTIVE_URL] | publish PROPOSAL LABEL SECTION NOTE [--context FILE] [--build JSON] | status PROPOSAL | refresh PROPOSAL NEW_DIRECTORY | accept PROPOSAL')
     console.log(JSON.stringify(record, null, 2))
   } catch (error) {
     console.error(error.message)

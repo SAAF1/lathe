@@ -3,11 +3,9 @@
 import { readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-const allowed = new Set(('load check colorCatalog spacingCatalog textStyleCatalog fontFamilyCatalog variablesCatalog ' +
-  'save saveTextStyleDefinition saveButtonSize saveComponentProperty saveSharedPadding savePairedPadding saveSelectionPaint saveStroke ' +
-  'saveTextStyle saveCornerRadii saveFlexLayout saveGap setPreviewVisibility removeEdit undo reset resetAll').split(' '))
+import { helperClient } from './helper-client.mjs'
 
-export async function canvasHelper(canvas, project, origin, configured) {
+export async function canvasHelper(canvas, project, origin, configured, options) {
   const marker = join(canvas, 'paired-helper.local.json')
   const optional = path => readFile(path, 'utf8').then(JSON.parse).catch(error => {
     if (error.code !== 'ENOENT') throw error
@@ -34,24 +32,11 @@ export async function canvasHelper(canvas, project, origin, configured) {
     if (standalone) throw Error('This canvas already has standalone edits. Reconcile them before connecting another journal.')
     await writeFile(marker, JSON.stringify({state, id: binding.id, origin}), {flag:'wx', mode:0o600})
   }
+  const forward = helperClient(state, binding, options)
   return {
     async handle(message) {
       if (message.type === 'ping') return true
-      if (!allowed.has(message.type)) throw Error('Unsupported canvas operation')
-      const key = (await readFile(join(state, 'pairing-key'), 'utf8')).trim()
-      const response = await fetch('http://127.0.0.1:5188/inspector', {
-        method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
-        body: JSON.stringify({ ...message, origin, expectedBindingId: binding.id }),
-        signal: AbortSignal.timeout(message?.type === 'undoSourceSnapshot' ? 50_000 : 5000),
-      }).catch(() => { throw Error('The paired Inspector helper is offline. Restart it and reload to edit.') })
-      const result = await response.json()
-      if (!response.ok) throw Object.assign(Error(result.error || 'The paired Inspector rejected this change'), {code:result.code})
-      if (result.value && typeof result.value === 'object') {
-        delete result.value.file
-        // Screen captures need the extension; this client can only save edits.
-        delete result.value.visualEvidence
-      }
-      return result.value
+      return forward(message)
     },
   }
 }

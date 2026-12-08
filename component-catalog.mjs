@@ -250,7 +250,7 @@ export function componentContracts(source, file, onContract, resolveImport, insp
   return result
 }
 
-export async function discoverComponentCatalog(root, { includeMarkerOnly = false, officialDirs = [] } = {}) {
+export async function discoverComponentCatalog(root, { includeMarkerOnly = false, includeVisualRoots = false, officialDirs = [] } = {}) {
   const previous = caches.get(root) ?? new Map(), next = new Map(), skippedFiles = []
   const resolveType = createComponentTypeResolver(root)
   const prefixes = officialDirs.map(dir => dir.replace(/^\.\/|\/+$/g, '') + '/')
@@ -288,7 +288,7 @@ export async function discoverComponentCatalog(root, { includeMarkerOnly = false
   const counts = new Map()
   for (const item of all) for (const marker of item.markers) counts.set(marker, (counts.get(marker) ?? 0) + 1)
   const definitions = all
-    .filter(item => item.fields.length || (includeMarkerOnly && !item.exportedVisualOnly) || (prefixes.length && isOfficial(item.source)))
+    .filter(item => includeVisualRoots || item.fields.length || (includeMarkerOnly && !item.exportedVisualOnly) || (prefixes.length && isOfficial(item.source)))
     .map(item => ({
       ...item,
       markers: item.markers.filter(marker => counts.get(marker) === 1),

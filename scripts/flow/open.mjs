@@ -9,16 +9,11 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { probeCanvas, loopbackUrl } from './canvas-probe.mjs'
 import { validateMap } from './map-validate.mjs'
-import { launchProxy, proxyCommand, quote } from './open-proxy.mjs'
-import { candidateList, detectProjectEntry } from './setup.mjs'
+import { enclosingProxyRepo, launchProxy, listenerRoot, proxyCommand, quote } from './open-proxy.mjs'
+import { loadRepoConfig } from './repo-config.mjs'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
 const hash = path => createHash('sha256').update(path).digest('hex')
-function proxyInstructions(app, repoRoot) {
-  throw Error('Start the app normally, then replace <port> with its listening port and run:\n' +
-    proxyCommand('http://localhost:<port>', app, repoRoot))
-}
-
 function ready(host, canvas, reused) {
   console.log(JSON.stringify({ ok: true, mode: host.mode, url: host.url,
     port: Number(new URL(host.url).port || 80), canvas, reused, editingPosture: host.editingPosture }))
@@ -50,7 +45,12 @@ async function openUrl(target, values) {
     try {
       const host = await probeCanvas(origin, signal)
       signal.throwIfAborted()
-      if (host) return ready(host, null, true)
+      if (host) {
+        if ((values.canvas && host.canvasId !== hash(await realpath(values.canvas))) ||
+            (values.app && host.project !== hash(await realpath(resolve(values.repo || '.', values.app)))))
+          throw Error('The running canvas belongs to a different project or canvas.')
+        return ready(host, null, true)
+      }
       lastError = null
       break
     } catch (error) {
@@ -58,8 +58,22 @@ async function openUrl(target, values) {
       if (networkCause(error).code !== 'ECONNREFUSED') break
     }
   }
-  if (lastError) throw Error(probeError(lastError, url.host))
-  return launchProxy(url, { app: values.app, repo: values.repo, port: listenPort(values), noAi: disableAi(values) })
+  if (values.upstream !== undefined && Number(values.upstream) !== Number(port))
+    throw Error('The positional upstream URL and --upstream must name the same port')
+  const canStart = lastError && networkCause(lastError).code === 'ECONNREFUSED' && (values.repo || values.app)
+  if (lastError && !canStart) throw Error(probeError(lastError, url.host))
+  const inferredApp = values.repo || values.app ? undefined : await listenerRoot(url)
+  const root = values.repo ?? await enclosingProxyRepo(values.app ?? inferredApp)
+  const app = values.app ? (values.repo ? values.app : resolve(values.app)) : undefined
+  const detectedApp = inferredApp && inferredApp !== root ? inferredApp : undefined
+  const loaded = await loadRepoConfig(root, { ...values, app, upstream: port }, { proxy: true, detectedApp })
+  if (lastError && !loaded.config.start) throw Error(probeError(lastError, url.host))
+  return openProxy(url, loaded, values)
+}
+
+function openProxy(url, loaded, values) {
+  const port = listenPort({ port: values.port ?? (loaded.config.url && new URL(loaded.config.url).port) })
+  return launchProxy(url, { ...loaded, values, port, noAi: disableAi(values) })
 }
 
 function listenPort(values) {
@@ -80,21 +94,29 @@ function installCommand(entry) {
 
 async function run() {
   const { positionals, values } = parseArgs({ allowPositionals: true, options: {
+    url: { type: 'string' }, upstream: { type: 'string' }, start: { type: 'string' },
+    storybook: { type: 'string', multiple: true }, build: { type: 'string' }, api: { type: 'string' },
+    'approve-commands': { type: 'boolean' }, 'allow-direct-write': { type: 'boolean' },
     app: { type: 'string' }, repo: { type: 'string' }, canvas: { type: 'string' }, port: { type: 'string' }, 'allow-ai': { type: 'boolean' },
   } })
   if (positionals.length !== 1) throw Error('Usage: open <app-dir | url> [--app <dir>] [--repo <dir>] [--canvas <dir>] [--port <port>] [--allow-ai]')
+  if (values.build) values.build = JSON.parse(values.build)
+  if (/^\s*[\[{]/.test(values.api ?? '')) values.api = JSON.parse(values.api)
   const [target] = positionals
   if (/^\w+:\/\//.test(target)) return openUrl(target, values)
   const root = await realpath(target)
   if (root === resolve(repo) || (existsSync(join(root, 'scripts/flow/serve.mjs')) &&
     existsSync(join(root, 'extension/manifest.json')))) throw Error('To open the Inspector study run npm run open -- designs/shadcn-admin, or npm run preview:study to rebuild previews.')
-  const entry = await detectProjectEntry(root)
-  if (entry.candidates.length > 1) throw Error(candidateList(entry) +
-    '\nOpen a listed app directory, or attach to the running app with ' + proxyCommand('http://localhost:<port>', null, root))
+  const repoRoot = values.repo ? await realpath(values.repo) : root
+  const loaded = await loadRepoConfig(repoRoot, { ...values, app: values.app ?? (repoRoot === root ? undefined : root) })
+  const { config, entry } = loaded
   if (!['vite', 'vite-plus'].includes(entry.bundler)) {
-    console.error('Detected bundler: ' + entry.bundler)
-    proxyInstructions(entry.appRoot, root)
+    if (!config.upstream) throw Error(JSON.stringify({ ok: false, missing: ['upstream'],
+      detected: { app: entry.appRelative, bundler: entry.bundler },
+      message: 'Detected bundler: ' + entry.bundler + '. Set upstream or attach with ' + proxyCommand('http://localhost:<port>', entry.appRoot, entry.repoRoot) }))
+    return openProxy(new URL('http://127.0.0.1:' + config.upstream), loaded, values)
   }
+  if (config.url || config.upstream) throw Error('url and upstream are proxy-mode slots. To proxy a running app, pass its loopback URL.')
   if (!entry.hasNodeModules) throw Error('Missing node_modules. Run ' + installCommand(entry))
   const port = listenPort(values)
   const origin = 'http://127.0.0.1:' + port
@@ -129,7 +151,9 @@ async function run() {
     }
     if (stopping) return
     child = spawn(process.execPath, [join(repo, 'scripts/flow/serve.mjs'), '--source', project, String(port), canvas], {
-      stdio: ['ignore', 2, 2], env: { ...process.env, INSPECTOR_NO_AI: noAi ? '1' : '0', INSPECTOR_SKIP_CAPTURE: '1' },
+      stdio: ['ignore', 2, 2], env: { ...process.env, INSPECTOR_NO_AI: noAi ? '1' : '0',
+        INSPECTOR_ALLOW_DIRECT_WRITE: values['allow-direct-write'] ? '1' : '0',
+        INSPECTOR_SKIP_CAPTURE: '1', INSPECTOR_STORYBOOK_URLS: JSON.stringify(config.storybook ?? null) },
     })
     closed = new Promise((done, fail) => { child.once('error', fail); child.once('close', done) })
     const deadline = Date.now() + 45000

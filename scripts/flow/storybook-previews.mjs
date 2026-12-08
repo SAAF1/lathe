@@ -1,6 +1,6 @@
 import { posix as path } from 'node:path'
 
-const localHttpUrl = /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:[/?#]|$)/i
+const localHttpUrl = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i
 
 export function validateStorybookOrigin(url) {
   const input = String(url)
@@ -75,8 +75,9 @@ export function matchStorybookPreviews(components, stories) {
   const matches = new Map(), seen = new Set()
   const identity = c => c.familyId ?? c.id
   for (const story of stories) {
-    if (seen.has(story.id)) continue
-    seen.add(story.id)
+    const key = story.iframeUrl || story.id
+    if (seen.has(key)) continue
+    seen.add(key)
     const title = story.componentName.toLowerCase()
     const titled = c => c.name.toLowerCase() === title || c.definitionName?.toLowerCase() === title
     const origin = sourcePath(story.componentPath), colocated = sourcePath(story.importPath)

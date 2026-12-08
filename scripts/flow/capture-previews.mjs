@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { launchBrowser } from './browser-launch.mjs'
+import { createPhotoCapture } from './component-photos.mjs'
 import { locateTrigger } from './discover.mjs'
 import { contentOverflow, framePresets, growToContents } from './frame-view.mjs'
 import { flowRoute, observePage } from './page-state.mjs'
@@ -100,6 +101,7 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
   const previews = {}
   const gaps = []
   try {
+    const photos = chosenPresets.some(([name]) => name === 'desktop') && await createPhotoCapture(output, frames).catch(() => null)
     const work = []
     const isScreenshotOnly = frame => frame.reopenable === false || Boolean(frame.theme && frame.theme !== 'light') || Boolean(frame.edgeState)
     for (const [preset, size] of chosenPresets) {
@@ -171,6 +173,11 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
               const hugSharp = await capture(page, encoder, output, hug)
               Object.assign(variants[preset], { hug, hugSharp, height: expandedHeight })
             }
+            // Scrolling to off-screen components happens only after both frame pictures are safe.
+            if (preset === 'desktop' && photos) {
+              const verify = () => verifyCaptureState(page, frame, origin)
+              await photos.capture(page, encoder, frame, { width, height }, verify).catch(() => {})
+            }
           } catch (error) {
             if (!previews[frame.id]?.[preset]?.fixed || stage === 'hug') {
               gaps.push({
@@ -189,6 +196,7 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
     const file = join(output, 'previews.json')
     await writeFile(file + '.tmp', JSON.stringify(previews))
     await rename(file + '.tmp', file)
+    if (photos) await photos.publish().catch(error => console.warn('Component photo index unavailable:', error.message))
     console.log('Responsive previews:', Object.values(previews).reduce((count, variants) => count + Object.values(variants).filter(view => view.fixed).length, 0),
       'of', work.length, 'states', gaps.length ? JSON.stringify(gaps) : '')
   } finally { await context.close() }

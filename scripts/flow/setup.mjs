@@ -125,16 +125,17 @@ async function detectBundler(dir, pkg) {
   return config || ['next', 'parcel', 'webpack', 'vite'].find(name => deps[name])
 }
 
-export async function detectProjectEntry(repoRoot) {
-  const workspace = await resolveWebAppRoot(repoRoot)
-  const { appRoot, repoRoot: root } = workspace
+export async function detectProjectEntry(repoRoot, selectedApp, detected) {
+  const workspace = detected ?? await resolveWebAppRoot(repoRoot)
+  const root = workspace.repoRoot
+  const appRoot = selectedApp ?? workspace.appRoot
   const appPkg = await readJson(join(appRoot, 'package.json'))
   const rootPkg = appRoot === root ? appPkg : await readJson(join(root, 'package.json'))
   const bundler = await detectBundler(appRoot, appPkg) ||
     (appRoot !== root && await detectBundler(root, rootPkg)) || 'unknown'
   const hasModules = async dir => (await stat(join(dir, 'node_modules')).catch(() => null))?.isDirectory()
   const hasNodeModules = Boolean(await hasModules(appRoot) || (appRoot !== root && await hasModules(root)))
-  return { ...workspace, bundler, hasNodeModules, packageManager: rootPkg?.packageManager ?? appPkg?.packageManager }
+  return { ...workspace, appRoot, appRelative: relative(root, appRoot) || '.', bundler, hasNodeModules, packageManager: rootPkg?.packageManager ?? appPkg?.packageManager }
 }
 
 async function countStateSuites(appRoot) {

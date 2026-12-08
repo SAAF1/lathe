@@ -157,7 +157,14 @@ async function captureNow({ origin, mapRoot, route, frameId }) {
       const previewsPath = join(mapRoot, 'previews.json')
       const existing = await readFile(previewsPath, 'utf8').then(JSON.parse).catch(() => null)
       if (existing && typeof existing === 'object') {
-        for (const [id, desktop] of updatedPreviews) existing[id] = { desktop }
+        for (const [id, desktop] of updatedPreviews) {
+          const previous = existing[id] && typeof existing[id] === 'object' ? existing[id] : {}
+          const fixedView = previous.desktop && typeof previous.desktop === 'object' ? previous.desktop : {}
+          // Only the fixed desktop tiers were recaptured. A previous 2× fixed image
+          // or hidden-control status cannot describe the new capture.
+          const { sharp: _sharp, unavailable: _unavailable, ...retained } = fixedView
+          existing[id] = { ...previous, desktop: { ...retained, ...desktop } }
+        }
         const tmp = previewsPath + '.tmp'
         await writeFile(tmp, JSON.stringify(existing))
         await rename(tmp, previewsPath)

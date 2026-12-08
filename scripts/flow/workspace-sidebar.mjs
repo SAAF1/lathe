@@ -171,7 +171,12 @@ export function connectSidebar({ data, dock, getFrame, selectedRoute, livePage, 
   const coverageFooter = createCoverageFooter(ui, data)
   // With a connected app, the Variables destination becomes the Design System Sheet.
   const designSystem = data.designSystem
-    ? createDesignSystemSheet({ viewport: document.querySelector('#viewport'), dock, onClose: onCloseDesignSystem })
+    ? createDesignSystemSheet({ viewport: document.querySelector('#viewport'), dock, onClose: onCloseDesignSystem,
+      onOpenFrame(id) {
+        show('File')
+        if (document.body.hasAttribute('data-expanded')) onOpenOutline('frame:' + id)
+        else navigate(id)
+      } })
     : null
   pane.append(header, reviewPane, split, panel.element)
   // Variables mode keeps the same divider: Design system sources above, their Layers tree below.

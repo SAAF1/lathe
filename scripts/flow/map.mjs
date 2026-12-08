@@ -4,6 +4,7 @@ import { launchBrowser } from './browser-launch.mjs'
 import { locateTrigger, observePage, routeTopology } from './discover.mjs'
 import { captureContext, capturePreviews, encodeThumb } from './capture-previews.mjs'
 import { validateMap, validateRoute } from './map-validate.mjs'
+import { isAuthRoute } from './replay.mjs'
 import { flowRoute } from './page-state.mjs'
 import { createAuditCapture, prepareAuditCapture, writeAudit } from './capture-variables.mjs'
 import { captureEdgeStates, captureThemeSweeps, resolveSessionOptions } from './map-sweeps.mjs'
@@ -62,6 +63,7 @@ const workspace = await resolveWebAppRoot(repo)
 const appRoot = workspace.appRoot
 const topology = await routeTopology(appRoot)
 const candidates = topology.routes
+const listedPages = new Set(candidates.map(path => path.replace(/\/$/, '') || '/'))
 const queue = []
 const scheduled = new Map()
 const frames = []
@@ -76,7 +78,8 @@ const allowedRoutes = onlyRoutes?.length ? new Set(onlyRoutes.map(r => flowRoute
 function schedule(targetUrl) {
   const address = new URL(targetUrl, start)
   if (address.origin !== start.origin || address.username || address.password ||
-      /\/(?:api|logout|sign-out|delete|remove|approve|reject|submit|purchase|checkout|confirm)(?:[\/_-]|$)/i.test(address.pathname) ||
+      /\/(?:api|logout|sign-out|delete|remove|reject|submit|purchase)(?:[\/_-]|$)/i.test(address.pathname) ||
+      (/\/(?:approve|checkout|confirm)(?:[\/_-]|$)/i.test(address.pathname) && !listedPages.has(address.pathname.replace(/\/$/, '') || '/')) ||
       /\.[a-z\d]{2,6}$/i.test(address.pathname)) return null
   const route = flowRoute(address)
   if (address.hash && !route.endsWith(address.hash)) return null
@@ -245,6 +248,7 @@ try {
       const actual = flowRoute(new URL(page.url()))
       const targetRoute = actual
       if (actual !== route) {
+        if (isAuthRoute(actual)) gaps.push({ route, reason: 'Redirected to ' + new URL(page.url()).pathname })
         if (claimedRoutes.has(actual)) return
         if (!scheduled.has(actual)) scheduled.set(actual, scheduled.get(route) ?? scheduled.size)
       }
@@ -257,7 +261,7 @@ try {
       const baseline = { surfaces: observed.surfaces, surfacesKey: JSON.stringify(observed.surfaces), theme: await readThemeFlags(page), storage }
       const base = await capture(page, targetRoute, observed.heading, [], observed.surfaces, observed.heading)
       frameForRoute.set(targetRoute, base.id)
-      if (actual !== route) frameForRoute.set(route, base.id)
+      if (actual !== route && !isAuthRoute(actual)) frameForRoute.set(route, base.id)
       try {
         const scan = await timed('audit', () => audit(page, base, start.origin))
         if (!scan) throw Error('Page changed during audit')
@@ -351,7 +355,8 @@ try {
     const pkg = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'))
     if (typeof pkg.name === 'string' && pkg.name.trim()) projectName = pkg.name.trim()
   } catch { /* The mapped project may have no package manifest. */ }
-  const capturedStatic = topology.staticRoutes.filter(r => frameForRoute.has(r.replace(/\/$/, '') || '/')).length
+  const capturedPages = new Set(frames.map(frame => frame.route))
+  const capturedStatic = topology.staticRoutes.filter(r => capturedPages.has(r.replace(/\/$/, '') || '/')).length
   const coverage = {
     router: topology.router, appRelative: workspace.appRelative,
     staticRoutesTotal: topology.staticRoutes.length, staticRoutesCaptured: capturedStatic,

@@ -1,3 +1,5 @@
+import { withSourcePreview } from './source-preview.mjs'
+import { copyComponentPhotos } from './component-photo-files.mjs'
 import { cp, link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile, lstat } from 'node:fs/promises'
 import { statSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -20,7 +22,7 @@ const missing = error => { if (error.code !== 'ENOENT') throw error }
 async function projectBinding(project) {
   const source = await realpath(project)
   const id = createHash('sha256').update(source).digest('hex')
-  return join(process.env.INSPECTOR_CANVAS_HOME || join(homedir(), '.localhost-inspector', 'canvases'), id + '.json')
+  return join(process.env.INSPECTOR_CANVAS_HOME || join(process.env.INSPECTOR_STATE_DIR || join(homedir(), '.localhost-inspector'), 'canvases'), id + '.json')
 }
 
 export async function linkedCanvas(project) {
@@ -63,6 +65,7 @@ async function initCanvas(directory, map, project) {
     for (const name of await readdir(root)) {
       if (name !== 'map.json' && captureFile.test(name)) await cp(join(root, name), join(stage, name))
     }
+    await copyComponentPhotos(root, stage)
     await writeFile(join(stage, 'map.json'), JSON.stringify(parsed, null, 2))
     await mkdir(join(stage, 'variants'))
     await writeFile(join(stage, marker), JSON.stringify({ version: 1 }))
@@ -134,7 +137,7 @@ async function resolveManifestContext(value, baseDir) {
   return readFile(resolve(baseDir, value), 'utf8')
 }
 
-async function addFlow(directory, id, anchor, preview, manifest, source, config) {
+async function addFlow(directory, id, anchor, preview, manifest, source, config, build) {
   const manifestDir = dirname(resolve(manifest))
   const { section, steps, context: flowContext } = await json(manifest)
   if (typeof section !== 'string' || !section.trim() || !Array.isArray(steps) || !steps.length)
@@ -155,27 +158,17 @@ async function addFlow(directory, id, anchor, preview, manifest, source, config)
   }))
   const raw = await resolveManifestContext(flowContext, manifestDir)
   const hasContext = raw !== undefined || Object.keys(stepContexts).length > 0
-  const publish = output => add(directory, id, anchor, section, output, entries[0].route, source, section, undefined, entries,
+  const publish = (output, app = source) => add(directory, id, anchor, section, output, entries[0].route, app, section, undefined, entries,
     hasContext ? { raw, steps: stepContexts } : undefined)
   if (preview) await publish(preview)
-  else await withSourcePreview(source, config, 'inherit', publish)
+  else await withSourcePreview(source, config, 'inherit', publish, { build })
 }
 
-async function withSourcePreview(source, config, stdio, save) {
-  const stage = await mkdtemp(join(tmpdir(), 'inspector-flow-build-'))
-  try {
-    const output = join(stage, 'preview')
-    const builder = fileURLToPath(new URL('./build-table-preview.mjs', import.meta.url))
-    execFileSync(process.execPath, [builder, source, output, ...(config ? [config] : [])], { stdio })
-    await save(output)
-  } finally { await rm(stage, { recursive: true, force: true }) }
-}
-
-export async function addSourceVariant(directory, id, anchor, label, route, source, section, note, context) {
+export async function addSourceVariant(directory, id, anchor, label, route, source, section, note, context, options) {
   validateRoute(route)
   if (context?.raw !== undefined) validateContextInput(context.raw)
-  await withSourcePreview(source, undefined, ['ignore', 2, 2], output =>
-    add(directory, id, anchor, label, output, route, source, section, note, undefined, context))
+  await withSourcePreview(source, undefined, ['ignore', 2, 2], (output, app) =>
+    add(directory, id, anchor, label, output, route, app, section, note, undefined, context), options)
 }
 
 async function attachSource(directory, id, source) {
@@ -278,9 +271,10 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   else if (command === 'bind' && args.length === 2) await bindCanvas(...args)
   else if (command === 'attach-source' && args.length === 3) await attachSource(...args)
   else if (command === 'add-flow' && args[3] === '--from-source') {
+    const build = args.at(-2) === '--build' ? JSON.parse(args.splice(-2)[1]) : undefined
     const [directory, id, anchor, , source, manifest, config] = args
     if (!manifest || args.length > 7) throw Error('Expected --from-source APP_ROOT MANIFEST_JSON [VITE_CONFIG]')
-    await addFlow(directory, id, anchor, null, manifest, source, config)
+    await addFlow(directory, id, anchor, null, manifest, source, config, build)
   }
   else if (command === 'add-flow' && (args.length === 5 || args.length === 6)) await addFlow(...args)
   else if (command === 'context' || command === 'section' || command === 'marks') {

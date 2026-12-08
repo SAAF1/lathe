@@ -139,4 +139,13 @@ test('URL attach refuses an unidentified cwd and lists ambiguous workspace apps 
   assert.equal((await message(ready.url, 'check')).id.length, 36)
   await launcher.stop()
   assert.deepEqual(await listenerPids(ready.port), [])
+  // A server already running inside one monorepo app attaches without --app while keeping repo-root state.
+  await mkdir(join(root, '.git'), { recursive: true })
+  const appServer = await start(t, ['-e', server, '0', '127.0.0.1', '0'], { cwd: app })
+  const inferred = await start(t, [open, 'http://localhost:' + appServer.line, '--port', temporary.line], { env })
+  const inferredReady = JSON.parse(inferred.line)
+  assert.equal(inferredReady.appRoot, app)
+  await inferred.stop()
+  await appServer.stop()
+  assert.deepEqual(await listenerPids(inferredReady.port), [])
 })

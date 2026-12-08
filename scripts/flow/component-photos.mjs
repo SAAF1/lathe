@@ -1,0 +1,86 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { inspectPhotoRoots } from './component-photo-roots.mjs'
+
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+
+async function atomicWrite(path, bytes) {
+  const tmp = path + '.' + randomUUID() + '.tmp'
+  try {
+    await writeFile(tmp, bytes, { flag: 'wx' })
+    await rename(tmp, path)
+  } finally { await rm(tmp, { force: true }) }
+}
+
+export async function createPhotoCapture(output, frames) {
+  const root = await realpath(output)
+  const directory = join(root, 'component-previews')
+  const audit = await readFile(join(root, 'audit.json'), 'utf8').then(JSON.parse).catch(() => null)
+  const definitions = audit?.scans?.find(scan => scan.photoRoots)?.photoRoots ?? []
+  const slots = new Map(definitions.flatMap(def => def.markers.map(slot => [slot, def])))
+  const photos = new Map()
+  const order = new Map(frames.map((frame, i) => [frame.id, i]))
+  const preferExisting = (key, frame) => order.get(photos.get(key)?.frameId) <= order.get(frame.id)
+  function resolveIdentity({ file, source, name, slot }) {
+    if (source && name) return { source, name }
+    if (file && name) {
+      const path = (file.startsWith('file://') ? fileURLToPath(file) : file).replaceAll('\\', '/').replace(/^\.\//, '')
+      // A project-relative JSX source is self-identifying, including in older maps.
+      // Absolute debug paths must match the mapped project's file, never just its basename.
+      const relative = !path.startsWith('/') && !path.includes(':') && !path.split('/').includes('..') &&
+        /\.[cm]?[jt]sx?$/.test(path)
+      const digest = relative ? null : hash(path)
+      const def = relative ? { source: path, name } : definitions.find(def => def.name === name && def.fileHash === digest)
+      const marked = slots.get(slot)
+      if (marked && (marked.name !== def?.name || marked.source !== def?.source)) return null
+      return def
+    }
+    return slots.get(slot)
+  }
+  async function capture(page, encoder, frame, viewport, verify) {
+    await page.setViewportSize(viewport)
+    if (!await verify()) return
+    const inspection = await page.evaluateHandle(inspectPhotoRoots)
+    try {
+      const evidence = await inspection.evaluate(({ candidates }) => candidates.map(c => c.evidence))
+      for (const [index, entry] of evidence.entries()) {
+        try {
+          const def = resolveIdentity(entry)
+          if (!def) continue
+          const key = JSON.stringify([def.source, def.name])
+          if (preferExisting(key, frame)) continue
+          await inspection.evaluate(async ({ candidates }, i) => {
+            candidates[i].node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+          }, index)
+          const box = await inspection.evaluate((probe, i) => probe.box(i), index)
+          if (!box || !await verify()) continue
+          const png = await page.screenshot({ clip: box, scale: 'device', animations: 'disabled', timeout: 3000 })
+          const after = await inspection.evaluate((probe, i) => probe.box(i), index)
+          if (JSON.stringify(box) !== JSON.stringify(after) || !await verify()) continue
+          const base64 = await encoder.evaluate(async data => {
+            const image = new Image()
+            image.src = 'data:image/png;base64,' + data
+            await image.decode()
+            const canvas = document.createElement('canvas')
+            canvas.width = image.width
+            canvas.height = image.height
+            canvas.getContext('2d').drawImage(image, 0, 0)
+            return canvas.toDataURL('image/webp', .94).split(',')[1]
+          }, png.toString('base64'))
+          const bytes = Buffer.from(base64, 'base64')
+          const image = hash(bytes) + '.webp'
+          await mkdir(directory, { recursive: true })
+          if (await realpath(directory) !== directory) throw Error('Invalid component preview directory')
+          await atomicWrite(join(directory, image), bytes)
+          if (preferExisting(key, frame)) continue
+          photos.set(key, { image, width: png.readUInt32BE(16) / 2, height: png.readUInt32BE(20) / 2,
+            frameId: frame.id, frameLabel: frame.label, route: frame.route, source: def.source, componentName: def.name })
+        } catch { /* A detached, obscured or unencodable element has no verified photo. */ }
+      }
+    } finally { await inspection.dispose() }
+  }
+  return { capture, publish: () => atomicWrite(join(root, 'component-previews.json'), JSON.stringify([...photos.values()])) }
+}

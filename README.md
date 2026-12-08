@@ -43,16 +43,48 @@ npm run open -- designs/shadcn-admin
 | Command | What it does |
 |---|---|
 | `npm run open -- http://localhost:<port> [--app <dir>]` | Attaches to any running local HTTP app through an extension-free loopback proxy. Pass `--app <dir>` if Lathe cannot auto-detect one app folder, and `--repo <dir>` for monorepo roots. |
-| `npm run open -- <vite-app-dir>` | Opens a Vite app directly on the Flow Canvas (for example `npm run open -- designs/shadcn-admin`). |
+| `npm run open -- <app-dir>` | Opens a Vite app on the Flow Canvas or launches a configured non-Vite proxy app (for example `npm run open -- designs/shadcn-admin`). |
 | `npm run doctor -- <url> [--screenshot <path>]` | Verifies the live app, Inspector attachment, and Command-click selection in headless Chromium. Use `npm run --silent doctor -- <url>` for JSON output. |
 | `npm run preview:study` | Rebuilds and serves the bundled `designs/shadcn-admin` study canvas. |
 | `npm run dev:extension` | Launches the disposable Chrome extension development fixture on macOS. |
 
 **Safe defaults:**
-- `open` listens only on `127.0.0.1` (default port `5485`; override with `--port`).
+- `open` uses port `5485` by default (`--port` overrides it). Use `--canvas <dir>` to open an initialized saved canvas, or bind one once with `node scripts/flow/canvas.mjs bind <canvas-dir> <app-dir>`.
+- A proxy with a bound canvas serves the multi-screen workspace at `/__inspector-flow/` and the standalone app at `/`, sharing one verified upstream journal and helper. A proxy without a canvas opens the standalone app. A Vite directory without a canvas opens a temporary workspace.
 - **AI fallback is disabled by default.** Pass `--allow-ai` only if you explicitly want bounded AI fallback.
-- **Direct source writes are disabled by default in proxy mode.** Edits save to a local reversible JSON journal under `~/.localhost-inspector/projects/`.
+- **Direct source writes are disabled by default in proxy mode.** Edits save to a local reversible JSON journal in the opened repo's private state folder under `~/.localhost-inspector/projects/`.
 - Use an upstream app port from `1024` to `65535` (other than the extension helper's default port `5188`). Press `Ctrl-C` to stop cleanly.
+
+### Configure a repo once (`inspector.config.json`)
+
+Run `npm run open -- <repo-dir>`. Slots resolve individually in strict order: **CLI flags → private repo config → committed `inspector.config.json` → app auto-detection.**
+
+```json
+{
+  "app": "apps/web",
+  "url": "http://localhost:1234",
+  "upstream": 1235,
+  "start": "npm run dev"
+}
+```
+
+| Slot | Meaning |
+| --- | --- |
+| `app` | App directory relative to the opened repo. Omit for a detected single app. |
+| `url` | Public HTTP proxy origin. Use the hostname and port the browser already uses for login. Default: `http://127.0.0.1:5485`. |
+| `upstream` | Separate port for the real app and its HMR WebSocket. A positional app URL supplies this on attach. |
+| `start` | Optional foreground command run in `app` when the upstream port is free. Lathe sets `PORT` and waits up to 45 seconds for the listener. |
+| `storybook` | One local HTTP Storybook URL or an array of URLs for the Design System Sheet. |
+| `build` | Static export for frozen non-Vite Variants, e.g. `{"command":"npm run build:mock","output":"dist"}` (`output` relative to `app`). |
+| `api` | Reserved local API configuration. Accepts a string, array of strings, or object. |
+
+Use `--app`, `--url`, `--upstream`, `--start`, `--storybook`, `--build`, or `--api` to override any slot (repeat `--storybook` for multiple URLs and quote JSON values). Private overrides live in `config.json` under `~/.localhost-inspector/projects/<repo-id>/` (`INSPECTOR_STATE_DIR` overrides the base directory). Keep committed paths relative, addresses on loopback, and omit credentials. Any committed `start` or `build` command requires one-time local approval (`--approve-commands`); approval binds to the command text and app directory (not later edits inside `package.json` scripts), and changing either requires fresh approval.
+
+| Support tier | Boundary |
+| --- | --- |
+| Supported local host | macOS plain HTTP, a verified local listener, and Chromium. Vite has a native canvas; non-Vite proxies support HTTP/WebSocket forwarding, multi-screen Canvas editing, 2× component photos, sketches, and Feedback. |
+| App-specific qualification | Verify the app's login flow, CSP script policy, and HMR client at the public URL. Direct source writes (`--allow-direct-write`) and AI fallback (`--allow-ai`) are opt-in. |
+| Outside current support | Linux, Windows, HTTPS/Docker hosting, SSR-only static Variants (use screenshot review), and generalized React 19 component-prop editing on proxy apps. |
 
 ---
 

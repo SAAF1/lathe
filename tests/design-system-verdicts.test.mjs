@@ -234,12 +234,20 @@ test('component previews attach matching Storybook stories, Vite specimen pages,
   const origin = 'http://127.0.0.1:' + storybook.address().port
   const { createComponentPreviews } = await import('../scripts/flow/design-system-previews.mjs')
   const specimenSpec = () => ({ groups: [{ components: [{ source: 'src/components/ui/select.tsx', name: 'Select' }] }] })
+  const frame = { id: 'frame-1', label: 'Catalog', route: '/catalog' }
+  await save('canvas/map.json', JSON.stringify({ frames: [frame] }))
+  await save('canvas/component-previews.json', JSON.stringify(['Button', 'Select'].map(componentName => ({
+    image: 'a'.repeat(64) + '.webp', width: 120, height: 32, frameId: frame.id, frameLabel: frame.label,
+    route: frame.route, source: 'src/components/ui/' + componentName.toLowerCase() + '.tsx', componentName,
+  }))))
   const read = async options => {
-    const sheet = await createComponentPreviews({ specimenSpec, ...options })(await buildDesignSystemSheet(join(dir, 'canvas'), join(dir, 'app')))
+    const sheet = await createComponentPreviews({ specimenSpec, ...options })(await buildDesignSystemSheet(join(dir, 'canvas'), join(dir, 'app')), join(dir, 'canvas'))
     return { sheet, item: name => sheet.sections.flatMap(section => section.items).find(item => item.name === name) }
   }
 
-  const live = await read({ storybookUrl: origin })
+  const live = await read({ storybookUrl: origin, specimenSpec: () => ({ groups: [
+    ...specimenSpec().groups, { components: [{ source: 'src/components/ui/button.tsx', name: 'Button' }] },
+  ] }) })
   assert.deepEqual(live.item('Button').preview, { source: 'storybook',
     frames: [{ label: 'Primary', url: origin + '/iframe.html?id=ui-button--primary&viewMode=story' }] })
   assert.equal(live.item('CardHeader').preview.frames[0].url, origin + '/iframe.html?id=ui-card--default&viewMode=story',
@@ -252,6 +260,6 @@ test('component previews attach matching Storybook stories, Vite specimen pages,
 
   const offline = await read({ storybookUrl: 'http://127.0.0.1:9' })
   assert.match(offline.sheet.previewSources.storybook.error, /index\.json/)
-  assert.equal(offline.item('Button').preview, undefined)
+  assert.equal(offline.item('Button').preview.source, 'capture')
   assert.equal(offline.item('Select').preview.source, 'vite', 'Vite specimens remain when Storybook is offline')
 })

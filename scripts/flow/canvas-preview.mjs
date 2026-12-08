@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
 import { readFile, readdir, stat } from 'node:fs/promises'
-import { extname, join, resolve, sep } from 'node:path'
+import { extname, join, relative, resolve, sep } from 'node:path'
 import { handleVariantInspector, variantJournal } from './variant-journal.mjs'
 import { variantCatalogs } from './variant-catalogs.mjs'
 import { overviewMinimum } from './variant-window.mjs'
@@ -17,13 +17,26 @@ export const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/ja
 export async function readBuiltAsset(root, path, resident = false) {
   let file = resolve(root, '.' + path)
   if (!file.startsWith(root + sep) && file !== root) throw Error('Invalid asset')
-  if (!extname(path) && !(await stat(file).catch(() => null))?.isFile()) file = join(root, 'index.html')
+  let directoryBase = ''
+  if (!extname(path)) {
+    const item = await stat(file).catch(() => null)
+    if (item?.isDirectory() && (await stat(join(file, 'index.html')).catch(() => null))?.isFile()) {
+      // Canvas routes omit the trailing slash. Keep document-relative assets
+      // anchored to the exported directory without changing the journal route.
+      if (file !== root && !path.endsWith('/')) directoryBase = '/' + relative(root, file).split(sep).map(encodeURIComponent).join('/') + '/'
+      file = join(file, 'index.html')
+    } else if (!item?.isFile()) {
+      file = file !== root && !path.endsWith('/') && (await stat(file + '.html').catch(() => null))?.isFile() ? file + '.html' : join(root, 'index.html')
+    }
+  }
   let data = await readFile(file)
   const type = types[extname(file)] ?? 'application/octet-stream'
   if (type === 'text/html') {
     const residency = resident ? '<script type="module" src="' + flowPath + 'live-residency.mjs?preview"></script>' : ''
     const script = residency + '<script type="module" src="' + flowPath + 'preview-wheel.mjs"></script>'
-    data = data.toString().replace(/^(\s*<!doctype[^>]*>)?/i, prefix => prefix + script)
+    const html = data.toString()
+    const base = directoryBase && !/<base[\s>]/i.test(html) ? '<base href="' + directoryBase + '">' : ''
+    data = html.replace(/^(\s*<!doctype[^>]*>)?/i, prefix => prefix + base + script)
   }
   return { data, type }
 }

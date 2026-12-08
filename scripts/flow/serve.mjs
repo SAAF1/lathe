@@ -26,12 +26,13 @@ import { readBuiltAsset, savedPreviewFrames, types } from './canvas-preview.mjs'
 const args = process.argv.slice(2)
 // An optional loopback Storybook supplies story previews for Design System Sheet components.
 const storybookFlag = args.indexOf('--storybook')
-const storybookUrl = storybookFlag >= 0 ? args.splice(storybookFlag, 2)[1] : process.env.INSPECTOR_STORYBOOK_URL || null
+const storybookUrl = storybookFlag >= 0 ? args.splice(storybookFlag, 2)[1] : JSON.parse(process.env.INSPECTOR_STORYBOOK_URLS || 'null') || process.env.INSPECTOR_STORYBOOK_URL || null
+const proxyMode = args[0] === '--proxy'
 const sourceMode = args[0] === '--source'
 const journeyMode = args[0] === '--journey'
 const suiteMode = args[0] === '--suite'
 const recordedMode = journeyMode || suiteMode
-const [builtApp, port, mapDirectory, compareFlag, otherPort, ...extra] = args.slice(sourceMode || recordedMode ? 1 : 0)
+const [builtApp, port, mapDirectory, compareFlag, otherPort, ...extra] = args.slice(proxyMode || sourceMode || recordedMode ? 1 : 0)
 if (!builtApp || !/^\d+$/.test(port ?? '') || (recordedMode && mapDirectory) || (storybookFlag >= 0 && !storybookUrl)) {
   throw Error('Usage: node scripts/flow/serve.mjs [--source] APP_DIRECTORY PORT [MAP_DIRECTORY] [--storybook URL] or --journey|--suite DIRECTORY PORT')
 }
@@ -44,10 +45,21 @@ if (comparison && (!['--original-port', '--proposal-port'].includes(compareFlag)
     Number(port) === Number(otherPort) || extra.length)) {
   throw Error('Expected MAP_DIRECTORY followed by --proposal-port PORT or --original-port PORT.')
 }
+const proxyOrigin = proxyMode ? new URL(process.env.INSPECTOR_PROXY_URL) : null
+if (proxyMode && (!process.env.INSPECTOR_CANVAS_HELPER_STATE || !process.env.INSPECTOR_HELPER_PORT ||
+    proxyOrigin.protocol !== 'http:' || proxyOrigin.port !== port || !process.env.INSPECTOR_UPSTREAM_PORT))
+  throw Error('Use npm run open to start a paired Proxy-Canvas with its configured public and upstream ports.')
+const upstreamPort = proxyMode && Number(process.env.INSPECTOR_UPSTREAM_PORT)
+const helperOptions = {
+  helperPort: Number(process.env.INSPECTOR_HELPER_PORT || 5188),
+  noAi: process.env.INSPECTOR_NO_AI !== '0',
+  allowDirectWrite: process.env.INSPECTOR_ALLOW_DIRECT_WRITE === '1',
+}
 const appRoot = resolve(builtApp)
 const mapRoot = recordedMode ? null : mapDirectory ? resolve(mapDirectory) : await linkedCanvas(appRoot)
 const durableCanvas = !recordedMode && await canvasProject(mapRoot)
-const sourceProjectId = sourceMode && createHash('sha256').update(await realpath(appRoot)).digest('hex')
+if (proxyMode && !durableCanvas) throw Error('Proxy-Canvas requires an initialized canvas')
+const sourceProjectId = (sourceMode || proxyMode) && createHash('sha256').update(await realpath(appRoot)).digest('hex')
 const canvasId = mapRoot && createHash('sha256').update(mapRoot).digest('hex')
 let warnedLegacyRoutes = false
 const previewOriginSession = randomUUID()
@@ -72,7 +84,7 @@ function queueNewVariantPreviews(variants) {
     seenVariants.add(item.id)
   }
 }
-const editor = durableCanvas && comparison?.role !== 'proposal' && (await canvasHelper(mapRoot, appRoot, 'http://127.0.0.1:' + port, process.env.INSPECTOR_CANVAS_HELPER_STATE) || variantJournal(mapRoot, 'original', {
+const editor = durableCanvas && comparison?.role !== 'proposal' && (await canvasHelper(mapRoot, appRoot, 'http://127.0.0.1:' + (upstreamPort || port), process.env.INSPECTOR_CANVAS_HELPER_STATE, helperOptions) || variantJournal(mapRoot, 'original', {
   seed: 'inspector-state.json', catalogs: variantCatalogs(mapRoot, { canvas: mapRoot, sourceRoot: appRoot }), sourceRoot: sourceMode ? appRoot : undefined,
 }))
 
@@ -245,7 +257,7 @@ function workspaceAsset(path, request, response) {
 }
 
 async function serve(request, response) {
-  const origin = 'http://127.0.0.1:' + port
+  const origin = proxyOrigin?.origin || 'http://127.0.0.1:' + port
   if (request.headers.host !== new URL(origin).host) {
     if (request.headers.host === 'localhost:' + port && request.url === flowPath + 'map.json')
       response.setHeader('X-Inspector-Canonical-Host', '127.0.0.1')
@@ -381,9 +393,9 @@ async function serve(request, response) {
         }
         if (editor) map.canvasId = canvasId
         if (deferOrigins) {
-          response.setHeader('X-Inspector-Host', sourceMode ? 'vite-canvas' : 'built-canvas')
+          response.setHeader('X-Inspector-Host', proxyMode ? 'proxy-canvas' : sourceMode ? 'vite-canvas' : 'built-canvas')
           response.setHeader('X-Inspector-Canvas', canvasId)
-          if (sourceMode) response.setHeader('X-Inspector-Project', sourceProjectId)
+          if (sourceProjectId) response.setHeader('X-Inspector-Project', sourceProjectId)
           response.setHeader('X-Inspector-AI', process.env.INSPECTOR_NO_AI === '1' ? 'disabled' : 'allowed')
         }
         if (editor) map.recordedFlows = await canvasRecordedFlows(mapRoot).catch(() => [])
@@ -481,6 +493,13 @@ if (sourceMode) {
   })
   await server.listen()
   console.log('Inspector project preview listening on ' + port)
+} else if (proxyMode) {
+  const { startProxyHost } = await import('./proxy-host.mjs')
+  const proxy = await startProxyHost({ listenHost: proxyOrigin.hostname, listenPort: Number(port),
+    targetPort: upstreamPort, stateDir: process.env.INSPECTOR_CANVAS_HELPER_STATE,
+    canvasRequest: handleRequest, ...helperOptions })
+  process.send?.({ origin: proxy.origin })
+  console.log('Inspector proxy canvas listening on ' + proxy.origin)
 } else {
   createServer(handleRequest).listen(Number(port), '127.0.0.1', () => console.log((recordedMode ? 'Recorded tests' : 'Flow fixture') + ' listening on ' + port))
 }
