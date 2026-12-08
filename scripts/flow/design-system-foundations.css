@@ -1,0 +1,85 @@
+/* Foundations of the Design System Sheet (inside its shadow root): Colors, Typography and Spacing. */
+.ds-color-card, .ds-type-panel {
+  box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 16px 18px 18px;
+  border-radius: 12px; background: var(--ds-frame); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+.ds-color-card-title { margin: 0 0 4px; font-size: 13px; line-height: 18px; font-weight: 600; }
+
+/* Base ramps: one strip per ramp with its step numbers */
+.ds-ramps-card { width: 560px; }
+.ds-ramps { display: flex; flex-direction: column; gap: 8px; }
+.ds-ramp { display: grid; grid-template-columns: minmax(64px, 112px) minmax(0, 1fr); align-items: center; gap: 12px; }
+.ds-ramp-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-ramp-strip { display: flex; min-width: 0; border-radius: 7px; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.1); }
+.ds-ramp-step {
+  position: relative; flex: 1 1 0; min-width: 24px; height: 36px; padding: 0 0 3px; border: 0; cursor: pointer;
+  display: flex; align-items: flex-end; justify-content: center;
+}
+.ds-ramp-step[data-selected] { box-shadow: inset 0 0 0 2px var(--li-active); }
+.ds-ramp-label {
+  padding: 0 3px; border-radius: 3px; background: color-mix(in srgb, var(--ds-frame) 80%, transparent);
+  color: var(--li-text); font-size: 9.5px; line-height: 13px; font-variant-numeric: tabular-nums;
+}
+
+/* Base color → Semantic tokens: one card per mode, two aligned columns */
+.ds-semantic-card { width: 600px; gap: 0; }
+.ds-color-head, .ds-color-row { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; }
+.ds-color-head { padding: 0 0 8px; color: var(--li-muted); font-size: 11px; font-weight: 500; border-bottom: 1px solid var(--li-border); }
+.ds-color-row { align-items: center; padding: 10px 0; border-bottom: 1px solid var(--li-border); }
+.ds-color-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.ds-base { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ds-base-swatch { flex: none; width: 32px; height: 32px; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12); }
+.ds-base-text { display: flex; flex-direction: column; min-width: 0; }
+.ds-base-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-base-value { color: var(--li-muted); font: 10.5px/14px ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-base-value:empty { display: none; }
+.ds-semantic-pills { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.ds-semantic-pill {
+  position: relative; display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border: 1px solid var(--li-border);
+  border-radius: 6px; background: var(--li-field); cursor: pointer; font: 11px/16px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.ds-semantic-pill:hover { border-color: color-mix(in srgb, var(--li-text) 30%, transparent); }
+.ds-semantic-pill[data-selected], .ds-chart-swatch[data-selected] { border-color: var(--li-active); box-shadow: 0 0 0 1px var(--li-active); }
+.ds-semantic-pill:is([data-bucket], [data-new])::before { content: ""; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--ds-new); }
+.ds-semantic-pill[data-bucket="use"]::before { background: var(--ds-use); }
+.ds-semantic-pill[data-bucket="phase-out"]::before { background: var(--ds-out); }
+.ds-semantic-pill[data-bucket="decide-later"]::before { background: var(--ds-later); }
+.ds-semantic-pill[data-bucket="ignore"]::before { background: var(--li-muted); }
+
+/* Chart palette */
+.ds-chart-card { width: fit-content; min-width: 280px; }
+.ds-chart-strip { display: flex; align-items: flex-end; gap: 8px; }
+.ds-chart-mode { width: 44px; color: var(--li-muted); font-size: 11px; align-self: center; }
+.ds-chart-swatch {
+  display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px; border: 1px solid transparent;
+  border-radius: 8px; background: transparent; cursor: pointer;
+}
+.ds-chart-block { width: 48px; height: 32px; border-radius: 6px; box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12); }
+.ds-chart-name { color: var(--li-muted); font: 10px/13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+/* Typography and Spacing */
+.ds-type-panel { width: 760px; }
+.ds-panel-head { display: flex; align-items: baseline; gap: 6px; }
+.ds-color-count { color: var(--li-muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.ds-family-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.ds-family, .ds-type-row, .ds-space {
+  position: relative; min-width: 0; padding: 0; border: 1px solid var(--li-border); border-radius: 8px;
+  background: var(--ds-frame); text-align: left; cursor: pointer;
+}
+.ds-family:hover, .ds-type-row:hover, .ds-space:hover { border-color: color-mix(in srgb, var(--li-text) 30%, transparent); }
+.ds-family[data-selected], .ds-type-row[data-selected], .ds-space[data-selected] { border-color: var(--li-active); box-shadow: 0 0 0 1px var(--li-active); }
+.ds-family { display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 10px; }
+.ds-family-sample { font-size: 28px; line-height: 36px; overflow-wrap: anywhere; }
+.ds-family-text, .ds-type-label, .ds-space-label { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ds-family-name, .ds-type-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-family-meta, .ds-type-meta, .ds-type-family, .ds-space-name {
+  color: var(--li-muted); font-size: 10.5px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ds-type-list { display: flex; flex-direction: column; gap: 6px; }
+.ds-type-row { display: grid; grid-template-columns: minmax(120px, 200px) minmax(0, 1fr); align-items: center; gap: 16px; padding: 12px; }
+.ds-type-sample { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--li-text); }
+.ds-family .ds-chip, .ds-type-row .ds-chip, .ds-space .ds-chip { position: absolute; top: 6px; right: 6px; }
+.ds-space-strip { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.ds-space { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 72px; padding: 10px; }
+.ds-space-bar { display: block; height: 24px; border-radius: 3px; background: color-mix(in srgb, var(--ds-new) 55%, transparent); }
+.ds-space-value { font-weight: 600; font-variant-numeric: tabular-nums; }

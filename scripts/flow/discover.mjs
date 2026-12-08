@@ -1,0 +1,156 @@
+import { opendir, readFile, stat } from 'node:fs/promises'
+import { join, relative, sep } from 'node:path'
+
+const skippedDirs = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '.next', '.git', 'public'])
+const pageFile = /^page\.[jt]sx?$/
+const codeFile = /\.[cm]?[jt]sx?$/
+const testFile = /(?:\.d|\.stories|\.test|\.spec|\.browser\.test)\.[jt]sx?$/
+const surfacePattern = /<((?:Alert)?Dialog|Modal|Sheet|Drawer|Popover|DropdownMenu|ContextMenu|CommandDialog|Tabs)\b|<dialog\b|\bpopover=/g
+const staticLinkPattern = /\b(?:to|href)\s*=\s*['"`](\/[^'"`$?#\s]*)/g
+
+async function exists(path) {
+  return Boolean(await stat(path).catch(() => null))
+}
+
+async function walkFiles(root, dir, predicate, out = []) {
+  if (!(await exists(dir))) return out
+  for await (const item of await opendir(dir)) {
+    if (item.name.startsWith('.') || skippedDirs.has(item.name)) continue
+    const full = join(dir, item.name)
+    if (item.isDirectory()) await walkFiles(root, full, predicate, out)
+    else if (item.isFile() && predicate(item.name, full)) out.push(full)
+  }
+  return out
+}
+
+function normalizeRoute(path) {
+  const clean = ('/' + path.replace(/^\/+|\/+$/g, '')).replace(/\/+/g, '/')
+  return clean === '' ? '/' : clean
+}
+
+function nextSegmentsToRoute(relDir) {
+  const parts = relDir.split(sep).filter(Boolean).filter(part => !/^\([^)]+\)$/.test(part))
+  const mapped = parts.map(part => {
+    const catchAll = /^\[\[\.\.\.([^\]]+)\]\]$|^\[\.\.\.([^\]]+)\]$/.exec(part)
+    if (catchAll) return '$' + (catchAll[1] || catchAll[2])
+    const dyn = /^\[([^\]]+)\]$/.exec(part)
+    return dyn ? '$' + dyn[1] : part
+  })
+  return normalizeRoute(mapped.join('/'))
+}
+
+async function tanstackRoutes(root) {
+  const source = await readFile(join(root, 'src/routeTree.gen.ts'), 'utf8').catch(() => '')
+  if (!source) return null
+  const routes = [...new Set(Array.from(source.matchAll(/^\s+fullPath:\s*['"]([^'"]+)['"]/gm), match => match[1]))].sort()
+  return routes.length ? { router: 'tanstack-router', routes } : null
+}
+
+async function nextAppRoutes(root) {
+  for (const base of ['app', 'src/app']) {
+    const dir = join(root, base)
+    if (!(await exists(dir))) continue
+    const pages = await walkFiles(root, dir, name => pageFile.test(name))
+    if (!pages.length) continue
+    const routes = [...new Set(pages.map(file => nextSegmentsToRoute(relative(dir, join(file, '..')))))].sort()
+    return { router: 'next-app', routes }
+  }
+  return null
+}
+
+async function nextPagesRoutes(root) {
+  for (const base of ['pages', 'src/pages']) {
+    const dir = join(root, base)
+    if (!(await exists(dir))) continue
+    const files = await walkFiles(root, dir, (name, full) => {
+      const rel = relative(dir, full)
+      return codeFile.test(name) && !testFile.test(name) && !name.startsWith('_') && !rel.startsWith('api' + sep)
+    })
+    if (!files.length) continue
+    const routes = [...new Set(files.map(file => {
+      const rel = relative(dir, file).replace(codeFile, '').replace(/(?:^|\/)index$/, '')
+      return nextSegmentsToRoute(rel)
+    }))].sort()
+    return { router: 'next-pages', routes }
+  }
+  return null
+}
+
+async function reactRouterRoutes(root) {
+  const srcDir = (await exists(join(root, 'src'))) ? join(root, 'src') : root
+  const files = await walkFiles(root, srcDir, name => codeFile.test(name) && !testFile.test(name))
+  const found = new Set()
+  for (const file of files) {
+    const info = await stat(file).catch(() => null)
+    if (!info || info.size > 512 * 1024) continue
+    const text = await readFile(file, 'utf8')
+    if (!text.includes('react-router') && !text.includes('<Route')) continue
+    for (const match of text.matchAll(/<Route\b[^>]*\bpath\s*=\s*['"]([^'"]+)['"]/g)) {
+      const raw = match[1].trim()
+      if (!raw || raw === '*') continue
+      found.add(normalizeRoute(raw.replace(/:([a-zA-Z0-9_]+)/g, '$$$1')))
+    }
+    if (text.includes('createBrowserRouter') || text.includes('createMemoryRouter') || text.includes('useRoutes')) {
+      for (const match of text.matchAll(/\bpath\s*:\s*['"](\/[^'"]*)['"]/g)) {
+        const raw = match[1].trim()
+        if (!raw || raw === '*') continue
+        found.add(normalizeRoute(raw.replace(/:([a-zA-Z0-9_]+)/g, '$$$1')))
+      }
+    }
+  }
+  return found.size ? { router: 'react-router', routes: [...found].sort() } : null
+}
+
+export async function discoverRouterRoutes(root) {
+  return (await tanstackRoutes(root)) ??
+    (await nextAppRoutes(root)) ??
+    (await nextPagesRoutes(root)) ??
+    (await reactRouterRoutes(root)) ??
+    { router: 'unknown', routes: [] }
+}
+
+export async function repoRoutes(root) {
+  return (await discoverRouterRoutes(root)).routes
+}
+
+export async function routeTopology(root) {
+  const { router, routes } = await discoverRouterRoutes(root)
+  const staticRoutes = routes.filter(route => !route.includes('$'))
+  const dynamicRoutes = routes.filter(route => route.includes('$'))
+  const known = new Set(routes)
+  const srcDir = (await exists(join(root, 'src'))) ? join(root, 'src') :
+    (await exists(join(root, 'app'))) ? join(root, 'app') : root
+  const files = await walkFiles(root, srcDir, name => codeFile.test(name) && !testFile.test(name))
+  const links = new Set()
+  const surfaces = []
+  for (const file of files) {
+    const info = await stat(file).catch(() => null)
+    if (!info || info.size > 512 * 1024) continue
+    const text = await readFile(file, 'utf8')
+    for (const match of text.matchAll(staticLinkPattern)) {
+      const path = normalizeRoute(match[1])
+      if (known.has(path)) links.add(path)
+    }
+    const kinds = new Set()
+    for (const match of text.matchAll(surfacePattern)) {
+      kinds.add(match[1] ?? (match[0].startsWith('<dialog') ? 'dialog' : 'popover'))
+    }
+    if (kinds.size) surfaces.push({ source: relative(root, file), kinds: [...kinds].sort() })
+  }
+  return {
+    router,
+    routes,
+    staticRoutes,
+    dynamicRoutes,
+    linkedRoutes: [...links].sort(),
+    surfaces: surfaces.sort((a, b) => a.source.localeCompare(b.source)),
+  }
+}
+
+export { observePage } from './page-state.mjs'
+
+export function locateTrigger(page, trigger, includeHidden = false) {
+  const scope = trigger.inMain ? page.locator('main, [role="main"]').first() : page
+  const control = scope.getByRole(trigger.role, { name: trigger.label, exact: true, includeHidden })
+  return trigger.popup ? control.and(page.locator('button[aria-haspopup]:not(th button), button[popovertarget]:not(th button)')) : control
+}

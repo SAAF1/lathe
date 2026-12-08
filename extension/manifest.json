@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Lathe",
+  "version": "0.1.0",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "action": {
+    "default_title": "Attach Lathe Inspector"
+  },
+  "options_page": "settings.html",
+  "background": {
+    "type": "module",
+    "service_worker": "worker.js"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "assets/inter-latin.woff2"
+      ],
+      "matches": [
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ]
+    }
+  ]
+}

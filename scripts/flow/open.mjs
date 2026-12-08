@@ -1,0 +1,157 @@
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+import { probeCanvas, loopbackUrl } from './canvas-probe.mjs'
+import { validateMap } from './map-validate.mjs'
+import { launchProxy, proxyCommand, quote } from './open-proxy.mjs'
+import { candidateList, detectProjectEntry } from './setup.mjs'
+
+const repo = fileURLToPath(new URL('../../', import.meta.url))
+const hash = path => createHash('sha256').update(path).digest('hex')
+function proxyInstructions(app, repoRoot) {
+  throw Error('Start the app normally, then replace <port> with its listening port and run:\n' +
+    proxyCommand('http://localhost:<port>', app, repoRoot))
+}
+
+function ready(host, canvas, reused) {
+  console.log(JSON.stringify({ ok: true, mode: host.mode, url: host.url,
+    port: Number(new URL(host.url).port || 80), canvas, reused, editingPosture: host.editingPosture }))
+}
+
+function networkCause(error) {
+  const cause = error.cause ?? error
+  return cause.errors?.find(item => item.code !== 'ECONNREFUSED') ?? cause.errors?.[0] ?? cause
+}
+
+export function probeError(error, host) {
+  const cause = networkCause(error)
+  if (cause.code === 'ECONNREFUSED') return 'Nothing is listening on ' + host + '. Start the app and check its port.'
+  if (['EACCES', 'EPERM'].includes(cause.code)) return 'Cannot connect to ' + host + '. A sandbox or firewall may be blocking the localhost port.'
+  if (['TimeoutError', 'AbortError'].includes(cause.name) || cause.code === 'ETIMEDOUT') return 'Timed out waiting for ' + host + ' to respond.'
+  if (/^HPE_|^UND_ERR_SOCKET$|^ECONNRESET$/.test(cause.code) || cause.message === 'bad port') return host + ' did not return a usable HTTP response. Check the app URL and port.'
+  return 'Could not connect to ' + host + ': ' + [cause.code, cause.message].filter(Boolean).join(' ')
+}
+
+async function openUrl(target, values) {
+  const url = loopbackUrl(target)
+  const signal = AbortSignal.timeout(5000)
+  let lastError
+  // Keep the supplied origin for the canvas identity check. A local app may
+  // listen on just one address family, even when the user typed 127.0.0.1.
+  const port = url.port || '80'
+  const origins = new Set([url.origin, 'http://127.0.0.1:' + port, 'http://[::1]:' + port])
+  for (const origin of origins) {
+    try {
+      const host = await probeCanvas(origin, signal)
+      signal.throwIfAborted()
+      if (host) return ready(host, null, true)
+      lastError = null
+      break
+    } catch (error) {
+      lastError = error
+      if (networkCause(error).code !== 'ECONNREFUSED') break
+    }
+  }
+  if (lastError) throw Error(probeError(lastError, url.host))
+  return launchProxy(url, { app: values.app, repo: values.repo, port: listenPort(values), noAi: disableAi(values) })
+}
+
+function listenPort(values) {
+  const port = Number(values.port ?? 5485)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Supply a port between 1 and 65535')
+  return port
+}
+
+const disableAi = values => !values['allow-ai'] || process.env.INSPECTOR_NO_AI === '1'
+
+function installCommand(entry) {
+  const { repoRoot } = entry
+  const manager = entry.packageManager?.split('@')[0] ??
+    (existsSync(join(repoRoot, 'pnpm-lock.yaml')) ? 'pnpm' : existsSync(join(repoRoot, 'yarn.lock')) ? 'yarn' : 'npm')
+  const command = manager === 'npm' && existsSync(join(repoRoot, 'package-lock.json')) ? 'npm ci' : manager + ' install'
+  return 'cd ' + quote(repoRoot) + ' && ' + command
+}
+
+async function run() {
+  const { positionals, values } = parseArgs({ allowPositionals: true, options: {
+    app: { type: 'string' }, repo: { type: 'string' }, canvas: { type: 'string' }, port: { type: 'string' }, 'allow-ai': { type: 'boolean' },
+  } })
+  if (positionals.length !== 1) throw Error('Usage: open <app-dir | url> [--app <dir>] [--repo <dir>] [--canvas <dir>] [--port <port>] [--allow-ai]')
+  const [target] = positionals
+  if (/^\w+:\/\//.test(target)) return openUrl(target, values)
+  const root = await realpath(target)
+  if (root === resolve(repo) || (existsSync(join(root, 'scripts/flow/serve.mjs')) &&
+    existsSync(join(root, 'extension/manifest.json')))) throw Error('To open the Inspector study run npm run open -- designs/shadcn-admin, or npm run preview:study to rebuild previews.')
+  const entry = await detectProjectEntry(root)
+  if (entry.candidates.length > 1) throw Error(candidateList(entry) +
+    '\nOpen a listed app directory, or attach to the running app with ' + proxyCommand('http://localhost:<port>', null, root))
+  if (!['vite', 'vite-plus'].includes(entry.bundler)) {
+    console.error('Detected bundler: ' + entry.bundler)
+    proxyInstructions(entry.appRoot, root)
+  }
+  if (!entry.hasNodeModules) throw Error('Missing node_modules. Run ' + installCommand(entry))
+  const port = listenPort(values)
+  const origin = 'http://127.0.0.1:' + port
+  const { linkedCanvas } = await import('./canvas.mjs')
+  const project = await realpath(entry.appRoot)
+  let canvas = values.canvas ?? (project === join(repo, 'designs/shadcn-admin') ? join(repo, 'designs/canvas') : await linkedCanvas(project))
+  if (canvas) {
+    canvas = await realpath(canvas)
+    validateMap(JSON.parse(await readFile(join(canvas, 'map.json'), 'utf8')))
+  }
+  const noAi = disableAi(values)
+  const existing = await probeCanvas(origin).catch(error => {
+    if (networkCause(error).code !== 'ECONNREFUSED') throw Error(probeError(error, new URL(origin).host))
+    return undefined
+  })
+  if (existing !== undefined) {
+    if (existing?.project !== hash(project) || (canvas && existing.canvasId !== hash(canvas)))
+      throw Error('Port ' + port + ' is serving a different project or canvas. Choose another --port.')
+    return ready(existing, canvas ?? null, true)
+  }
+  let temporary, child, closed, stopping = false
+  const stop = () => { stopping = true; child?.kill('SIGTERM') }
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, stop)
+  try {
+    if (!canvas) {
+      temporary = await mkdtemp(join(tmpdir(), 'inspector-open-'))
+      canvas = await realpath(temporary)
+      await mkdir(join(canvas, 'variants'))
+      await writeFile(join(canvas, 'canvas-project.json'), '{"version":1}')
+      await writeFile(join(canvas, 'map.json'), JSON.stringify({ projectName: basename(project), origin,
+        viewport: { width: 1440, height: 900 }, frames: [], connections: [], gaps: [] }))
+    }
+    if (stopping) return
+    child = spawn(process.execPath, [join(repo, 'scripts/flow/serve.mjs'), '--source', project, String(port), canvas], {
+      stdio: ['ignore', 2, 2], env: { ...process.env, INSPECTOR_NO_AI: noAi ? '1' : '0', INSPECTOR_SKIP_CAPTURE: '1' },
+    })
+    closed = new Promise((done, fail) => { child.once('error', fail); child.once('close', done) })
+    const deadline = Date.now() + 45000
+    while (!stopping && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
+      const host = await probeCanvas(origin).catch(() => null)
+      if (host?.project === hash(project) && host.canvasId === hash(canvas)) {
+        ready(host, canvas, false)
+        const code = await closed
+        if (!stopping && code !== 0) throw Error('Canvas server exited unexpectedly')
+        return
+      }
+      await Promise.race([delay(160), closed])
+    }
+    if (!stopping) throw Error('Canvas did not become ready on port ' + port)
+  } finally {
+    stop()
+    if (closed) await closed
+    if (temporary) await rm(temporary, { recursive: true, force: true })
+    for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, stop)
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try { await run() } catch (error) { console.error(error.message); process.exitCode = 1 }
+}

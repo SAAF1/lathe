@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recorded journey · Inspector</title>
+<link rel="stylesheet" href="./workspace.css">
+<link rel="stylesheet" href="./recorded-journey.css">
+<script type="module" src="./recorded-journey.mjs"></script>
+<body class="recorded-journey">
+<header>
+  <a id="test-coverage-link" hidden>Back to test coverage</a>
+  <p>Recorded test · Read-only</p>
+  <h1>Recorded journey</h1>
+  <p id="source"></p>
+</header>
+<main aria-label="Recorded journey canvas">
+  <div id="track"><div id="map"></div></div>
+</main>
+<dialog aria-labelledby="checkpoint-title">
+  <form method="dialog"><button>Close</button></form>
+  <h2 id="checkpoint-title"></h2>
+  <img id="checkpoint-image" alt="">
+  <section id="evidence" aria-label="Passed assertions">
+    <h3>Passed assertions before this capture</h3>
+    <ul></ul>
+  </section>
+</dialog>
+<p id="import-error" role="alert"></p>
+</body>
+</html>

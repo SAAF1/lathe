@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test coverage · Inspector</title>
+<link rel="stylesheet" href="./workspace.css">
+<link rel="stylesheet" href="./journey-suite.css">
+<script type="module" src="./journey-suite-view.mjs"></script>
+<body>
+<main class="suite">
+  <h1>Test coverage</h1>
+  <p id="summary"></p>
+  <div class="suite-filters">
+    <label>Search tests <input type="search"></label>
+    <label>Coverage <select id="coverage"><option value="">All results</option></select></label>
+    <label>Target <select id="target"><option value="">All targets</option></select></label>
+  </div>
+  <p id="visible-count" role="status"></p>
+  <table>
+    <thead><tr><th scope="col">Test</th><th scope="col">Target</th><th scope="col">Coverage</th><th scope="col">Checkpoints</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</main>
+</body>
+</html>

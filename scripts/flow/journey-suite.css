@@ -1,0 +1,17 @@
+:root { color-scheme: light; }
+.suite { max-width: 1100px; margin: auto; padding: 32px 24px; }
+.suite h1 { margin: 0; font-size: 32px; }
+.suite-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 30px 0 12px; }
+.suite-filters label { display: grid; gap: 4px; }
+.suite-filters :is(input, select) { font: inherit; color: inherit; border: 1px solid #bcc3ba;
+  border-radius: 6px; padding: 8px; background: white; }
+.suite table { width: 100%; border-collapse: collapse; text-align: left; }
+.suite :is(td, th) { padding: 10px 8px; border-bottom: 1px solid #d5d8d1; vertical-align: top; overflow-wrap: anywhere; }
+.suite td a { color: #164c96; }
+.suite td small { display: block; margin-top: 3px; color: #515a52; }
+.suite td:last-child, .suite th:last-child { text-align: right; }
+@media (max-width: 550px) {
+  .suite { padding-inline: 12px; }
+  .suite :is(td, th) { padding-inline: 4px; }
+  .suite th:last-child { font-size: 11px; }
+}

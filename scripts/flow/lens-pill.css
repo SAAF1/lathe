@@ -1,0 +1,45 @@
+/* The shared [Canvas | Grid] pill and its 1–3 column slider (lens-pill.mjs). Placement is up to each host. */
+.vr-lens-pill {
+  display: inline-flex; align-items: center; gap: 4px; height: var(--workspace-toolbar-height, 40px); box-sizing: border-box; padding: 4px;
+  border-radius: 12px; background: color-mix(in srgb, var(--li-surface) 94%, transparent);
+  backdrop-filter: blur(10px); border: 1px solid var(--li-border);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08); color: var(--li-text); flex: none;
+}
+.vr-lens-pill[hidden] { display: none; }
+.vr-lens-seg {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px;
+  background: var(--li-field);
+}
+.vr-lens-btn {
+  width: 28px; height: 26px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--li-muted); cursor: pointer; display: grid; place-items: center;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.vr-lens-btn:hover { color: var(--li-text); }
+.vr-lens-btn[aria-pressed="true"] {
+  background: var(--li-surface); color: var(--li-text);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+}
+.vr-lens-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.vr-lens-sep { width: 1px; height: 16px; background: var(--li-border); margin: 0 2px; flex: none; }
+.vr-lens-sep[hidden], .vr-column-slider[hidden] { display: none; }
+
+/* Compact 1-3 Column Density Slider inside the unified pill */
+.vr-column-slider {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 5px 0 2px; color: var(--li-muted);
+}
+.vr-col-icon {
+  width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: inherit; cursor: pointer; display: grid; place-items: center;
+}
+.vr-col-icon:hover { background: var(--li-field); color: var(--li-text); }
+.vr-col-icon svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.3; }
+.vr-col-range {
+  appearance: none; width: 58px; height: 4px; margin: 0; border-radius: 10px;
+  background: var(--li-border); cursor: pointer;
+}
+.vr-col-range::-webkit-slider-thumb {
+  appearance: none; width: 11px; height: 11px; border-radius: 50%;
+  background: var(--li-primary-text, #fff); border: 1.5px solid color-mix(in srgb, var(--li-text) 28%, transparent);
+  box-shadow: 0 1px 2px var(--li-shadow, rgba(0, 0, 0, 0.24));
+}

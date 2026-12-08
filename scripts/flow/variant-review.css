@@ -1,0 +1,379 @@
+/* Variant Review V4 — Glassy Cards, Compact Lens Pill, and Inspector Feedback Tab */
+.variant-review {
+  --vr-emoji-font: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  background: linear-gradient(180deg, #e7e8eb 0%, #eef0f2 100%);
+}
+.variant-review-toolbar {
+  background: linear-gradient(180deg, #e7e8eb 80%, rgba(231, 232, 235, 0) 100%);
+}
+.variant-review-heading { background: transparent; position: static; }
+.variant-review-crumb {
+  font-size: 14px; font-weight: 600; letter-spacing: -0.015em; color: var(--li-text);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+
+/* Placement of the shared [Canvas | Grid] pill (lens-pill.css) over the workspace */
+.vr-lens-pill { position: absolute; top: var(--action-inset, 12px); right: var(--vr-lens-right, 12px); z-index: 4; }
+#viewport:not(:has(#localhost-inspector-dock[data-inspector-open])) .vr-lens-pill {
+  --vr-lens-right: calc(var(--action-inset, 12px) + var(--workspace-toolbar-width, 94px) + 8px);
+}
+#viewport:has(#localhost-inspector-dock[data-inspector-open]) .vr-lens-pill {
+  --vr-lens-right: calc(var(--li-workspace-panel-width, 276px) + var(--action-inset, 12px));
+}
+
+/* Bottom-center annotation dock (matches #sketch-toolbar on Canvas): [ 👁 | □ ▾ | T ] */
+.vr-bottom-dock {
+  --vr-dock-inset: 12px;
+  --vr-left-inset: 0px;
+  --vr-right-inset: 0px;
+  position: fixed; z-index: 4;
+  left: calc(var(--vr-left-inset) + (100% - var(--vr-left-inset) - var(--vr-right-inset)) / 2);
+  bottom: calc(var(--vr-dock-inset) + env(safe-area-inset-bottom, 0px));
+  translate: -50%;
+  display: flex; align-items: center; gap: 6px; padding: 7px 9px; width: max-content;
+  color: var(--li-text); background: var(--li-surface);
+  border: 1px solid var(--li-border); border-radius: 12px;
+  box-shadow: 0 2px 8px var(--li-shadow, #0002);
+  font: 12px/1.25 var(--li-font, system-ui); white-space: nowrap; cursor: default;
+}
+body[data-sidebar-open] .vr-bottom-dock { --vr-left-inset: var(--workspace-sidebar-width, 224px); }
+#viewport:has(#localhost-inspector-dock[data-inspector-open]) .vr-bottom-dock { --vr-right-inset: var(--li-workspace-panel-width, 276px); }
+[data-magnified] .vr-bottom-dock {
+  left: calc(var(--visible-left) + var(--chrome-width) * var(--chrome-scale) / 2);
+  bottom: calc(var(--visible-bottom) + var(--vr-dock-inset) * var(--chrome-scale));
+  scale: var(--chrome-scale); transform-origin: center bottom;
+}
+.vr-dock-sep { width: 1px; height: 18px; background: var(--li-border); margin: 0 2px; flex: none; }
+.vr-bottom-dock .vr-marks-eye[aria-pressed="true"] { background: transparent; color: var(--li-text); }
+.vr-bottom-dock .vr-marks-eye[aria-pressed="true"]:hover { background: var(--li-field); }
+.vr-bottom-dock .vr-marks-eye[aria-pressed="false"] { color: var(--li-muted); opacity: 0.72; }
+.vr-bottom-dock .vr-marks-eye svg { width: 16px; height: 16px; }
+.vr-bottom-dock .vr-text-tool svg { width: 18px; height: 18px; stroke-width: 1.55; }
+
+.variant-review-groups { padding-bottom: 68px; }
+.variant-review[data-marks-hidden] :is(.variant-review-marks, .vr-page-comment-badge),
+body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge, .variant-review-marks, .vr-page-comment-badge) { display: none; }
+
+/* Screen-pinned marks rendered directly on Canvas variant frames */
+.canvas-mark-host { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+.canvas-mark-host .vr-reaction-strip { scale: calc(1 / clamp(0.28, var(--map-scale, 1), 1)); transform-origin: center top; }
+.canvas-mark-host .variant-review-mark-tag,
+.canvas-mark-host .vr-text-mark { scale: calc(1 / clamp(0.32, var(--map-scale, 1), 1)); transform-origin: top left; }
+#map .frame-caption h2 { display: flex; align-items: center; gap: 10px; }
+#map .frame-caption .vr-page-comment-badge {
+  height: 28px; padding: 0 9px; font-size: 14px; gap: 5px;
+}
+#map .frame-caption .vr-page-comment-badge svg { width: 16px; height: 16px; }
+
+/* Section orientation intro */
+.variant-review-orientation {
+  margin: -6px 0 4px; max-width: 70ch;
+  font: 400 12.5px/18px var(--li-font, system-ui); color: var(--li-muted);
+}
+.variant-review-orientation p { margin: 0; }
+
+/* Frosted glassy shells: single variants get own card, multi-step flows share one container */
+.variant-review-grid { border: 0; padding: 0; gap: 18px; }
+.variant-review-flow-stack { display: grid; gap: 18px; }
+.variant-review-flow-shell {
+  padding: 14px; border-radius: 14px; gap: 14px;
+  background: rgba(255, 255, 255, 0.56);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.variant-review-card {
+  position: relative; padding: 12px 14px 16px; border-radius: 14px; gap: 10px;
+  background: rgba(255, 255, 255, 0.58);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.variant-review-card.is-flow-step {
+  padding: 6px; border-radius: 10px; gap: 7px;
+  background: transparent; backdrop-filter: none;
+  border: 1.5px solid transparent; box-shadow: none;
+}
+.variant-review-card[data-focused], .variant-review-card[data-hover-card] {
+  border-color: rgba(0, 116, 204, 0.55);
+  box-shadow: 0 0 0 1.5px rgba(0, 116, 204, 0.24), 0 8px 26px rgba(0, 116, 204, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+.variant-review-card.is-flow-step:is([data-focused], [data-hover-card]) {
+  background: rgba(0, 116, 204, 0.04);
+  border-color: rgba(0, 116, 204, 0.55);
+  box-shadow: 0 0 0 1px rgba(0, 116, 204, 0.18);
+}
+
+.variant-review-card-head {
+  display: grid; gap: 2px; padding: 0 2px; min-width: 0;
+}
+.variant-review-card-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+}
+.variant-review-card-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.vr-page-comment-badge {
+  height: 20px; padding: 0 6px; border-radius: 999px; flex: none;
+  border: 1px solid rgba(15, 23, 42, 0.14); background: var(--li-surface); color: var(--li-muted);
+  display: inline-flex; align-items: center; gap: 3px; cursor: pointer;
+  font: 600 10.5px/1 var(--li-font, system-ui); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  transition: border-color 110ms ease, color 110ms ease, background-color 110ms ease;
+}
+.vr-page-comment-badge svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+.vr-page-comment-badge:hover, .variant-review-card:is([data-focused], [data-hover-card]) .vr-page-comment-badge {
+  border-color: rgba(0, 116, 204, 0.45); color: var(--li-active);
+  background: color-mix(in srgb, var(--li-active) 8%, var(--li-surface));
+}
+.variant-review-focus-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--li-active); flex: none;
+}
+.variant-review-label {
+  font-size: 13px; font-weight: 600; color: var(--li-text);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.variant-review-card-sub {
+  margin: 0; font-size: 11px; line-height: 15px; color: var(--li-muted);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.variant-review[data-columns="3"] .variant-review-card-sub { display: none; }
+
+.variant-review-preview {
+  border-radius: 9px; background: var(--li-surface);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  overflow: visible;
+}
+.variant-review-preview img { border-radius: 8px; }
+
+/* Pixel-exact image-bounds mark overlay */
+.variant-review[data-mark-mode] .variant-review-preview { cursor: crosshair; user-select: none; }
+.variant-review[data-mark-tool="text"] .variant-review-preview { cursor: text; }
+.variant-review-marks { position: absolute; pointer-events: none; z-index: 3; }
+
+/* Inline Text annotations */
+.vr-text-input {
+  position: absolute; z-index: 9; min-width: 148px; max-width: 240px; padding: 5px 8px;
+  border-radius: 7px; border: 1.5px solid var(--li-active); background: var(--li-surface); color: var(--li-text);
+  font: 500 11.5px/15px var(--li-font, system-ui); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+  outline: none; pointer-events: auto;
+}
+.vr-text-mark {
+  position: absolute; z-index: 4; max-width: 224px; padding: 4px 8px; border-radius: 7px;
+  border: 1.5px solid rgba(28, 28, 28, 0.28); background: rgba(255, 255, 255, 0.94); color: var(--li-text);
+  font: 500 11.5px/15px var(--li-font, system-ui); text-align: left; cursor: pointer; pointer-events: auto;
+  display: inline-flex; align-items: baseline; gap: 5px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+}
+.vr-text-input.is-right-aligned, .vr-text-mark.is-right-aligned { transform: translateX(-100%); }
+.vr-text-mark-body { overflow-wrap: anywhere; }
+.vr-text-mark-tag { font-size: 10px; font-weight: 600; color: var(--li-muted); flex: none; }
+.vr-text-mark:is(:hover, [data-hover="true"], [data-active="true"]) {
+  border-color: var(--li-active); background: var(--li-surface);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--li-active) 25%, transparent), 0 4px 12px rgba(0, 0, 0, 0.14);
+  z-index: 5;
+}
+.vr-text-mark:is(:hover, [data-hover="true"], [data-active="true"]) .vr-text-mark-tag { color: var(--li-active); }
+
+.variant-review-box {
+  position: absolute; box-sizing: border-box; border-radius: 5px; pointer-events: auto;
+  border: 1.5px solid rgba(28, 28, 28, 0.28); background: transparent; cursor: pointer; padding: 0;
+}
+.variant-review-box:hover, .variant-review-box[data-hover="true"], .variant-review-box[data-active="true"] {
+  border-color: var(--li-active);
+  background: color-mix(in srgb, var(--li-active) 7%, transparent);
+  z-index: 4;
+}
+.variant-review-mark-tag {
+  position: absolute; bottom: -10px; right: 4px; height: 17px; padding: 0 6px;
+  border-radius: 999px; border: 1px solid rgba(15, 23, 42, 0.18);
+  background: var(--li-surface); color: var(--li-text);
+  font: 600 10px/1 var(--li-font, system-ui); display: inline-flex; align-items: center;
+  white-space: nowrap; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); pointer-events: auto; cursor: pointer;
+}
+.variant-review-box:is(:hover, [data-hover="true"], [data-active="true"]) .variant-review-mark-tag,
+.vr-vector-tag:is(:hover, [data-hover="true"], [data-active="true"]) {
+  background: var(--li-active); border-color: var(--li-active); color: #fff;
+}
+.vr-vector-tag {
+  bottom: auto; right: auto; transform: translate(-2px, 6px); z-index: 5;
+}
+
+.variant-review-draft {
+  position: absolute; box-sizing: border-box; border: 1.5px solid var(--li-active); border-radius: 5px;
+  background: color-mix(in srgb, var(--li-active) 8%, transparent); pointer-events: none; z-index: 5;
+}
+.variant-review-handle {
+  position: absolute; width: 6px; height: 6px; background: var(--li-surface);
+  border: 1.5px solid var(--li-active); border-radius: 1.5px; pointer-events: none;
+}
+.variant-review-handle.tl { top: -4px; left: -4px; }
+.variant-review-handle.tr { top: -4px; right: -4px; }
+.variant-review-handle.bl { bottom: -4px; left: -4px; }
+.variant-review-handle.br { bottom: -4px; right: -4px; }
+
+/* Vector Arrow & Line marks */
+.vr-vector-layer {
+  position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2;
+}
+.vr-vector-mark { pointer-events: auto; cursor: pointer; }
+.vr-vector-hit { stroke: transparent; stroke-width: 14; pointer-events: stroke; }
+.vr-vector-stroke { stroke: rgba(28, 28, 28, 0.65); stroke-width: 2; stroke-linecap: round; pointer-events: none; }
+.vr-vector-head { fill: rgba(28, 28, 28, 0.65); pointer-events: none; }
+.vr-vector-mark:is(:hover, [data-hover="true"], [data-active="true"]) .vr-vector-stroke,
+.vr-vector-draft .vr-vector-stroke { stroke: var(--li-active); stroke-width: 2.25; }
+.vr-vector-mark:is(:hover, [data-hover="true"], [data-active="true"]) .vr-vector-head,
+.vr-vector-draft .vr-vector-head { fill: var(--li-active); }
+.vr-vector-dot { fill: var(--li-surface); stroke: var(--li-active); stroke-width: 1.5; }
+
+/* Minimal auto-saved ReactionStrip with callsign at front: [ Cedar | 👍 👎 ❤️ | × ] */
+.vr-reaction-strip {
+  position: absolute; z-index: 8; display: inline-flex; align-items: center; gap: 3px;
+  padding: 3px 5px 3px 8px; border-radius: 999px; background: var(--li-surface);
+  border: 1px solid var(--li-border); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+  pointer-events: auto; white-space: nowrap;
+}
+.vr-strip-callsign {
+  font: 600 11px/1 var(--li-font, system-ui); color: var(--li-active); padding: 0 2px; user-select: text;
+}
+.vr-react-emoji-btn, .vr-react-del-btn {
+  width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; display: grid; place-items: center; cursor: pointer;
+}
+.vr-react-emoji-btn:hover, .vr-react-del-btn:hover { background: var(--li-field); }
+.vr-react-emoji-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--li-active) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--li-active) 35%, transparent);
+}
+.vr-react-del-btn { color: var(--li-muted); }
+.vr-react-del-btn svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.vr-react-sep { width: 1px; height: 14px; background: var(--li-border); margin: 0 2px; }
+.vr-emoji {
+  font-family: var(--vr-emoji-font, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif);
+  font-size: 14px; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
+}
+
+/* Slotted Feedback tab inside the Inspector panel (Design | Edits | Feedback) */
+.vr-feedback-rail {
+  flex: 1; min-height: 0; width: 100%; height: 100%; box-sizing: border-box;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: transparent; color: var(--li-text);
+  font: 400 12px/17px var(--li-font, system-ui);
+}
+.vr-feedback-rail[hidden] { display: none; }
+
+.vr-fb-feed {
+  flex: 1; overflow-y: auto; padding: 12px 10px 24px; display: flex; flex-direction: column; gap: 22px;
+}
+.vr-fb-group { display: flex; flex-direction: column; gap: 4px; }
+.vr-fb-group-title {
+  align-self: flex-start; border: 0; background: transparent; padding: 2px 8px 4px; cursor: pointer;
+  font: 600 11px/16px var(--li-font, system-ui); color: var(--li-muted); text-align: left;
+}
+.vr-fb-group[data-focused] .vr-fb-group-title { color: var(--li-text); }
+
+/* Loom borderless messages + curved L-connector reply spine */
+.vr-fb-thread { position: relative; display: flex; flex-direction: column; gap: 2px; }
+.vr-fb-thread::before {
+  content: ''; position: absolute; left: 19px; top: 36px; bottom: 24px; width: 14px;
+  border-left: 1.5px solid var(--li-border); border-bottom: 1.5px solid var(--li-border);
+  border-bottom-left-radius: 9px; pointer-events: none; z-index: 1;
+}
+.vr-fb-replies { position: relative; display: flex; flex-direction: column; gap: 2px; }
+.vr-fb-msg {
+  position: relative; padding: 8px; border-radius: 14px; cursor: pointer;
+  display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 8px; align-items: start;
+  transition: background-color 100ms ease;
+}
+.vr-fb-msg:hover, .vr-fb-msg[data-hover="true"], .vr-fb-msg[data-active="true"], .vr-fb-msg[data-picker-open="true"] {
+  background: var(--li-field);
+}
+.vr-fb-msg.is-child { margin-left: 30px; }
+
+.vr-fb-av {
+  width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 10px; font-weight: 700; color: #fff; position: relative; z-index: 2; flex: none;
+}
+.vr-fb-av.is-agent { background: var(--li-text); color: var(--li-surface); }
+.vr-fb-av.is-human { background: #d9480f; }
+.vr-fb-av.is-peer { background: #475569; }
+
+.vr-fb-content { min-width: 0; }
+.vr-fb-meta { display: flex; align-items: baseline; gap: 5px; flex-wrap: wrap; line-height: 16px; }
+.vr-fb-name { font-size: 12px; font-weight: 600; color: var(--li-text); }
+.vr-fb-handle {
+  border: 0; background: transparent; padding: 0; cursor: pointer;
+  font: 600 11.5px/16px var(--li-font, system-ui); color: var(--li-active);
+}
+.vr-fb-handle:hover { text-decoration: underline; }
+.vr-fb-time { font-size: 10.5px; color: var(--li-muted); opacity: 0.72; }
+.vr-fb-body { margin: 2px 0 0; font-size: 12px; line-height: 17px; color: var(--li-text); overflow-wrap: anywhere; }
+
+/* Hover icon-only actions */
+.vr-fb-acts {
+  position: absolute; top: 6px; right: 6px; display: inline-flex; align-items: center; gap: 2px;
+  padding-left: 14px; opacity: 0; pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, var(--li-field) 28%);
+  transition: opacity 100ms ease;
+}
+.vr-fb-msg:is(:hover, :focus-within, [data-picker-open="true"]) .vr-fb-acts {
+  opacity: 1; pointer-events: auto;
+}
+.vr-fb-act {
+  width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--li-muted); cursor: pointer; display: grid; place-items: center;
+}
+.vr-fb-act:hover { background: var(--li-surface); color: var(--li-text); }
+.vr-fb-act[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--li-active) 12%, transparent);
+  color: var(--li-active); box-shadow: 0 0 0 1.5px var(--li-active);
+}
+.vr-fb-act svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Floating native-emoji reaction picker on message */
+.vr-fb-react-pop {
+  position: absolute; top: -36px; right: 6px; z-index: 8; display: inline-flex; align-items: center; gap: 2px;
+  padding: 3px 5px; border-radius: 999px; background: var(--li-surface);
+  border: 1px solid var(--li-border); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+}
+.vr-fb-pop-btn {
+  width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; cursor: pointer; display: grid; place-items: center;
+}
+.vr-fb-pop-btn:hover { background: var(--li-field); }
+.vr-fb-pop-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--li-active) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--li-active) 35%, transparent);
+}
+
+/* Native emoji reaction pills under comment */
+.vr-fb-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.vr-fb-chip {
+  display: inline-flex; align-items: center; justify-content: center; height: 22px; min-width: 28px;
+  padding: 0 7px; border-radius: 999px; border: 1px solid var(--li-border);
+  background: var(--li-field); cursor: pointer;
+}
+.vr-fb-msg:is(:hover, [data-active="true"], [data-picker-open="true"]) .vr-fb-chip {
+  background: var(--li-surface);
+}
+.vr-fb-chip .vr-emoji { font-size: 13px; }
+
+.vr-fb-empty { margin: 8px; color: var(--li-muted); font-size: 12px; line-height: 17px; }
+.vr-fb-error { margin: 4px 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--li-border); font-size: 11px; }
+
+/* Canvas frame hover highlight when hovering a screen-level Feedback comment */
+#map [data-variant][data-fb-hover] :is(.variant-picture, .variant-detail, iframe) {
+  outline: 3px solid var(--li-active);
+}
+
+@media (prefers-color-scheme: dark) {
+  .variant-review { background: linear-gradient(180deg, #1b1c1e 0%, #222326 100%); }
+  .variant-review-toolbar { background: linear-gradient(180deg, #1b1c1e 80%, rgba(27, 28, 30, 0) 100%); }
+  .variant-review-card, .variant-review-flow-shell {
+    background: rgba(44, 45, 49, 0.62); border-color: rgba(255, 255, 255, 0.12);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  .variant-review-card.is-flow-step { background: transparent; border-color: transparent; box-shadow: none; }
+  .variant-review-preview { border-color: rgba(255, 255, 255, 0.1); }
+  .vr-page-comment-badge { border-color: rgba(255, 255, 255, 0.16); }
+  .vr-text-mark { background: rgba(38, 39, 43, 0.94); border-color: rgba(255, 255, 255, 0.22); }
+}

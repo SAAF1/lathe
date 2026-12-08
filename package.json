@@ -1,0 +1,40 @@
+{
+  "name": "lathe",
+  "description": "Local-first visual design inspector and flow canvas for running web apps",
+  "license": "MIT",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "open": "node scripts/flow/open.mjs",
+    "doctor": "node scripts/flow/doctor.mjs",
+    "dev:extension": "node scripts/dev.mjs",
+    "dev": "node scripts/dev.mjs",
+    "proposal": "node scripts/proposal.mjs",
+    "preview:proposal": "node scripts/preview-session.mjs",
+    "preview:project": "node scripts/flow/serve.mjs --source",
+    "prepreview:study": "node designs/prepare-canvas.mjs && node scripts/flow/prepare-variant-previews.mjs designs/canvas",
+    "preview:study": "npm run preview:project -- designs/shadcn-admin 5485 designs/canvas",
+    "lint": "biome lint",
+    "test": "node --test tests/*.test.mjs",
+    "test:browser": "node --test tests/browser/*.test.mjs",
+    "check": "npm run lint && node scripts/check-modules.mjs && npm test",
+    "build": "node scripts/build.mjs",
+    "build:preview": "node scripts/flow/build-table-preview.mjs",
+    "review:flow": "node scripts/flow/review-flow.mjs",
+    "bench:canvas": "node scripts/bench/canvas-bench.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.6",
+    "playwright": "^1.65.0",
+    "vite": "^6.4.6"
+  },
+  "dependencies": {
+    "@babel/parser": "^7.29.14",
+    "magic-string": "^0.30.21"
+  },
+  "packageManager": "pnpm@10.33.0+sha512.10568bb4a6afb58c9eb3630da90cc9516417abebd3fabbe6739f0ae795728da1491e9db5a544c76ad8eb7570f5c4bb3d6c637b2cb41bfdcdb47fa823c8649319"
+}

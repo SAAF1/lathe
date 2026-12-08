@@ -1,0 +1,132 @@
+import { randomUUID } from 'node:crypto'
+import { appendFile, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { resolveVariantStore } from './context-docs.mjs'
+
+export const MARKS_FILE = 'marks.json'
+export const TRAIL_FILE = 'review-marks.jsonl'
+export const MARKS_LIMITS = {
+  maxAgentChanged: 5,
+  maxUserMarks: 50,
+  maxComments: 100,
+  maxLabel: 80,
+  maxNote: 220,
+  maxCommentBody: 1000,
+  maxFileBytes: 131072,
+}
+// The old writer could exceed the cap by one escaped comment plus its metadata.
+// Keep those threads readable so a deletion can bring them back under the write limit.
+const maxLegacyFileBytes = MARKS_LIMITS.maxFileBytes + 8 * 1024
+
+export const VALID_SHAPES = new Set(['box', 'arrow', 'line', 'text'])
+export const VALID_EMOJI_REACTIONS = new Set(['up', 'down', 'heart'])
+export const VALID_REACTIONS = new Set(['up', 'down', 'heart', 'cut', 'focus', 'note'])
+export const VALID_DISPOSITIONS = new Set(['contender', 'chosen', 'ruled_out'])
+export const UUID_PATTERN = /^[\da-f-]{36}$/i
+export const DIGEST_PATTERN = /^[0-9a-f]{64}$/
+
+const missing = error => { if (error.code !== 'ENOENT') throw error }
+const writeQueues = new Map()
+
+export function withMarksLock(key, task) {
+  const prev = writeQueues.get(key) ?? Promise.resolve()
+  const next = prev.then(task, task)
+  const tail = next.then(() => {}, () => {}).finally(() => {
+    if (writeQueues.get(key) === tail) writeQueues.delete(key)
+  })
+  writeQueues.set(key, tail)
+  return next
+}
+
+export async function readSnapshotDigests(canvasDir) {
+  const raw = await readFile(join(canvasDir, 'variant-previews.json'), 'utf8').catch(missing)
+  if (!raw) return new Map()
+  try {
+    const parsed = JSON.parse(raw)
+    const map = new Map()
+    for (const [id, entry] of Object.entries(parsed ?? {})) {
+      const digest = DIGEST_PATTERN.test(entry?.sharp) ? entry.sharp : DIGEST_PATTERN.test(entry?.small) ? entry.small : null
+      if (digest) map.set(id, digest)
+    }
+    return map
+  } catch {
+    return new Map()
+  }
+}
+
+export async function readMarksFile(storeDir) {
+  const file = join(storeDir, MARKS_FILE)
+  const info = await lstat(file).catch(missing)
+  if (!info) return { version: 1, revision: 0, disposition: null, marks: [], comments: [] }
+  if (info.isSymbolicLink() || !info.isFile()) throw Error('Expected marks.json to be a regular file.')
+  if (info.size > maxLegacyFileBytes) throw Error('Saved marks file exceeds size limit.')
+  const parsed = JSON.parse(await readFile(file, 'utf8'))
+  if (parsed?.version !== 1 || !Number.isSafeInteger(parsed.revision) || parsed.revision < 0 || !Array.isArray(parsed.marks)) {
+    throw Error('Invalid saved marks.json document.')
+  }
+  const disposition = parsed.disposition && VALID_DISPOSITIONS.has(parsed.disposition) ? parsed.disposition : null
+  const comments = Array.isArray(parsed.comments) ? parsed.comments : []
+  return { version: 1, revision: parsed.revision, disposition, marks: parsed.marks, comments }
+}
+
+export async function saveMarksFile(storeDir, doc) {
+  const serialized = JSON.stringify(doc, null, 2) + '\n'
+  if (Buffer.byteLength(serialized, 'utf8') > MARKS_LIMITS.maxFileBytes) {
+    throw Object.assign(Error(`Review thread would exceed ${MARKS_LIMITS.maxFileBytes} bytes. Remove a comment or mark to make room.`), { status: 413 })
+  }
+  await mkdir(storeDir, { recursive: true })
+  const file = join(storeDir, MARKS_FILE)
+  const temp = `${file}.${randomUUID()}`
+  try {
+    await writeFile(temp, serialized, { flag: 'wx', mode: 0o600 })
+    await rename(temp, file)
+  } finally {
+    await rm(temp, { force: true })
+  }
+}
+
+export async function appendTrailEvent(canvasDir, event) {
+  const file = join(canvasDir, TRAIL_FILE)
+  const info = await lstat(file).catch(missing)
+  if (info && (info.isSymbolicLink() || !info.isFile())) throw Error('Expected review-marks.jsonl to be a regular file.')
+  await appendFile(file, JSON.stringify(event) + '\n', { mode: 0o600 })
+}
+
+export async function requireScreenStore(canvasDir, variantId) {
+  const resolved = await resolveVariantStore(canvasDir, variantId)
+  if (resolved.kind === 'flow') throw Error('Marks attach to rendered variants or flow steps (use flowId~stepKey).')
+  return resolved
+}
+
+export function annotateSnapshotStaleness(doc, currentDigest) {
+  return {
+    revision: doc.revision,
+    disposition: doc.disposition,
+    currentSnapshotDigest: currentDigest ?? null,
+    marks: doc.marks.map(mark => ({
+      ...mark,
+      snapshotStale: Boolean(currentDigest && mark.snapshotDigest && mark.snapshotDigest !== currentDigest),
+    })),
+    comments: doc.comments ?? [],
+  }
+}
+
+export async function readReviewTrail(canvasDir, { since, limit = 50 } = {}) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
+    throw Error('Expected --limit to be an integer between 1 and 500.')
+  }
+  const file = join(canvasDir, TRAIL_FILE)
+  const info = await lstat(file).catch(missing)
+  if (!info) return { total: 0, returned: 0, truncated: false, events: [] }
+  if (info.isSymbolicLink() || !info.isFile()) throw Error('Expected review-marks.jsonl to be a regular file.')
+  const raw = await readFile(file, 'utf8')
+  const parsed = raw.split('\n').filter(Boolean).map(line => JSON.parse(line))
+  let filtered = parsed
+  if (since) {
+    const byId = parsed.findIndex(event => event.eventId === since)
+    if (byId >= 0) filtered = parsed.slice(byId + 1)
+    else filtered = parsed.filter(event => typeof event.at === 'string' && event.at > since)
+  }
+  const events = filtered.length > limit ? filtered.slice(-limit) : filtered
+  return { total: filtered.length, returned: events.length, truncated: filtered.length > events.length, events }
+}

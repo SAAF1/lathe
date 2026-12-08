@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { discoverRouterRoutes, routeTopology } from '../scripts/flow/discover.mjs'
+import { discoverProjectSetup } from '../scripts/flow/setup.mjs'
+
+test('setup auto-detects monorepo web app, traces @import official styles, and separates primitives', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'setup-monorepo-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - "apps/*"\n')
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'acme-mono', packageManager: 'pnpm@10.0.0' }))
+  await mkdir(join(root, 'apps/mobile'), { recursive: true })
+  await writeFile(join(root, 'apps/mobile/package.json'), JSON.stringify({ name: 'mobile', dependencies: { 'react-native': '0.79.0' } }))
+  await mkdir(join(root, 'apps/web/src/styles'), { recursive: true })
+  await mkdir(join(root, 'apps/web/src/components/ui'), { recursive: true })
+  await mkdir(join(root, 'apps/web/src/features'), { recursive: true })
+  await writeFile(join(root, 'apps/web/package.json'), JSON.stringify({
+    name: 'web', dependencies: { react: '19.0.0', 'react-dom': '19.0.0' }, devDependencies: { vite: '6.0.0' },
+  }))
+  await writeFile(join(root, 'apps/web/index.html'), '<!doctype html>')
+  await writeFile(join(root, 'apps/web/components.json'), JSON.stringify({
+    tailwind: { css: 'src/styles/index.css' }, aliases: { ui: '@/components/ui' },
+  }))
+  await writeFile(join(root, 'apps/web/tsconfig.json'), JSON.stringify({
+    compilerOptions: { baseUrl: '.', paths: { '@/*': ['./src/*'] } },
+  }))
+  await writeFile(join(root, 'apps/web/src/styles/index.css'), "@import './theme.css';\n")
+  await writeFile(join(root, 'apps/web/src/styles/theme.css'), ':root { --brand: #112233; --space-md: 16px; }\n')
+  await writeFile(join(root, 'apps/web/src/features/rogue.css'), ':root { --rogue: #ff0000; }\n')
+  await writeFile(join(root, 'apps/web/src/components/ui/button.tsx'),
+    "export function Button({ tone }: { tone: 'primary' | 'ghost' }) { return <button data-slot='button' className={tone} /> }\n")
+  await writeFile(join(root, 'apps/web/src/features/modal.tsx'),
+    "export function BillingView({ open }: { open?: boolean }) { return <section>{open && <Dialog>Hi</Dialog>}</section> }\n")
+
+  const setup = await discoverProjectSetup(root)
+  assert.equal(setup.isMonorepo, true)
+  assert.equal(setup.appRelative, 'apps/web')
+  assert.equal(setup.bundler, 'vite')
+  assert.deepEqual(setup.official.styleSheets.sort(), ['src/styles/index.css', 'src/styles/theme.css'])
+  assert.deepEqual(setup.official.componentDirs, ['src/components/ui'])
+  assert.equal(setup.discovery.components.officialPrimitives, 1)
+  assert.equal(setup.discovery.components.featureComponents, 1)
+  assert.equal(setup.discovery.routes.surfaceFiles, 1)
+})
+
+test('router discovery supports Next.js App Router, Next.js Pages Router, and React Router', async t => {
+  const nextApp = await mkdtemp(join(tmpdir(), 'routes-next-app-'))
+  const nextPages = await mkdtemp(join(tmpdir(), 'routes-next-pages-'))
+  const reactRouter = await mkdtemp(join(tmpdir(), 'routes-react-router-'))
+  t.after(async () => {
+    await Promise.all([nextApp, nextPages, reactRouter].map(dir => rm(dir, { recursive: true, force: true })))
+  })
+
+  await mkdir(join(nextApp, 'src/app/(marketing)/pricing'), { recursive: true })
+  await mkdir(join(nextApp, 'src/app/projects/[projectId]'), { recursive: true })
+  await writeFile(join(nextApp, 'src/app/page.tsx'), 'export default function Home() { return <main /> }')
+  await writeFile(join(nextApp, 'src/app/(marketing)/pricing/page.tsx'), 'export default function Pricing() { return <main /> }')
+  await writeFile(join(nextApp, 'src/app/projects/[projectId]/page.tsx'), 'export default function Project() { return <main /> }')
+  assert.deepEqual(await discoverRouterRoutes(nextApp), {
+    router: 'next-app', routes: ['/', '/pricing', '/projects/$projectId'],
+  })
+
+  await mkdir(join(nextPages, 'pages/api'), { recursive: true })
+  await mkdir(join(nextPages, 'pages/users'), { recursive: true })
+  await writeFile(join(nextPages, 'pages/index.tsx'), '')
+  await writeFile(join(nextPages, 'pages/_app.tsx'), '')
+  await writeFile(join(nextPages, 'pages/api/health.ts'), '')
+  await writeFile(join(nextPages, 'pages/users/[id].tsx'), '')
+  assert.deepEqual(await discoverRouterRoutes(nextPages), {
+    router: 'next-pages', routes: ['/', '/users/$id'],
+  })
+
+  await mkdir(join(reactRouter, 'src'), { recursive: true })
+  await writeFile(join(reactRouter, 'src/App.tsx'), `
+    import { Routes, Route, Link } from 'react-router-dom'
+    export function App() {
+      return <Routes><Route path="/" element={<Home />} /><Route path="/teams/:teamId" element={<Team />} /></Routes>
+    }
+  `)
+  const topo = await routeTopology(reactRouter)
+  assert.equal(topo.router, 'react-router')
+  assert.deepEqual(topo.staticRoutes, ['/'])
+  assert.deepEqual(topo.dynamicRoutes, ['/teams/$teamId'])
+})

@@ -1,0 +1,18 @@
+.recorded-journey { color-scheme: light; }
+.recorded-journey > header { padding: 24px 32px 16px; }
+.recorded-journey header h1 { font-size: clamp(24px, 3vw, 36px); margin: 8px 0; }
+.recorded-journey header p { color: #545d55; margin: 0; overflow-wrap: anywhere; }
+.recorded-journey main { overflow: auto; }
+.recorded-journey #track { position: relative; min-height: 220px; margin: 0 32px; }
+.recorded-journey #map { inset: 0 auto auto 0; }
+.recorded-journey .flow-frame { font-size: 18px; grid-template-rows: 33px auto; }
+.recorded-journey .flow-frame > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recorded-journey .flow-heading { font-size: 16px; font-weight: 500; }
+.recorded-journey dialog { box-sizing: border-box; width: max-content; max-width: calc(100% - 32px); max-height: calc(100% - 32px);
+  color: inherit; background: #fff; padding: 20px; border: 1px solid #d5d8d1; border-radius: 12px; }
+.recorded-journey dialog::backdrop { background: #18251d80; }
+.recorded-journey dialog img { display: block; max-width: 100%; height: auto; }
+.recorded-journey dialog form { float: right; margin-left: 12px; }
+.recorded-journey dialog button { font: inherit; padding: 4px 10px; cursor: pointer; }
+.recorded-journey dialog :is(h2, li) { overflow-wrap: anywhere; }
+.recorded-journey #import-error:not(:empty) { margin: 16px 32px; }

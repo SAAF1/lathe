@@ -1,0 +1,11 @@
+variants/*/preview/
+variants/*/context.md
+variants/*/steps/*/context.md
+variants/*/marks.json
+variants/*/steps/*/marks.json
+/sections/
+/review-marks.jsonl
+*.sqlite*
+variant-previews/
+variant-previews.json
+/sketches.json
