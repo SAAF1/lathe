@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { KITCHEN_SINK_PATH, readKitchenSink } from './kitchen-sink.mjs'
 import { proxyConfigs } from './proxy-paths.mjs'
 import { repoSettings } from './repo-config.mjs'
 import { detectProjectEntry } from './setup.mjs'
@@ -93,7 +94,11 @@ async function componentsRow(settings, root, appRoot) {
   const found = await hasStorybook([...new Set([appRoot, root].filter(Boolean))])
   if (found) return row('components', 'Components', 'Auto', 'Storybook', found + ' found. Run Storybook and set its address for live component photos: ' +
     configCli + ' <repo> set storybook http://localhost:6006')
-  return row('components', 'Components', 'Optional', null, 'without Storybook or a components page (componentsUrl), component photos come only from your source code and captured screens')
+  const setUrl = configCli + ' <repo> set componentsUrl http://localhost:<port>' + KITCHEN_SINK_PATH
+  if (await readKitchenSink(appRoot)) return row('components', 'Components', 'Optional', 'lathe-kitchen-sink.html',
+    'a generated component sheet was found. Serve it with your app and set its address: ' + setUrl)
+  return row('components', 'Components', 'Optional', null, 'without Storybook or a components page (componentsUrl), component photos come only from your source code and captured screens. ' +
+    'Generate a live sheet with node scripts/flow/kitchen-sink.mjs <repo> (or show your components on a page of your own), then: ' + setUrl)
 }
 
 function buildRow(settings, entry) {

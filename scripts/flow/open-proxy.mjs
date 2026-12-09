@@ -161,7 +161,8 @@ export async function launchProxy(url, { entry, state, config, values, port, noA
       ['--proxy', appRoot, String(port), canvas], { ...process.env, INSPECTOR_PROXY_URL: publicUrl.origin,
         INSPECTOR_UPSTREAM_PORT: target, INSPECTOR_CANVAS_HELPER_STATE: state, INSPECTOR_HELPER_PORT: helperPort,
         INSPECTOR_NO_AI: noAi ? '1' : '0', INSPECTOR_ALLOW_DIRECT_WRITE: allowDirectWrite ? '1' : '0',
-        INSPECTOR_SKIP_CAPTURE: '1', INSPECTOR_STORYBOOK_URLS: JSON.stringify(config.storybook ?? null) })
+        INSPECTOR_SKIP_CAPTURE: '1', INSPECTOR_STORYBOOK_URLS: JSON.stringify(config.storybook ?? null),
+        INSPECTOR_COMPONENTS_URL: config.componentsUrl ?? '' })
       : await start(proxy, ['--target', target, '--state', state, '--helper-port', helperPort,
         '--listen', String(port), '--listen-host', publicUrl.hostname, ...(allowDirectWrite ? ['--allow-direct-write'] : []), noAi ? '--no-ai' : '--allow-ai'])
     if (streaming) {

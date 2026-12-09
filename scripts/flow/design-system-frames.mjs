@@ -8,8 +8,12 @@ const minWidth = 256
 let nextKey = 0
 let savedAppHost = null
 let activeDock = null
+// Same-origin pages that size themselves and accept Command-click inspection: Vite specimens and the
+// generated component sheet (#lathe-component=<Name>), which loads through Proxy-Canvas on this origin.
+const liveSources = new Set(['vite', 'components'])
+const frameUrl = (url, source, key) => source === 'vite' ? url + '#li-frame=' + key : source === 'components' ? url + '&li-frame=' + key : url
 
-export const provenance = { storybook: 'Storybook', vite: 'Vite live', capture: 'In-app photo', none: 'No preview' }
+export const provenance = { storybook: 'Storybook', components: 'Component sheet', vite: 'Vite live', capture: 'In-app photo', none: 'No preview' }
 
 export function resetEmptyPreviews() {
   for (const frame of frames.values()) delete frame.dataset.empty
@@ -33,7 +37,7 @@ function selectInSpecimen(frame, target, dock) {
 }
 
 export function inspectSpecimenTarget(frame, target, dock = activeDock) {
-  if (!frame || !target || !dock || frame.dataset.previewSource !== 'vite') return false
+  if (!frame || !target || !dock || !liveSources.has(frame.dataset.previewSource)) return false
   const doc = frame.contentDocument
   if (!doc || target === doc.documentElement || target === doc.body) return false
   if (!savedAppHost && dock.firstElementChild && !dock.firstElementChild.dataset.specimenInspector) {
@@ -124,10 +128,10 @@ function previewFrame(slot, source) {
   frame.setAttribute('sandbox', 'allow-scripts allow-same-origin')
   frame.dataset.frameKey = String(++nextKey)
   frame.dataset.previewSource = source
-  // Vite specimens read their key from the hash; Storybook URLs stay exactly as Storybook lists them.
-  frame.src = source === 'vite' ? slot.dataset.previewUrl + '#li-frame=' + frame.dataset.frameKey : slot.dataset.previewUrl
+  // Live pages read their key from the hash; Storybook URLs stay exactly as Storybook lists them.
+  frame.src = frameUrl(slot.dataset.previewUrl, source, frame.dataset.frameKey)
   frame.style.width = minWidth + 'px'
-  if (source === 'vite') {
+  if (liveSources.has(source)) {
     frame.addEventListener('load', () => {
       try {
         const win = frame.contentWindow
@@ -186,9 +190,9 @@ function hideEmptyPreview(block) {
 window.addEventListener('message', event => {
   const data = event.data
   if (data?.type !== 'inspector-specimen-size' || data.frameKey == null) return
-  // Only the Vite frames this sheet created, from their own expected origin, can resize themselves.
+  // Only the live frames this sheet created, from their own expected origin, can resize themselves.
   const frame = [...frames.values()].find(entry => {
-    if (entry.dataset.previewSource !== 'vite' || entry.contentWindow !== event.source) return false
+    if (!liveSources.has(entry.dataset.previewSource) || entry.contentWindow !== event.source) return false
     if (String(data.frameKey) !== entry.dataset.frameKey) return false
     try { return event.origin === new URL(entry.src, location.href).origin } catch { return false }
   })

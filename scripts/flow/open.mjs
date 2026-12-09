@@ -190,7 +190,8 @@ async function run() {
     child = spawn(process.execPath, [join(repo, 'scripts/flow/serve.mjs'), '--source', project, String(port), canvas], {
       stdio: ['ignore', 2, 2], env: { ...process.env, INSPECTOR_NO_AI: noAi ? '1' : '0',
         INSPECTOR_ALLOW_DIRECT_WRITE: values['allow-direct-write'] ? '1' : '0',
-        INSPECTOR_SKIP_CAPTURE: '1', INSPECTOR_STORYBOOK_URLS: JSON.stringify(config.storybook ?? null) },
+        INSPECTOR_SKIP_CAPTURE: '1', INSPECTOR_STORYBOOK_URLS: JSON.stringify(config.storybook ?? null),
+        INSPECTOR_COMPONENTS_URL: config.componentsUrl ?? '' },
     })
     closed = new Promise((done, fail) => { child.once('error', fail); child.once('close', done) })
     const deadline = Date.now() + 45000

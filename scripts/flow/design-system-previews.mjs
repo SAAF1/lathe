@@ -1,5 +1,6 @@
-// Live previews for Design System Sheet components: matching Storybook stories when a
-// Storybook URL is configured, otherwise the project's own Vite specimen page in --source mode.
+// Live previews for Design System Sheet components, in tier order: matching Storybook stories when a
+// Storybook URL is configured, then the app's component sheet (componentsUrl or the generated kitchen
+// sink), then the project's own Vite specimen page in --source mode, then a 2x in-app photo.
 import { readPhotoIndex } from './component-photo-files.mjs'
 import { storyCategory } from './design-system-layout.mjs'
 import { specimenUrl } from './component-specimen.mjs'
@@ -8,7 +9,9 @@ import { fetchStorybookStories, matchStorybookPreviews } from './storybook-previ
 const localFile = /\.[cm]?[jt]sx?$/
 const storiesPerCard = 12
 
-export function createComponentPreviews({ storybookUrl = null, specimenSpec = () => null, cacheMs = 30000 } = {}) {
+// componentSheet() resolves to { url, components: [{ name, source }] } or null. Only components listed on a
+// generated sheet get a card frame; any other components page is offered as one sheet-level link.
+export function createComponentPreviews({ storybookUrl = null, componentSheet = async () => null, specimenSpec = () => null, cacheMs = 30000 } = {}) {
   let cached = null
   function stories() {
     if (!storybookUrl) return Promise.resolve(null)
@@ -25,7 +28,8 @@ export function createComponentPreviews({ storybookUrl = null, specimenSpec = ()
   }
 
   return async function attachPreviews(sheet, canvasDir) {
-    const [storybook, photos] = await Promise.all([stories(), readPhotoIndex(canvasDir)])
+    const [storybook, photos, page] = await Promise.all([stories(), readPhotoIndex(canvasDir), componentSheet().catch(() => null)])
+    const onSheet = new Map(page?.components.map(comp => [comp.source + '\0' + comp.name, comp.name]))
     const spec = specimenSpec()
     const specimens = new Set(spec?.groups.flatMap(group => group.components.map(comp => comp.source + '\0' + comp.name)))
     const components = sheet.sections.flatMap(section => section.items).filter(item => item.type === 'component')
@@ -39,6 +43,9 @@ export function createComponentPreviews({ storybookUrl = null, specimenSpec = ()
       const found = matches.get(item.id)
       if (found) {
         item.preview = { source: 'storybook', frames: found.slice(0, storiesPerCard).map(story => ({ label: story.variantName, url: story.iframeUrl })) }
+      } else if (onSheet.has(item.source + '\0' + item.name) || onSheet.has(item.definitionSource + '\0' + (item.definitionName ?? item.name))) {
+        const name = onSheet.get(item.source + '\0' + item.name) ?? onSheet.get(item.definitionSource + '\0' + (item.definitionName ?? item.name))
+        item.preview = { source: 'components', frames: [{ label: item.name + ' sheet', url: page.url + '#lathe-component=' + encodeURIComponent(name) }] }
       } else if (specimens.has(item.source + '\0' + item.name)) {
         item.preview = { source: 'vite', frames: [{ label: item.name + ' variants', url: specimenUrl(item.source, item.name) }],
           family: { label: 'parts', url: specimenUrl(item.source, item.name, { parts: true }) } }
@@ -55,6 +62,7 @@ export function createComponentPreviews({ storybookUrl = null, specimenSpec = ()
     sheet.previewSources = {
       storybook: storybook ? { origin: storybook.origin, stories: storybook.stories.length, error: storybook.error ?? null } : null,
       vite: Boolean(spec?.groups.length),
+      ...(page && { components: { url: page.url, components: page.components.length } }),
     }
     return sheet
   }

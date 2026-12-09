@@ -39,6 +39,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .ds-status { margin: 9px 0 0; color: var(--ds-flag); font-weight: 500; }
 .ds-status:empty { display: none; }
 .ds-view-controls { display: flex; align-items: center; gap: 6px; flex: none; }
+.ds-sheet-link { flex: none; align-self: center; color: var(--li-text); font-size: 12px; font-weight: 500; text-underline-offset: 3px; }
+.ds-sheet-link[hidden] { display: none; }
+.ds-sheet-link:focus-visible { outline: 2px solid var(--li-active); outline-offset: 2px; border-radius: 4px; }
 
 /* Filter popover */
 .ds-filter-pop {
@@ -180,7 +183,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .ds-frame-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ds-frame-tags .ds-verdict { height: 24px; padding: 0 4px 0 8px; font-size: 11px; }
 .ds-provenance { height: 20px; color: var(--li-muted); background: var(--li-field); border-color: transparent; font-size: 10.5px; }
-.ds-frame[data-preview="vite"] .ds-provenance { color: var(--ds-use); background: var(--ds-use-surface); }
+.ds-frame:is([data-preview="vite"], [data-preview="components"]) .ds-provenance { color: var(--ds-use); background: var(--ds-use-surface); }
 .ds-built-on { margin: 0; color: var(--li-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 256px; }
 .ds-parts { display: flex; flex-wrap: wrap; gap: 4px; max-width: 360px; }
 .ds-part {

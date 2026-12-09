@@ -61,14 +61,16 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
   })
   const controls = ui.element('div', 'ds-view-controls')
   controls.append(lens.pill)
-  toolbar.append(filters, status, controls)
+  // The app's whole component sheet (componentsUrl or the generated kitchen sink), opened live in a new tab.
+  const sheetLink = Object.assign(ui.element('a', 'ds-sheet-link', 'Component sheet'), { target: '_blank', rel: 'noopener', hidden: true })
+  toolbar.append(filters, status, sheetLink, controls)
   root.append(...shadowStyles('./lens-pill.css', './design-system-sheet.css', './design-system-foundations.css'), toolbar, stage)
   // The workspace canvas pans on wheel; the sheet owns its own scrolling and zoom.
   host.addEventListener('wheel', event => event.stopPropagation())
   ui.bindTooltips(root)
   viewport.append(host)
 
-  // Command-click on a live Vite specimen frame opens that element in the normal right-hand Design panel.
+  // Command-click on a live Vite specimen or component sheet frame opens that element in the normal right-hand Design panel.
   stage.addEventListener('click', event => {
     if (!(event.metaKey || event.ctrlKey)) return
     const slot = event.target?.closest?.('.ds-preview-frame')
@@ -261,6 +263,9 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
       state.sheet = sheet
       state.error = null
       if (state.drill && !findItem(state.drill)) state.drill = null
+      const page = sheet.previewSources?.components
+      sheetLink.hidden = !page
+      if (page) sheetLink.href = page.url
       const storybook = sheet.previewSources?.storybook
       if (storybook?.error) status.textContent = 'Storybook previews unavailable: ' + storybook.error
     })
