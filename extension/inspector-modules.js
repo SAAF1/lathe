@@ -4,5 +4,5 @@ export const inspectorModules = [
   'ui/policy.js', 'ui/menu.js', 'ui/numeric-scrub.js', 'ui/controls.js', 'ui/padding.js', 'ui/appearance.js',
   'ui/authored-styles.js', 'grid-tracks.js', 'ui/resizing.js', 'ui/alignment-settings.js', 'ui/spacing-gap.js', 'ui/alignment.js', 'ui/grid.js', 'ui/layout.js', 'ui/text-targets.js', 'ui/text-style-values.js', 'ui/field-view.js',
   'ui/solid-color-picker.js', 'ui/create-definition.js', 'ui/create-color-variable.js', 'ui/create-text-style.js', 'ui/color-variable-picker.js', 'ui/color-bindings.js', 'ui/stroke.js', 'ui/canvas-background.js', 'ui/text-style-control.js', 'ui/sections.js', 'ui/panel-styles.js', 'ui/tooltip.js', 'ui/pending-edits.js',
-  'ui/panel.js', 'ui/revert-dialog.js', 'selection.js', 'shortcuts.js', 'source-locator.js', 'preview-recovery.js', 'style-preview.js', 'shared-padding.js', 'button-size.js', 'selected-component.js', 'edit-evidence.js', 'workspace-text-style.js', 'source-apply.js', 'inspector.js',
+  'ui/panel.js', 'ui/revert-dialog.js', 'selection.js', 'shortcuts.js', 'source-locator.js', 'source-stack.js', 'remote-source.js', 'preview-recovery.js', 'style-preview.js', 'shared-padding.js', 'button-size.js', 'selected-component.js', 'edit-evidence.js', 'workspace-text-style.js', 'source-apply.js', 'inspector.js',
 ]

@@ -10,6 +10,7 @@
   const SKIPPED_PATTERNS = [/^Styled\(/, /^styled\./i, /^Primitive\./, /^Context\.(Provider|Consumer)$/]
   const SKIPPED_PROP_KEYS = new Set(['ref', 'key', '__source', '__self', 'dangerouslySetInnerHTML'])
   const MAX_HOPS = 500
+  const MAX_SIBLING_VISITS = 50_000
   const MAX_PROPS = 16
   const MAX_STRING_LEN = 160
   const MAX_OWNERS = 6
@@ -43,6 +44,33 @@
     return null
   }
 
+  // Return pointers inside a bailed-out subtree can lead to the previous copy of an ancestor, including
+  // the previous HostRoot. Walk down from the committed HostRoot instead: at each level accept the recorded
+  // ancestor or its alternate, and only through committed child/sibling links. The result lists the
+  // committed copies from the fiber up to the HostRoot, or null when the fiber is no longer rendered.
+  function committedPath(fiber, committedRoot) {
+    const chain = []
+    let cur = fiber
+    while (cur && cur.tag !== 3 && chain.length < MAX_HOPS) {
+      chain.push(cur)
+      cur = cur.return
+    }
+    if (!cur || cur.tag !== 3 || (cur !== committedRoot && cur !== committedRoot.alternate)) return null
+    const path = [committedRoot]
+    let visits = 0
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const wanted = chain[i]
+      let child = path[0].child
+      while (child && child !== wanted && (!wanted.alternate || child !== wanted.alternate)) {
+        if (++visits > MAX_SIBLING_VISITS) return null
+        child = child.sibling
+      }
+      if (!child) return null
+      path.unshift(child)
+    }
+    return path
+  }
+
   function resolveCommittedFiber(fiber) {
     if (!fiber || typeof fiber !== 'object') return null
     const root = findHostRoot(fiber)
@@ -51,9 +79,10 @@
     if (root === committedRoot) return fiber
     if (committedRoot.alternate && root === committedRoot.alternate) {
       const alt = fiber.alternate
-      if (!alt) return null
-      const altRoot = findHostRoot(alt)
-      return altRoot === committedRoot ? alt : null
+      if (alt && findHostRoot(alt) === committedRoot) return alt
+      // A single-copy fiber (or one whose alternate also leads to the previous root) is current only
+      // when the committed tree still reaches it. Unmounted and pending fibers are not reachable.
+      return committedPath(fiber, committedRoot)?.[0] ?? null
     }
     return null
   }
@@ -213,4 +242,6 @@
 
   ui.locateSource = locateSource
   ui._testLocateFiber = locateFromFiber
+  // Shared with source-stack.js, which builds the React 19 owner-stack request in the page world.
+  ui.reactFibers = { findFiberOnNode, findHostRoot, resolveCommittedFiber, committedPath }
 })()

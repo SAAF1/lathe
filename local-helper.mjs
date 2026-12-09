@@ -16,6 +16,7 @@ import { applyJournalOperation, journalSnapshot, requireRevision } from './journ
 import { buildSourceHandoff } from './source-handoff.mjs'
 import { createSourceApplyManager, undoSnapshotWithAiFallback } from './source-apply-worker.mjs'
 import { applyComponentPropEdit, inspectComponentCallSite } from './source-prop-apply.mjs'
+import { createSourceLocator } from './source-locate.mjs'
 import { listSnapshots } from './source-snapshots.mjs'
 import { addVisualEvidence, maxEvidenceLength, removeVisualEvidence, saveVisualEvidence } from './visual-evidence.mjs'
 
@@ -388,6 +389,11 @@ const validators = journalValidators(journalRoute)
 // Catalogs are independent source reads. Requests arriving during the same
 // listener check can share its result; later reads and all writes verify anew.
 const startupCatalogs = new Set(['colorCatalog', 'fontFamilyCatalog', 'spacingCatalog', 'textStyleCatalog', 'variablesCatalog', 'applyStatus'])
+// Source lookups only read the bound app's bundles and files. They run beside the write queue so a slow
+// lookup never delays a save or Undo, and every queued request that can write drops the bundle caches.
+const readOnlyRequests = new Set([...startupCatalogs, 'locateSource'])
+const nonWritingRequests = new Set([...readOnlyRequests, 'ping', 'load', 'check', 'tokenPolicy', 'inspectComponentCallSite'])
+const sourceLocator = createSourceLocator()
 const pendingVerifications = new Map()
 async function retireJournalEdits(binding, appliedIds) {
   if (!appliedIds.length) return
@@ -407,6 +413,7 @@ const sourceApply = createSourceApplyManager({
   stateDir: root,
   allowAiFallback: helperNoAi ? false : undefined,
   async onApplied(binding, appliedIds, { mode } = {}) {
+    sourceLocator.invalidate()
     if (!appliedIds.length) return
     if (mode === 'direct') {
       await retireJournalEdits(binding, appliedIds)
@@ -432,8 +439,9 @@ async function handle(message) {
   const binding = lookupOrigin && Object.hasOwn(bindings, lookupOrigin) ? bindings[lookupOrigin] : null
   if (!binding) throw Error('No saved project connection for this origin')
   if (message.expectedBindingId && message.expectedBindingId !== binding.id) throw Error('Canvas helper binding changed')
-  if (startupCatalogs.has(message.type) || message.type === 'load') await verifyRead(binding)
+  if (readOnlyRequests.has(message.type) || message.type === 'load') await verifyRead(binding)
   else await verify(binding)
+  if (message.type === 'locateSource') return sourceLocator.locate(binding, message.request)
   if (message.type === 'tokenPolicy') return tokenPolicy(binding)
   if (message.type === 'setTokenVerdicts') {
     if (!message.patch) throw Error('Expected a token verdict update')
@@ -566,11 +574,12 @@ const server = createServer(async (req, res) => {
     }
     const message = JSON.parse(body)
     if (body.length > maxRequestLength && message?.type !== 'saveEvidence') throw Error('Request too large')
-    if (startupCatalogs.has(message.type)) {
+    if (readOnlyRequests.has(message.type)) {
       reply(200, { value: await handle(message) })
       return
     }
     const task = tail.then(() => handle(message))
+      .finally(() => { if (!nonWritingRequests.has(message.type)) sourceLocator.invalidate() })
     tail = task.catch(() => {})
     reply(200, { value: await task })
   } catch (error) { reply(409, { error: error.message, code: error.code ?? 'WRITE_REJECTED' }) }

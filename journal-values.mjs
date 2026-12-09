@@ -122,12 +122,34 @@ export function validSourceColumnBase(value) {
 export function validExpectedTag(value) {
   return value === undefined || (typeof value === 'string' && /^[a-zA-Z][a-zA-Z0-9._-]{0,60}$/.test(value))
 }
-export function journalTarget({ tag, id, slot, key, anchor, textFingerprint, regionFingerprint, classFingerprint, contextFingerprint, sourceLocation, sourceColumnBase, expectedTag }) {
+// React 19 locator metadata. Paths are relative to the bound working copy. Several matching call sites are
+// recorded as candidates without a sourceLocation; a unique match requires the matching sourceLocation.
+const relativeSourceLocation = value => typeof value === 'string' && value.length <= 260 &&
+  /^(?![/\\]|[a-zA-Z]:)(?!.*\.\.)[^:\s][^:]*\.[jt]sx:\d+:\d+$/.test(value)
+const sourceLocatorModes = new Set(['jsxdev-literal', 'source-map', 'props-only'])
+const sourceLocatorKeys = new Set(['provider', 'mode', 'hop', 'ambiguous', 'candidates', 'candidateCount', 'repeatedCount', 'inMap'])
+export function validSourceLocator(value, target = {}) {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !sourceLocatorKeys.has(key)) ||
+      value.provider !== 'react19-stack' || !sourceLocatorModes.has(value.mode) ||
+      (value.hop !== undefined && !(Number.isSafeInteger(value.hop) && value.hop >= 0 && value.hop <= 16)) ||
+      (value.repeatedCount !== undefined && !(Number.isSafeInteger(value.repeatedCount) && value.repeatedCount >= 1 && value.repeatedCount <= 100_000)) ||
+      (value.inMap !== undefined && value.inMap !== true)) return false
+  if (value.ambiguous === undefined) {
+    return value.candidates === undefined && value.candidateCount === undefined && relativeSourceLocation(target.sourceLocation)
+  }
+  return value.ambiguous === true && target.sourceLocation === undefined && Array.isArray(value.candidates) &&
+    value.candidates.length >= 2 && value.candidates.length <= 8 && value.candidates.every(relativeSourceLocation) &&
+    new Set(value.candidates).size === value.candidates.length &&
+    Number.isSafeInteger(value.candidateCount) && value.candidateCount >= value.candidates.length && value.candidateCount <= 10_000
+}
+export function journalTarget({ tag, id, slot, key, anchor, textFingerprint, regionFingerprint, classFingerprint, contextFingerprint, sourceLocation, sourceColumnBase, expectedTag, sourceLocator }) {
   return { tag, id, slot, key, ...(anchor ? { anchor: { kind: anchor.kind, value: anchor.value, path: anchor.path } } : {}),
     textFingerprint, regionFingerprint, classFingerprint, contextFingerprint,
     ...(sourceLocation ? { sourceLocation } : {}),
     ...(sourceColumnBase === 0 || sourceColumnBase === 1 ? { sourceColumnBase } : {}),
-    ...(expectedTag ? { expectedTag } : {}) }
+    ...(expectedTag ? { expectedTag } : {}),
+    ...(sourceLocator ? { sourceLocator: { ...sourceLocator, ...(sourceLocator.candidates ? { candidates: [...sourceLocator.candidates] } : {}) } } : {}) }
 }
 export function declaresVariable(css, name) {
   return new RegExp('(?:^|[;{])\\s*' + name + '\\s*:').test(css)

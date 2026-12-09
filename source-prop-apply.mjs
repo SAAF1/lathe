@@ -30,7 +30,7 @@ function optionType(options) {
   return null
 }
 
-async function resolveSafeFile(repoRoot, rawFile, protectedDirs) {
+export async function resolveSafeFile(repoRoot, rawFile, protectedDirs = []) {
   if (typeof rawFile !== 'string' || !rawFile.trim()) return { error: 'invalid-file-path' }
   const normalized = rawFile.trim().replace(/\\/g, '/')
   let root, target

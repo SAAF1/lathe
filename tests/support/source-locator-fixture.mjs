@@ -31,3 +31,18 @@ export function makeNode({ localName = 'button', attrs = {}, fiber = null } = {}
   if (fiber) node.__reactFiber$test123 = fiber
   return node
 }
+
+// Load the page-world locator modules in the Inspector's injection order.
+export async function loadPageModules({ origin = 'http://localhost:5173', scripts = [] } = {}) {
+  const win = {}
+  const context = vm.createContext({
+    window: win, location: { origin }, URL, JSON, Promise, setTimeout, clearTimeout,
+    performance: { getEntriesByType: () => scripts.map(name => ({ initiatorType: 'script', name })) },
+    document: { scripts: [] },
+  })
+  for (const file of ['source-locator.js', 'source-stack.js', 'remote-source.js']) {
+    const code = await readFile(new URL('../../extension/' + file, import.meta.url), 'utf8')
+    vm.runInContext(code, context, { filename: 'extension/' + file })
+  }
+  return win.LocalhostInspector
+}

@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { access } from 'node:fs/promises'
 import { featureTemplateScope, sourceContextFrom } from './source-handoff.mjs'
 import { colors, cornerProperties, declaresVariable, gridLayoutProperties, gridTrackPrimitive, gridTrackProperties, journalTarget, targetFingerprint, templateFingerprint, textStyleProperties,
-  validExpectedTag, validRoute, validScopedTarget, validSourceColumnBase, validSourceLocation, validTargetKey, validTextStyleValue, validValue, variableName } from './journal-values.mjs'
+  validExpectedTag, validRoute, validScopedTarget, validSourceColumnBase, validSourceLocation, validSourceLocator, validTargetKey, validTextStyleValue, validValue, variableName } from './journal-values.mjs'
 
 const buttonSizes = ['default', 'sm', 'lg', 'icon']
 export function journalValidators(journalRoute) {
@@ -51,6 +51,7 @@ export function journalValidators(journalRoute) {
         !['unique', 'ambiguous'].includes(record.restore) || !target || !/^[a-z][a-z0-9-]*$/.test(target.tag) ||
         !validScopedTarget(target) || !validTargetKey(target.key) || !validSourceLocation(target.sourceLocation) ||
         !validSourceColumnBase(target.sourceColumnBase) || !validExpectedTag(target.expectedTag) ||
+        !validSourceLocator(target.sourceLocator, target) ||
         [target.id, target.slot].some(value => value !== null && (typeof value !== 'string' || value.length > 120)) ||
         (record.frameState !== undefined && !targetFingerprint(record.frameState)) ||
         (record.template !== undefined && (group || pending || record.frameState !== undefined ||

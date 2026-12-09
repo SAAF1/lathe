@@ -253,6 +253,7 @@
     strokeScope = null
     strokeError = ''
     void inspectSelectedComponent(selection.current, currentRoute).catch(() => {})
+    void ui.remoteSource?.ensure(selection.current, send)
     renderFields()
     const node = selection.current
     const key = buttonSizeKey
@@ -914,11 +915,15 @@
     renderActions()
     ui.setFieldsSaving(fields, true)
     try {
+      // Let a pending React 19 source lookup for the selection finish so saved edits can carry it.
+      if (!background) await ui.remoteSource?.settle(selection.current, send)
       return await action()
     } catch (error) {
       if (isCurrentRoute(startedRoute, version)) status(error.message, true)
       if (rethrow) throw error
     } finally {
+      // Edits, saves and Undo can trigger Fast Refresh; later lookups must read fresh bundles.
+      ui.remoteSource?.invalidate()
       busy = false
       panel.setAttribute('aria-busy', 'false')
       if (currentComponent && selection.current?.isConnected) await inspectSelectedComponent(selection.current, currentRoute).catch(() => {})
@@ -1475,7 +1480,8 @@
       ? { tag: target.tag, id: target.id, slot: target.slot, key: target.key,
           ...(target.sourceLocation ? { sourceLocation: target.sourceLocation } : {}),
           ...(target.sourceColumnBase !== undefined ? { sourceColumnBase: target.sourceColumnBase } : {}),
-          ...(target.expectedTag ? { expectedTag: target.expectedTag } : {}) }
+          ...(target.expectedTag ? { expectedTag: target.expectedTag } : {}),
+          ...(target.sourceLocator ? { sourceLocator: target.sourceLocator } : {}) }
       : target
     const journalValue = value => ui.appearanceJournalValue(entry.property, value)
     return {

@@ -148,12 +148,20 @@
         }
       }
     }
+    // React 19 has no synchronous source; use a completed helper lookup for this node when present.
+    const remote = sourceLocation ? {} : ui.remoteSource?.journalFields(ui.remoteSource.peek(node)) ?? {}
+    if (remote.sourceLocation) {
+      sourceLocation = remote.sourceLocation
+      sourceColumnBase = remote.sourceColumnBase
+      expectedTag = remote.expectedTag
+    }
     return {
       tag: node.localName, id, key, slot: node.getAttribute('data-slot'), text,
       ...(anchor ? { anchor } : {}),
       ...(sourceLocation ? { sourceLocation } : {}),
       ...(sourceColumnBase === 0 || sourceColumnBase === 1 ? { sourceColumnBase } : {}),
       ...(expectedTag ? { expectedTag } : {}),
+      ...(remote.sourceLocator ? { sourceLocator: remote.sourceLocator } : {}),
       region: guarded ? regionIdentity(node, anchor) : undefined,
       classes: guarded ? classIdentity(node) : undefined,
       context: guarded ? dataContext(node) : undefined,
