@@ -1,11 +1,11 @@
 // Layer 2: Story-free auto-generated Component Matrix for any React + Vite/vite-plus repo.
-import { createRequire } from 'node:module'
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright'
 import { discoverComponentCatalog } from '../../component-catalog.mjs'
 import { captureContext, captureGuard } from './capture-context.mjs'
+import { loadVite } from './load-vite.mjs'
 import { withoutViteProxy } from './proxy-paths.mjs'
 import { captureDataSettings } from './repo-config.mjs'
 import { encodeThumb } from './capture-previews.mjs'
@@ -214,24 +214,13 @@ export function componentMatrixPlugin(spec) {
   }
 }
 
-async function resolveViteCreateServer(appRoot) {
-  const localRequire = createRequire(join(appRoot, 'package.json'))
-  for (const pkg of ['vite', 'vite-plus']) {
-    try {
-      const mod = await import(pathToFileURL(localRequire.resolve(pkg)).href)
-      if (mod.createServer) return mod.createServer
-    } catch { /* Try next bundler package. */ }
-  }
-  throw Error('Could not resolve vite or vite-plus from ' + appRoot)
-}
-
 export async function captureComponentMatrix(repoRoot, canvasDir, options = {}) {
   const { themes = ['light', 'dark'], perGroup = false, maxGroups = 48, viewport = { width: 1440, height: 900 } } = options
   const spec = await buildComponentMatrixSpec(repoRoot, { maxGroups })
   const output = resolve(canvasDir)
   await mkdir(output, { recursive: true })
   const appRoot = await realpath(spec.appRoot)
-  const createServer = await resolveViteCreateServer(appRoot)
+  const { createServer } = await loadVite(appRoot)
   const synthetic = (await captureDataSettings(appRoot, options.data ? { data: options.data } : {})).data === 'synthetic'
   const prevCwd = process.cwd()
   process.chdir(appRoot)

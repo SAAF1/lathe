@@ -87,6 +87,9 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
     if (frame.recorded) {
       button.dataset.recordedFrame = ''
       button.setAttribute('aria-description', 'Recorded checkpoint')
+    } else if (frame.alsoOn?.length) {
+      // The mapper kept one copy of a screen that repeats on other pages.
+      button.setAttribute('aria-description', 'Also on ' + frame.alsoOn.length + (frame.alsoOn.length === 1 ? ' other page' : ' other pages'))
     }
     button.setAttribute('aria-pressed', 'false')
     const text = document.createElement('span')

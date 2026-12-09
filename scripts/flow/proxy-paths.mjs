@@ -2,9 +2,8 @@
 // blocks unmocked requests on these paths so they never reach a real API.
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { loadVite } from './load-vite.mjs'
 
 const codeConfigs = ['.proxyrc.js', '.proxyrc.cjs', '.proxyrc.mjs', '.proxyrc.ts',
   'src/setupProxy.js', 'src/setupProxy.cjs', 'src/setupProxy.mjs', 'src/setupProxy.ts']
@@ -22,15 +21,10 @@ function contextRule(key, source) {
 }
 
 async function viteProxyKeys(appRoot) {
-  const require = createRequire(join(appRoot, 'package.json'))
-  for (const pkg of ['vite', 'vite-plus']) {
-    let path
-    try { path = require.resolve(pkg) } catch { continue }
-    const { resolveConfig } = await import(pathToFileURL(path))
-    const config = await resolveConfig({ root: appRoot, logLevel: 'silent' }, 'serve')
-    return Object.keys(config.server?.proxy ?? {})
-  }
-  return null
+  const vite = await loadVite(appRoot, { required: false })
+  if (!vite) return null
+  const config = await vite.resolveConfig({ root: appRoot, logLevel: 'silent' }, 'serve')
+  return Object.keys(config.server?.proxy ?? {})
 }
 
 export function apiPrefixes(api) {

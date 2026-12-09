@@ -239,7 +239,7 @@ test('mapper captures sidebar/header triggers, inline redirects, 2-step menu-to-
   }
 })
 
-test('mapper supports --storage-state session attach, --themes light,dark sweeps, and --edge-states synthesis', async () => {
+test('mapper supports --storage-state session attach on synthetic data, --themes light,dark sweeps, and --edge-states synthesis', async () => {
   const { writeFile } = await import('node:fs/promises')
   const temporary = await mkdtemp(join(tmpdir(), 'inspector-mapper-m4-'))
   const output = join(temporary, 'map')
@@ -290,6 +290,7 @@ test('mapper supports --storage-state session attach, --themes light,dark sweeps
     await exec(process.execPath, [
       join(project, 'scripts/flow/map.mjs'), temporary, origin, output,
       '--storage-state', storageFile,
+      '--data', 'synthetic',
       '--themes', 'light,dark',
       '--edge-states',
       '--presets', 'desktop',

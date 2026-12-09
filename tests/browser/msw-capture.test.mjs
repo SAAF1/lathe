@@ -100,7 +100,10 @@ test('synthetic map: mocked writes stay in their route, in-page Empty and Error 
   assert.deepEqual(stillMissing.unmockedApis.map(row => row.method + ' ' + row.path), ['GET /api/unmocked', 'POST /api/unmocked-write'])
 
   // Both "Add item" probes ran; neither route's later loads saw the other's mocked write.
-  assert.deepEqual(frames.filter(frame => frame.steps[0]?.label === 'Add item').map(frame => frame.route).sort(), ['/', '/about'])
+  // The dialog is identical on both routes, so one frame lists the other route in alsoOn.
+  const added = frames.filter(frame => frame.steps[0]?.label === 'Add item')
+  assert.equal(added.length, 1)
+  assert.deepEqual([added[0].route, ...(added[0].alsoOn ?? [])].sort(), ['/', '/about'])
   const leaks = seen.filter(row => row.added && row.added !== row.route)
   assert.deepEqual(leaks, [], 'a warm tab carried a mocked write into another route')
 

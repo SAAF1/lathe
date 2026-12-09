@@ -3,6 +3,21 @@ export function flowRoute(address) {
     (/^#!?\//.test(address.hash) ? address.hash : '')
 }
 
+// A redirect to another page often echoes the requested route in a query value
+// (/login?next=%2Fadmin). Only those echoes are dropped, so every bounce lands on
+// one route while ordinary query parameters stay.
+export function withoutRedirectEcho(landed, requested) {
+  const from = new URL(requested, landed)
+  const path = address => address.pathname.replace(/\/$/, '') || '/'
+  if (path(from) === path(landed)) return landed
+  const echoes = new Set([requested, landed.origin + requested])
+  const kept = [...landed.searchParams].filter(([, value]) => !echoes.has(value))
+  if (kept.length === landed.searchParams.size) return landed
+  const cleaned = new URL(landed)
+  cleaned.search = new URLSearchParams(kept).toString()
+  return cleaned
+}
+
 export function observePage(doc = document, mode = 'page', find) {
   if (typeof doc === 'string') { mode = doc; doc = document; find = undefined }
   const visible = node => Boolean(node.getClientRects().length &&
@@ -70,13 +85,16 @@ export function observePage(doc = document, mode = 'page', find) {
   }
   const surfaces = []
   const seenSurface = new Set()
-  const addSurface = (surfaceRole, surfaceLabel) => {
+  // 'surface-text' also returns the full normalized text of each open surface.
+  const withText = mode === 'surface-text'
+  const textOf = node => (node?.innerText ?? '').replace(/\s+/g, ' ').trim()
+  const addSurface = (surfaceRole, surfaceLabel, node) => {
     const key = surfaceRole + '\0' + surfaceLabel
     if (seenSurface.has(key)) return
     seenSurface.add(key)
-    surfaces.push({ role: surfaceRole, label: surfaceLabel })
+    surfaces.push(withText ? { role: surfaceRole, label: surfaceLabel, text: textOf(node) } : { role: surfaceRole, label: surfaceLabel })
   }
-  const stableLabels = mode === 'surfaces-v2' || mode === 'page-v2'
+  const stableLabels = mode === 'surfaces-v2' || mode === 'page-v2' || withText
   for (const node of visibleSurfaces) {
     const surfaceRole = node.getAttribute('role') || (node.matches('dialog[open]') ? 'dialog' : 'popover')
     let surfaceLabel
@@ -89,19 +107,19 @@ export function observePage(doc = document, mode = 'page', find) {
     } else {
       surfaceLabel = (doc.getElementById(node.getAttribute('aria-labelledby'))?.textContent || label(node)).trim().slice(0, 120)
     }
-    addSurface(surfaceRole, surfaceLabel)
+    addSurface(surfaceRole, surfaceLabel, node)
   }
   for (const trigger of doc.querySelectorAll('button[aria-expanded="true"][aria-controls]')) {
     const panel = doc.getElementById(trigger.getAttribute('aria-controls'))
     if (panel && visible(panel) && !visibleSurfaces.includes(panel)) {
-      addSurface(panel.getAttribute('role') || 'disclosure', (label(trigger) || label(panel)).trim().slice(0, 120))
+      addSurface(panel.getAttribute('role') || 'disclosure', (label(trigger) || label(panel)).trim().slice(0, 120), panel)
     }
   }
   for (const tab of doc.querySelectorAll('[role="tab"][aria-selected="true"]')) {
     const name = label(tab)
-    if (name && visible(tab)) addSurface('selected-tab', name)
+    if (name && visible(tab)) addSurface('selected-tab', name, doc.getElementById(tab.getAttribute('aria-controls') ?? ''))
   }
-  if (mode === 'surfaces' || mode === 'surfaces-v2') return { surfaces }
+  if (mode === 'surfaces' || mode === 'surfaces-v2' || withText) return { surfaces }
   const links = [...doc.querySelectorAll('a[href]')].filter(visible).map(node => ({ href: node.href, label: label(node) }))
   // Controlled dialogs, drawers, command palettes and disclosures may use ordinary buttons anywhere on the page.
   const openAction = /^(create|add|invite|import|new|filter|settings|customize|configure|edit|open|show|toggle|search|command|diff|terminal|preview|share|export|connect|pair|manage|switch|select|choose|view|more|details|info|help|shortcuts|keyboard|theme|appearance|sidebar|panel|inspector|review|plan|schedule|workflow)\b/i
@@ -115,16 +133,12 @@ export function observePage(doc = document, mode = 'page', find) {
     .filter(node => visible(node) && !node.closest('th') && !node.disabled && node.getAttribute('aria-disabled') !== 'true' &&
       node.getAttribute('aria-selected') !== 'true' && node.getAttribute('aria-expanded') !== 'true' &&
       node.getAttribute('type') !== 'submit')
-    .map(node => {
-      const inMain = Boolean(main && main.contains(node))
-      return {
-        role: role(node),
-        label: label(node),
-        inMain,
-        inShell: !inMain && Boolean(node.closest('aside, nav, header')),
-        popup: node.hasAttribute('aria-haspopup') || node.hasAttribute('popovertarget'),
-      }
-    })
+    .map(node => ({
+      role: role(node),
+      label: label(node),
+      inMain: Boolean(main && main.contains(node)),
+      popup: node.hasAttribute('aria-haspopup') || node.hasAttribute('popovertarget'),
+    }))
     .filter(item => item.label && !destructive.test(item.label))
   return { links, triggers, surfaces, heading: heading() }
 }

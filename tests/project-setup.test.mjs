@@ -53,6 +53,7 @@ test('router discovery supports Next.js App Router, Next.js Pages Router, and Re
     await Promise.all([nextApp, nextPages, reactRouter].map(dir => rm(dir, { recursive: true, force: true })))
   })
 
+  await writeFile(join(nextApp, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0', react: '19.0.0' } }))
   await mkdir(join(nextApp, 'src/app/(marketing)/pricing'), { recursive: true })
   await mkdir(join(nextApp, 'src/app/projects/[projectId]'), { recursive: true })
   await writeFile(join(nextApp, 'src/app/page.tsx'), 'export default function Home() { return <main /> }')
@@ -62,6 +63,8 @@ test('router discovery supports Next.js App Router, Next.js Pages Router, and Re
     router: 'next-app', routes: ['/', '/pricing', '/projects/$projectId'],
   })
 
+  // An app folder with its own next.config counts, even without a manifest.
+  await writeFile(join(nextPages, 'next.config.mjs'), 'export default {}')
   await mkdir(join(nextPages, 'pages/api'), { recursive: true })
   await mkdir(join(nextPages, 'pages/users'), { recursive: true })
   await writeFile(join(nextPages, 'pages/index.tsx'), '')
@@ -83,4 +86,26 @@ test('router discovery supports Next.js App Router, Next.js Pages Router, and Re
   assert.equal(topo.router, 'react-router')
   assert.deepEqual(topo.staticRoutes, ['/'])
   assert.deepEqual(topo.dynamicRoutes, ['/teams/$teamId'])
+})
+
+test('a non-Next React app keeping screens in src/pages is not read as Next.js file routes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'routes-not-next-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'src/pages'), { recursive: true })
+  await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { react: '19.0.0', 'react-dom': '19.0.0', 'react-router-dom': '7.0.0' } }))
+  await writeFile(join(root, 'src/pages/Dashboard.tsx'), 'export function Dashboard() { return <main /> }')
+  await writeFile(join(root, 'src/pages/Settings.tsx'), 'export function Settings() { return <main /> }')
+  await writeFile(join(root, 'src/App.tsx'), `
+    import { Routes, Route } from 'react-router-dom'
+    export function App() { return <Routes><Route path="/" element={<Dashboard />} /><Route path="/settings" element={<Settings />} /></Routes> }
+  `)
+  assert.deepEqual(await discoverRouterRoutes(root), { router: 'react-router', routes: ['/', '/settings'] })
+  // A workspace root that declares next does not make this app a Next.js app.
+  const workspace = await mkdtemp(join(tmpdir(), 'routes-not-next-ws-'))
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  await writeFile(join(workspace, 'package.json'), JSON.stringify({ devDependencies: { next: '15.0.0' } }))
+  await mkdir(join(workspace, 'web/src/pages'), { recursive: true })
+  await writeFile(join(workspace, 'web/package.json'), JSON.stringify({ dependencies: { 'react-dom': '19.0.0' } }))
+  await writeFile(join(workspace, 'web/src/pages/Home.tsx'), 'export const Home = () => null')
+  assert.equal((await discoverRouterRoutes(join(workspace, 'web'))).router, 'unknown')
 })

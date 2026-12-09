@@ -11,7 +11,7 @@ import { probeCanvas, loopbackUrl } from './canvas-probe.mjs'
 import { validateMap } from './map-validate.mjs'
 import { enclosingProxyRepo, launchProxy, listenerRoot, proxyCommand, quote } from './open-proxy.mjs'
 import { loadRepoConfig } from './repo-config.mjs'
-import { prepareStreamingCanvas, spawnStreamingMap } from './stream-canvas.mjs'
+import { prepareStreamingCanvas, spawnStreamingMap, watchStreamingMap } from './stream-canvas.mjs'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
 const hash = path => createHash('sha256').update(path).digest('hex')
@@ -115,10 +115,13 @@ async function run() {
   const repoRoot = values.repo ? await realpath(values.repo) : root
   const loaded = await loadRepoConfig(repoRoot, { ...values, app: values.app ?? (repoRoot === root ? undefined : root) })
   const { config, entry } = loaded
-  if (!['vite', 'vite-plus'].includes(entry.bundler)) {
+  // Only a React app with its own vite.config.* runs inside the Inspector's Vite host.
+  if (!entry.reactViteHost) {
+    const vite = ['vite', 'vite-plus'].includes(entry.bundler)
     if (!config.upstream) throw Error(JSON.stringify({ ok: false, missing: ['upstream'],
       detected: { app: entry.appRelative, bundler: entry.bundler },
-      message: 'Detected bundler: ' + entry.bundler + '. Set upstream or attach with ' + proxyCommand('http://localhost:<port>', entry.appRoot, entry.repoRoot) }))
+      message: 'Detected bundler: ' + entry.bundler + (vite ? ' (not a React app with its own vite.config)' : '') +
+        '. Set upstream or attach with ' + proxyCommand('http://localhost:<port>', entry.appRoot, entry.repoRoot) }))
     return openProxy(new URL('http://127.0.0.1:' + config.upstream), loaded, values)
   }
   if (config.url || config.upstream) throw Error('url and upstream are proxy-mode slots. To proxy a running app, pass its loopback URL.')
@@ -181,7 +184,7 @@ async function run() {
       if (host?.project === hash(project) && host.canvasId === hash(canvas)) {
         if (streaming) {
           mapper = spawnStreamingMap(project, origin, canvas, { data: values.data, bootstrapUrl: values['bootstrap-url'] })
-          mapperClosed = new Promise(done => { mapper.once('error', done); mapper.once('close', done) })
+          mapperClosed = watchStreamingMap(mapper, canvas, () => stopping)
         }
         ready(host, canvas, false)
         const code = await closed

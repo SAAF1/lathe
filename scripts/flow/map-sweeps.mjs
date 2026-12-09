@@ -3,7 +3,18 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { blocksForwarded } from './capture-context.mjs'
 
+// A saved session or sign-in page captures logged-in screens and writes their
+// screenshots to disk, so it needs the person's attestation that the data is fake.
+export function refuseUnattestedSession({ bootstrapUrl, storageStatePath, guard }) {
+  if (!bootstrapUrl && !storageStatePath) return
+  if (guard?.synthetic) return
+  throw Error('Signed-in capture refused: ' + (storageStatePath ? '--storage-state' : '--bootstrap-url') +
+    ' captures logged-in screens and saves their screenshots to disk, so it needs fake (synthetic) data. ' +
+    "If this app shows only synthetic data, rerun with --data synthetic or set data: 'synthetic' in the local project config.")
+}
+
 export async function resolveSessionOptions(browser, start, viewport, { bootstrapUrl, storageStatePath, guard = null } = {}) {
+  refuseUnattestedSession({ bootstrapUrl, storageStatePath, guard })
   if (storageStatePath) {
     const storageState = JSON.parse(await readFile(resolve(storageStatePath), 'utf8'))
     return { storageState, allowSameOriginWebSocket: true, guard }

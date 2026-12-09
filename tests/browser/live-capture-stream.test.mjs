@@ -166,7 +166,8 @@ test('open --stream returns immediately with pending cards and streams real scre
   t.after(() => rm(root, { recursive: true, force: true }))
   await mkdir(join(root, 'node_modules'))
   await symlink(resolve('node_modules/vite'), join(root, 'node_modules/vite'))
-  await writeFile(join(root, 'package.json'), '{"name":"stream-demo","type":"module","devDependencies":{"vite":"*"}}')
+  await writeFile(join(root, 'package.json'), '{"name":"stream-demo","type":"module","dependencies":{"react-dom":"*"},"devDependencies":{"vite":"*"}}')
+  await writeFile(join(root, 'vite.config.mjs'), 'export default {}')
   await writeFile(join(root, 'index.html'), '<!doctype html><main><h1>Stream Demo</h1></main>')
   const port = String(await availablePort())
   const child = spawn(process.execPath, ['scripts/flow/open.mjs', root, '--port', port, '--stream'], {

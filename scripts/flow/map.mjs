@@ -10,12 +10,13 @@ import { claimFrameId, frameKey, sha256, stableFrameId } from './frame-id.mjs'
 import { atomicWrite } from './json-merge.mjs'
 import { validateMap, validateRoute } from './map-validate.mjs'
 import { isAuthRoute } from './replay.mjs'
-import { flowRoute } from './page-state.mjs'
+import { flowRoute, withoutRedirectEcho } from './page-state.mjs'
 import { createAuditCapture, prepareAuditCapture, writeAudit } from './capture-variables.mjs'
-import { captureEdgeStates, captureScenarios, captureThemeSweeps, resolveSessionOptions } from './map-sweeps.mjs'
-import { createShellDeduplicator, matchesBaseline, readThemeFlags, tryResetWithEscape, waitForVisualReady } from './map-probe.mjs'
+import { captureEdgeStates, captureScenarios, captureThemeSweeps, refuseUnattestedSession, resolveSessionOptions } from './map-sweeps.mjs'
+import { baseScreenIdentity, createCaptureRegistry, matchesBaseline, openedStateIdentity, readThemeFlags, tryResetWithEscape, waitForVisualReady } from './map-probe.mjs'
 import { createRouteQueue } from './route-queue.mjs'
 import { resolveWebAppRoot } from './setup.mjs'
+import { isPendingScaffold, settleInterruptedCapture } from './stream-canvas.mjs'
 
 function parseArgs(argv) {
   const positional = [], seeds = []
@@ -79,11 +80,21 @@ if (stateRoute?.startsWith('/')) validateRoute(stateRoute)
 for (const route of [...(onlyRoutes ?? []), ...seeds, ...options.priorityRoutes]) if (route.startsWith('/')) validateRoute(route)
 const output = resolve(destination)
 const viewport = { width: 1440, height: 900 }
-const workspace = await resolveWebAppRoot(repo)
+// A refusal before this run owns the output still ends the canvas's pending
+// "Capturing…" cards, so a stream never waits on a capture that did not start.
+async function refuseRun(error) {
+  if (stream && intoCanvas) await settleInterruptedCapture(output, 'Capture did not start', { scaffoldOnly: true }).catch(() => {})
+  throw error
+}
+let workspace, topology, guard
+try {
+  workspace = await resolveWebAppRoot(repo)
+  topology = await routeTopology(workspace.appRoot)
+  // Synthetic data is a private attestation. A refused one stops before any output.
+  guard = await captureGuard(workspace.appRoot, start.origin, options.data ? { data: options.data } : {})
+  refuseUnattestedSession({ bootstrapUrl, storageStatePath, guard })
+} catch (error) { await refuseRun(error) }
 const appRoot = workspace.appRoot
-const topology = await routeTopology(appRoot)
-// Synthetic data is a private attestation. A refused one stops before any output.
-const guard = await captureGuard(appRoot, start.origin, options.data ? { data: options.data } : {})
 const candidates = topology.routes
 const listedPages = new Set(candidates.map(path => path.replace(/\/$/, '') || '/'))
 const routes = createRouteQueue()
@@ -91,6 +102,11 @@ const frames = []
 const connections = []
 const gaps = topology.dynamicRoutes.map(route => ({ route, reason: 'A concrete example URL is needed' }))
 const frameForRoute = new Map()
+// Routes whose screen repeats one already captured (same page content, or a
+// fallback page), resolved to that screen's frame when links are joined.
+const duplicateRoutes = new Map()
+const baseScreens = createCaptureRegistry()
+const openedStates = createCaptureRegistry()
 const claimedRoutes = new Set()
 const pendingLinks = []
 const takenIds = new Set()
@@ -104,7 +120,8 @@ const sharedApiPaths = () => [...apiRoutes].filter(([, owners]) => owners.size >
 
 const allowedRoutes = onlyRoutes?.length ? new Set(onlyRoutes.map(r => flowRoute(new URL(r, start)))) : null
 
-function schedule(targetUrl, exact = false) {
+// `defer` marks a static route guess, visited only after every linked route.
+function schedule(targetUrl, exact = false, defer = false) {
   const address = new URL(targetUrl, start)
   if (address.origin !== start.origin || address.username || address.password ||
       /\/(?:api|logout|sign-out|delete|remove|reject|submit|purchase)(?:[\/_-]|$)/i.test(address.pathname) ||
@@ -113,7 +130,7 @@ function schedule(targetUrl, exact = false) {
   const route = flowRoute(address)
   if (address.hash && !route.endsWith(address.hash)) return null
   if (allowedRoutes && !allowedRoutes.has(route)) return null
-  const added = routes.add(route, { exact })
+  const added = routes.add(route, { exact, defer })
   if (added === 'collapsed') return null
   if (added === 'added' && stream) {
     const key = frameKey({ route })
@@ -152,7 +169,7 @@ async function writeFrameImages(id, png) {
 
 async function capture(page, route, label, steps = [], checkpoint = [], heading, extra = {}) {
   const { png: shot, ...fields } = extra
-  const cleanSteps = steps.map(({ inShell, ...step }) => step)
+  const cleanSteps = steps.map(step => ({ ...step }))
   const key = frameKey({ scenario: fields.scenario, route, steps: cleanSteps, theme: fields.theme, state: fields.edgeState })
   // A retried probe (after a tab crash) reuses the screen it already captured.
   const existing = frames.find(frame => frame.frameKey === key)
@@ -215,7 +232,7 @@ async function waitSurfaceDelta(page, route, baseSurfaces, baseId, actionLabel) 
   return { additions: [] }
 }
 
-async function observeInteraction(page, route, steps, parentId, seenStates, depth, baseline, reuseCurrent = false, startStep = 0) {
+async function observeInteraction(page, { route, steps, parentId, seenStates, depth, baseline, routeSurfaces, reuseCurrent = false, startStep = 0 }) {
   if (!reuseCurrent && baseline?.storage) {
     await page.evaluate(snapshot => {
       try {
@@ -251,10 +268,25 @@ async function observeInteraction(page, route, steps, parentId, seenStates, dept
       }
       currentSurfaces = delta.after.surfaces
       if (i === steps.length - 1) {
-        signature = JSON.stringify(delta.additions)
+        // A deeper step must open something the base page does not already show:
+        // closing a menu can un-hide the page's own surfaces.
+        const additions = depth > 1 ? delta.additions.filter(surface => !routeSurfaces.some(old =>
+          old.role === surface.role && old.label === surface.label)) : delta.additions
+        if (!additions.length) return { opened: false }
+        signature = JSON.stringify(additions)
         if (seenStates.has(signature)) return { opened: true, signature }
         seenStates.add(signature)
-        capturedFrame = await capture(page, route, trigger.label, steps, delta.additions)
+        const identity = await openedStateIdentity(page, trigger, additions)
+        // Checked and reserved in one synchronous step, before the screenshot.
+        if (identity && openedStates.claim(identity, route)) {
+          writeMapSoon()
+          return { opened: true, signature }
+        }
+        try { capturedFrame = await capture(page, route, trigger.label, steps, additions) } catch (error) {
+          if (identity) openedStates.release(identity)
+          throw error
+        }
+        if (identity) openedStates.settle(identity, capturedFrame)
         connections.push({ from: parentId, to: capturedFrame.id, action: trigger.label, observed: true })
         surfacesAfterCapture = currentSurfaces
         if (depth < maxDepth) {
@@ -273,10 +305,9 @@ async function observeInteraction(page, route, steps, parentId, seenStates, dept
       const nextSteps = [...steps, nextTrigger]
       const canReuseOpen = f === 0 && surfacesAfterCapture && flowRoute(new URL(page.url())) === route
       try {
-        await observeInteraction(
-          page, route, nextSteps, capturedFrame.id, seenStates, depth + 1,
-          canReuseOpen ? { surfaces: surfacesAfterCapture } : baseline, canReuseOpen, canReuseOpen ? nextSteps.length - 1 : 0,
-        )
+        await observeInteraction(page, { route, steps: nextSteps, parentId: capturedFrame.id, seenStates, depth: depth + 1,
+          baseline: canReuseOpen ? { surfaces: surfacesAfterCapture } : baseline, routeSurfaces,
+          reuseCurrent: canReuseOpen, startStep: canReuseOpen ? nextSteps.length - 1 : 0 })
       } catch { /* Skip secondary triggers that fail to reopen cleanly. */ }
     }
   }
@@ -328,27 +359,37 @@ if (onlyRoutes?.length) {
   schedule(start.href, true)
   for (const seed of seeds) schedule(seed, true)
   for (const route of options.priorityRoutes) schedule(route, true)
-  if (stream) for (const path of candidates.filter(path => !path.includes('$'))) schedule(path)
+  // Stream mode lists static guesses as pending cards now, but visits them after linked routes, as below.
+  if (stream) for (const path of candidates.filter(path => !path.includes('$'))) schedule(path, false, true)
 }
 refreshPriority()
 const runStarted = Date.now()
-await mkdir(output, { recursive: true })
-const existingEntries = await readdir(output)
-if (existingEntries.length) {
-  const scaffoldOnly = intoCanvas && stream && existingEntries.every(name => ['canvas-project.json', 'variants', 'map.json'].includes(name))
-  const prior = scaffoldOnly ? await readFile(join(output, 'map.json'), 'utf8').then(JSON.parse).catch(() => null) : null
-  if (!scaffoldOnly || !prior?.capturing || prior.frames?.some(frame => frame.status && frame.status !== 'pending')) {
-    throw Error('Choose an empty output directory')
+// Refuse a non-empty folder on plain batch runs. Under --stream --into-canvas,
+// canvas files (helper pairing, sketches, edits, locks) may sit beside a pending
+// scaffold that this run fills; only an earlier capture is refused.
+async function checkOutputDirectory() {
+  await mkdir(output, { recursive: true })
+  const entries = await readdir(output)
+  if (!(stream && intoCanvas)) {
+    if (entries.length) throw Error('Choose an empty output directory')
+    return
   }
+  const earlier = entries.find(name => /^frame-/.test(name) || /^component-previews/.test(name) || ['audit.json', 'previews.json'].includes(name))
+  if (earlier) throw Error('Choose an output directory without an earlier capture (found ' + earlier + ')')
+  if (!entries.includes('map.json')) return
+  const prior = await readFile(join(output, 'map.json'), 'utf8').then(JSON.parse).catch(() => null)
+  if (!isPendingScaffold(prior)) throw Error('Choose an output directory without an earlier capture (found map.json)')
 }
+try { await checkOutputDirectory() } catch (error) { await refuseRun(error) }
 outputReady = true
 try {
   const pkg = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'))
   if (typeof pkg.name === 'string' && pkg.name.trim()) projectName = pkg.name.trim()
 } catch { /* The mapped project may have no package manifest. */ }
-if (stream) await writeMap()
-const browser = await launchBrowser()
+let browser
 try {
+  if (stream) await writeMap()
+  browser = await launchBrowser()
   const contextOptions = await timed('session', () => resolveSessionOptions(browser, start, viewport, { bootstrapUrl, storageStatePath, guard }))
   const freshContext = () => captureContext(browser, start.origin, viewport, 1, { ...contextOptions, colorScheme: 'light' })
   const initialStorage = contextOptions.storageState?.origins?.find(entry => entry.origin === start.origin)?.localStorage ?? []
@@ -356,7 +397,6 @@ try {
   const encoderContext = await browser.newContext({ viewport })
   thumbEncoder = await encoderContext.newPage()
   const scans = []
-  const shellDedup = createShellDeduplicator(2)
   const probeTargets = []
 
   // Warm tabs: one reused context per worker, recycled periodically or after a crash.
@@ -410,11 +450,12 @@ try {
     page.on('request', noteApi)
     let observed
     try { observed = await openVerified(page, route) } finally { page.off('request', noteApi) }
-    const actual = flowRoute(new URL(page.url()))
+    const landed = withoutRedirectEcho(new URL(page.url()), route)
+    const actual = flowRoute(landed)
     const targetRoute = actual
     if (actual !== route) {
       const auth = isAuthRoute(actual)
-      if (auth) gaps.push({ route, reason: 'Redirected to ' + new URL(page.url()).pathname })
+      if (auth) gaps.push({ route, reason: 'Redirected to ' + landed.pathname })
       // Drop non-auth redirect placeholders so the destination card stands cleanly on its own.
       settlePlaceholder(route, auth ? 'Redirected to ' + actual : null)
       if (claimedRoutes.has(actual)) return
@@ -422,13 +463,39 @@ try {
     }
     if (claimedRoutes.has(targetRoute)) return
     claimedRoutes.add(targetRoute)
+    // A route showing exactly the content of a screen already captured (an SPA
+    // fallback, a repeated sign-in wall) adds no card and no probes. Re-check
+    // briefly first so slow-loading pages sharing a shell/sidebar are not dropped.
+    let screenIdentity = await baseScreenIdentity(page)
+    if (screenIdentity && baseScreens.has(screenIdentity)) {
+      const deadline = Date.now() + 3000
+      while (Date.now() < deadline && screenIdentity && baseScreens.has(screenIdentity)) {
+        await new Promise(resolve => setTimeout(resolve, 150))
+        screenIdentity = await baseScreenIdentity(page)
+      }
+      if (!screenIdentity || !baseScreens.has(screenIdentity)) observed = await page.evaluate(observePage)
+    }
+    const sameScreen = screenIdentity && baseScreens.claim(screenIdentity, targetRoute)
+    if (sameScreen) {
+      duplicateRoutes.set(targetRoute, sameScreen)
+      if (actual !== route && !isAuthRoute(actual)) duplicateRoutes.set(route, sameScreen)
+      gaps.push({ route: targetRoute, reason: 'Same screen as ' + sameScreen.route })
+      settlePlaceholder(targetRoute)
+      writeMapSoon()
+      return
+    }
     for (const path of requested) apiRoutes.set(path, (apiRoutes.get(path) ?? new Set()).add(targetRoute))
     const storage = await page.evaluate(() => ({
       local: Object.entries(localStorage),
       session: Object.entries(sessionStorage),
     })).catch(() => null)
     const baseline = { surfaces: observed.surfaces, surfacesKey: JSON.stringify(observed.surfaces), theme: await readThemeFlags(page), storage }
-    const base = await capture(page, targetRoute, observed.heading, [], observed.surfaces, observed.heading)
+    let base
+    try { base = await capture(page, targetRoute, observed.heading, [], observed.surfaces, observed.heading) } catch (error) {
+      if (screenIdentity) baseScreens.release(screenIdentity)
+      throw error
+    }
+    if (screenIdentity) baseScreens.settle(screenIdentity, base)
     settlePlaceholder(targetRoute)
     frameForRoute.set(targetRoute, base.id)
     if (actual !== route && !isAuthRoute(actual)) frameForRoute.set(route, base.id)
@@ -448,7 +515,9 @@ try {
     }
     const distinct = new Map(observed.triggers.map(trigger => [trigger.role + ':' + trigger.label, trigger]))
     if (distinct.size > triggerLimit) gaps.push({ route: targetRoute, reason: 'Control budget reached', skipped: distinct.size - triggerLimit })
-    probeTargets.push({ route: targetRoute, base, baseline, triggers: [...distinct.values()].slice(0, triggerLimit) })
+    // <main> only orders controls before the budget cut; shell controls still get probed when they fit.
+    const ordered = [...distinct.values()].sort((a, b) => Number(b.inMain) - Number(a.inMain))
+    probeTargets.push({ route: targetRoute, base, baseline, triggers: ordered.slice(0, triggerLimit) })
   }
 
   // Probing runs after every known base screen is on disk, so later screens never wait behind Screen 1's clicks.
@@ -460,10 +529,9 @@ try {
       const seenStates = new Set()
       let atBaseline = await matchesBaseline(page, route, baseline)
       for (const trigger of triggers) {
-        if (shellDedup.shouldSkip(trigger)) continue
         try {
-          const result = await timed('probe', () => observeInteraction(page, route, [trigger], base.id, seenStates, 1, baseline, atBaseline))
-          if (result?.signature) shellDedup.record(trigger, route, result.signature)
+          const result = await timed('probe', () => observeInteraction(page, { route, steps: [trigger], parentId: base.id, seenStates, depth: 1,
+            baseline, routeSurfaces: baseline.surfaces, reuseCurrent: atBaseline }))
           atBaseline = result?.opened ? await tryResetWithEscape(page, route, baseline) : false
         } catch (error) {
           if (brokenTab(error)) throw error
@@ -517,7 +585,8 @@ try {
       seededStatic = true
       for (const path of candidates.filter(path => !path.includes('$'))) schedule(path)
     }
-    const route = routes.take()
+    // Static guesses wait while running pages may still link to real routes.
+    const route = routes.take({ deferred: !activeCount() })
     if (route) visited++
     return route
   }
@@ -582,7 +651,7 @@ try {
   }
 
   for (const link of pendingLinks) {
-    const to = frameForRoute.get(link.route)
+    const to = frameForRoute.get(link.route) ?? duplicateRoutes.get(link.route)?.frame?.id
     if (to && !connections.some(edge => edge.from === link.from && edge.to === to && edge.action === link.action)) {
       connections.push({ from: link.from, to, action: link.action, observed: false })
     }
@@ -600,7 +669,8 @@ try {
     staticRoutesTotal: topology.staticRoutes.length, staticRoutesCaptured: capturedStatic,
     dynamicRoutesNeedingSeeds: topology.dynamicRoutes, staticSurfaceFiles: topology.surfaces.length,
     interactiveStatesCaptured: frames.filter(frame => frame.steps.length > 0).length,
-    shellControlsDeduplicated: shellDedup.skippedCount,
+    duplicateStatesSkipped: openedStates.duplicates,
+    duplicateScreensSkipped: baseScreens.duplicates,
     timingsMs: timings,
   }
   ledger = coverageLedger({ topology, frames, unmockedApis: unmockedApis(guard) })
@@ -637,8 +707,13 @@ try {
 } finally {
   clearTimeout(writeTimer)
   if (capturing) {
+    // A failed run still ends: cards still waiting become visible gaps.
     capturing = false
+    for (const placeholder of placeholders.values()) {
+      if (placeholder.status === 'pending') Object.assign(placeholder, { status: 'gap', gapReason: 'Capture stopped before this screen' })
+    }
     await writeMap().catch(() => {})
   }
-  await browser.close()
+  clearTimeout(writeTimer)
+  await browser?.close()
 }

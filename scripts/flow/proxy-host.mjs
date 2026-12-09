@@ -39,7 +39,7 @@ export async function startProxyHost(options = {}) {
   const {
     listenPort = 0, listenHost = 'localhost', targetPort, targetHost: requestedHost,
     stateDir, helperPort = 5188, allowDirectWrite = false, noAi = true, manualSave = false,
-    serveAsset = defaultServeAsset, canvasRequest,
+    serveAsset = defaultServeAsset, canvasRequest, blockedApi = [],
   } = options
   if (!LOOPBACK_HOSTS.has(listenHost)) throw Error(`listenHost must be a loopback address, got: ${listenHost}`)
   if (requestedHost !== undefined && !LOOPBACK_HOSTS.has(requestedHost)) throw Error(`targetHost must be a loopback address, got: ${requestedHost}`)
@@ -50,7 +50,7 @@ export async function startProxyHost(options = {}) {
   const pinned = await loadPinnedBinding(stateDir, targetHost, targetPort)
   const forward = helperClient(stateDir, pinned, { helperPort, allowDirectWrite, noAi, manualSave })
   const stats = { httpRequests: 0, htmlInjections: 0, wsUpgrades: 0, wsFramesProxied: 0 }
-  const transport = createPassThrough({ targetHost, targetPort, stats, canvas: Boolean(canvasRequest) })
+  const transport = createPassThrough({ targetHost, targetPort, stats, canvas: Boolean(canvasRequest), blockedApi })
   let publicHost = ''
   let origin = ''
 

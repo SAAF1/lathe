@@ -4,6 +4,7 @@ import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { routeTopology } from './discover.mjs'
 import { frameKey, stableFrameId } from './frame-id.mjs'
+import { atomicWrite } from './json-merge.mjs'
 import { flowRoute } from './page-state.mjs'
 
 const mapScript = fileURLToPath(new URL('./map.mjs', import.meta.url))
@@ -42,9 +43,46 @@ export async function prepareStreamingCanvas(appRoot, origin, canvasDir) {
   }, null, 2))
 }
 
+// A canvas seeded above, with no screen captured yet.
+export const isPendingScaffold = map => map?.capturing === true && Array.isArray(map.frames) &&
+  map.frames.every(frame => frame.status === 'pending')
+
+// A stopped capture must not leave cards on "Capturing…" forever: the run
+// ends and each card still waiting becomes a visible gap.
+export async function settleInterruptedCapture(canvasDir, reason, { scaffoldOnly = false } = {}) {
+  const file = join(canvasDir, 'map.json')
+  const map = await readFile(file, 'utf8').then(JSON.parse).catch(() => null)
+  if (map?.capturing !== true || !Array.isArray(map.frames) || (scaffoldOnly && !isPendingScaffold(map))) return false
+  for (const frame of map.frames) {
+    if (frame.status === 'pending') Object.assign(frame, { status: 'gap', gapReason: reason })
+  }
+  map.capturing = false
+  await atomicWrite(file, JSON.stringify(map, null, 2))
+  return true
+}
+
 export function spawnStreamingMap(appRoot, targetOrigin, canvasDir, { data, bootstrapUrl } = {}) {
   const args = [mapScript, appRoot, targetOrigin, canvasDir, '--stream', '--into-canvas']
   if (data) args.push('--data', data)
   if (bootstrapUrl) args.push('--bootstrap-url', bootstrapUrl)
   return spawn(process.execPath, args, { stdio: ['ignore', 2, 2], env: { ...process.env } })
+}
+
+// Resolves when the mapper exits. A failed or stopped run is reported and its
+// remaining cards are settled, so the canvas never waits on a dead capture.
+export function watchStreamingMap(mapper, canvasDir, isStopping) {
+  return new Promise(done => {
+    let settled = false
+    const finish = async failure => {
+      if (settled) return
+      settled = true
+      if (failure) {
+        if (!isStopping()) console.error('Live capture stopped (' + failure + '). The canvas stays open; screens not captured are marked.')
+        await settleInterruptedCapture(canvasDir, 'Capture stopped before this screen').catch(() => {})
+      }
+      done(failure)
+    }
+    mapper.once('error', error => { void finish(error.message) })
+    mapper.once('close', (code, signal) => { void finish(code === 0 ? null : 'exit ' + (signal ?? code)) })
+  })
 }

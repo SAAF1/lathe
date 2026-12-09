@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 export { enclosingProxyRepo } from './repo-config.mjs'
 import { privateRepoState } from './repo-config.mjs'
 import { validateMap } from './map-validate.mjs'
-import { prepareStreamingCanvas, spawnStreamingMap } from './stream-canvas.mjs'
+import { prepareStreamingCanvas, spawnStreamingMap, watchStreamingMap } from './stream-canvas.mjs'
 
 const exec = promisify(execFile)
 const helper = fileURLToPath(new URL('../../local-helper.mjs', import.meta.url))
@@ -166,7 +166,7 @@ export async function launchProxy(url, { entry, state, config, values, port, noA
         '--listen', String(port), '--listen-host', publicUrl.hostname, ...(allowDirectWrite ? ['--allow-direct-write'] : []), noAi ? '--no-ai' : '--allow-ai'])
     if (streaming) {
       mapper = spawnStreamingMap(appRoot, url.origin, canvas, { data: values.data, bootstrapUrl: values['bootstrap-url'] })
-      mapperClosed = new Promise(done => { mapper.once('error', done); mapper.once('close', done) })
+      mapperClosed = watchStreamingMap(mapper, canvas, () => controller.signal.aborted)
     }
     console.log(JSON.stringify({ ok: true, mode: canvas ? 'proxy-canvas' : 'proxy',
       url: canvas ? host.origin + '/__inspector-flow/' : host.origin, ...(canvas && { canvas }), port, targetUrl: url.origin, appRoot,

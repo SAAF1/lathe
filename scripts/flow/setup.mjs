@@ -125,6 +125,15 @@ async function detectBundler(dir, pkg) {
   return config || ['next', 'parcel', 'webpack', 'vite'].find(name => deps[name])
 }
 
+// The in-process host compiles JSX with React-only tooling through the app's own
+// Vite config. Any other app (Vue, Svelte, Astro, plain Vite) opens through Proxy-Canvas.
+export async function usesReactViteHost(appRoot) {
+  const files = await readdir(appRoot).catch(() => [])
+  if (!files.some(file => /^vite\.config\.[cm]?[jt]s$/.test(file))) return false
+  const pkg = await readJson(join(appRoot, 'package.json'))
+  return ['dependencies', 'devDependencies', 'peerDependencies'].some(field => Boolean(pkg?.[field]?.['react-dom']))
+}
+
 export async function detectProjectEntry(repoRoot, selectedApp, detected) {
   const workspace = detected ?? await resolveWebAppRoot(repoRoot)
   const root = workspace.repoRoot
@@ -135,7 +144,8 @@ export async function detectProjectEntry(repoRoot, selectedApp, detected) {
     (appRoot !== root && await detectBundler(root, rootPkg)) || 'unknown'
   const hasModules = async dir => (await stat(join(dir, 'node_modules')).catch(() => null))?.isDirectory()
   const hasNodeModules = Boolean(await hasModules(appRoot) || (appRoot !== root && await hasModules(root)))
-  return { ...workspace, appRoot, appRelative: relative(root, appRoot) || '.', bundler, hasNodeModules, packageManager: rootPkg?.packageManager ?? appPkg?.packageManager }
+  return { ...workspace, appRoot, appRelative: relative(root, appRoot) || '.', bundler, reactViteHost: await usesReactViteHost(appRoot),
+    hasNodeModules, packageManager: rootPkg?.packageManager ?? appPkg?.packageManager }
 }
 
 async function countStateSuites(appRoot) {

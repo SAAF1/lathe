@@ -60,8 +60,13 @@ test('repo-root config precedence, command approval and slot boundaries', async 
   await assert.rejects(load({ app: 'outside' }), /inside/)
   await writeFile(join(root, 'apps/one/package.json'), JSON.stringify({ devDependencies: { vite: '6.0.0' } }))
   await commit({ app: 'apps/one', start: 'npm run vite-dev', build: { command: 'npm run mock-build', output: 'dist' } })
+  // A plain Vite app opens through Proxy-Canvas, which runs the committed start command.
+  await assert.rejects(load({ app: 'apps/one' }), /start.*--approve-commands/)
+  await writeFile(join(root, 'apps/one/package.json'), JSON.stringify({ dependencies: { 'react-dom': '19.0.0' }, devDependencies: { vite: '6.0.0' } }))
+  await writeFile(join(root, 'apps/one/vite.config.ts'), 'export default {}')
   const viteLoaded = await load({ app: 'apps/one' })
   assert.equal(viteLoaded.entry.bundler, 'vite')
+  assert.equal(viteLoaded.entry.reactViteHost, true)
   await assert.rejects(loadRepoConfig(root, { app: 'apps/one' }, { proxy: true }), /start.*--approve-commands/)
   // Listener-detected app acts as an auto-detect fallback and yields to committed/local config.
   await rm(join(approved.state, 'config.json'))

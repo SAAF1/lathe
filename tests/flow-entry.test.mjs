@@ -79,7 +79,13 @@ test('directory guidance distinguishes Vite, non-JS, Parcel, and ambiguous works
   }
   await rm(join(root, '.parcelrc'))
   await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { vite: '7' }, packageManager: 'pnpm@10', workspaces: ['apps/*'] }))
+  // Plain Vite without React opens through Proxy-Canvas, so it needs a running upstream.
+  assert.throws(() => cli('open', root), /Detected bundler: vite \(not a React app with its own vite.config\)/)
+  await writeFile(join(root, 'vite.config.js'), 'export default {}')
+  await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { vite: '7', 'react-dom': '19' }, packageManager: 'pnpm@10', workspaces: ['apps/*'] }))
   assert.throws(() => cli('open', root), /Missing node_modules.*pnpm install/)
+  await rm(join(root, 'vite.config.js'))
+  await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { vite: '7' }, packageManager: 'pnpm@10', workspaces: ['apps/*'] }))
   for (const app of ['one', 'two']) {
     await mkdir(join(root, 'apps', app), { recursive: true })
     await writeFile(join(root, 'apps', app, 'index.html'), '')

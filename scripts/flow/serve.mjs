@@ -8,8 +8,6 @@ import { queueVariantCapture } from './variant-capture-queue.mjs'
 import { createServer } from 'node:http'
 import { readFile, realpath } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
-import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import { serveWorkspaceAsset, servePreviewAsset } from './workspace-assets.mjs'
 import { canvasRecordedFlows, recordedTestsPath, serveCanvasRecording, serveRecordedTestAsset } from './recorded-test-assets.mjs'
 import { flowPath } from '../../extension/flow-attachment.js'
@@ -19,7 +17,7 @@ import { validateMap } from './map-validate.mjs'
 import { recaptureFrame } from './recapture-frame.mjs'
 import { streamFrameEvents } from './frame-events.mjs'
 import { SERVICE_WORKER_BYPASS } from './http-passthrough.mjs'
-import { withoutViteProxy } from './proxy-paths.mjs'
+import { forwardedPaths, withoutViteProxy } from './proxy-paths.mjs'
 import { captureDataSettings } from './repo-config.mjs'
 import { canvasActivity, activityFile } from './canvas-activity.mjs'
 import { canvasHelper } from './canvas-helper.mjs'
@@ -469,13 +467,8 @@ function handleRequest(request, response) {
 if (sourceMode) {
   // Use the project's own Vite configuration, aliases, React version and file watcher.
   process.chdir(appRoot)
-  const localRequire = createRequire(join(appRoot, 'package.json'))
-  let vitePath
-  for (const pkg of ['vite', 'vite-plus']) {
-    try { vitePath = localRequire.resolve(pkg); break } catch { /* Try next bundler package. */ }
-  }
-  if (!vitePath) throw Error('Could not resolve vite or vite-plus from ' + appRoot)
-  const { createServer: createViteServer } = await import(pathToFileURL(vitePath))
+  const { loadVite } = await import('./load-vite.mjs')
+  const { createServer: createViteServer } = await loadVite(appRoot)
   const { componentPreviewSites } = await import('./component-preview-sites.mjs')
   const { tableRenderSites } = await import('./table-render-sites.mjs')
   const { buildComponentMatrixSpec, componentMatrixPlugin } = await import('./component-matrix.mjs')
@@ -515,9 +508,12 @@ if (sourceMode) {
   console.log('Inspector project preview listening on ' + port)
 } else if (proxyMode) {
   const { startProxyHost } = await import('./proxy-host.mjs')
+  // Under a synthetic-data attestation, live backend paths stay closed, as during capture.
+  const { data, api } = await captureDataSettings(appRoot, { data: process.env.INSPECTOR_DATA || undefined })
+  const blockedApi = data === 'synthetic' ? (await forwardedPaths(appRoot, { api })).rules : []
   const proxy = await startProxyHost({ listenHost: proxyOrigin.hostname, listenPort: Number(port),
     targetPort: upstreamPort, stateDir: process.env.INSPECTOR_CANVAS_HELPER_STATE,
-    canvasRequest: handleRequest, ...helperOptions })
+    canvasRequest: handleRequest, blockedApi, ...helperOptions })
   process.send?.({ origin: proxy.origin })
   console.log('Inspector proxy canvas listening on ' + proxy.origin)
 } else {

@@ -80,6 +80,16 @@ export async function capture(page, encoder, output, file, overviewWidth, thumbF
   return sharp ? sharpFile : undefined
 }
 
+// Which of a route's first interactive steps are visible on its base screen at this size.
+async function firstStepVisibility(page, steps) {
+  const visible = new Map()
+  for (const step of steps) {
+    const trigger = locateTrigger(page, step, true)
+    if (await trigger.count() === 1) visible.set(JSON.stringify(step), await trigger.isVisible())
+  }
+  return visible
+}
+
 export async function capturePreviews(browser, output, map, contextOptions = {}) {
   const { origin, viewport, frames } = map
   if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin)) throw Error('Expected a localhost map')
@@ -124,6 +134,16 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
         if (/^frame-\d+$/.test(frame.id) && url.origin === origin) work.push({ preset, size, frame, url })
       }
     }
+    // At tablet and phone sizes, a base screen records which first steps it shows.
+    // A state whose first control is hidden there is marked without reloading.
+    const firstSteps = new Map()
+    for (const frame of frames) {
+      if (!frame.steps?.length) continue
+      const steps = firstSteps.get(frame.route) ?? new Map()
+      steps.set(JSON.stringify(frame.steps[0]), frame.steps[0])
+      firstSteps.set(frame.route, steps)
+    }
+    const baseVisibility = new Map()
     const workers = Math.max(1, Math.min(concurrency, work.length || 1))
     let next = 0
     async function runWorker() {
@@ -132,6 +152,14 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
       try {
         while (next < work.length) {
           const { preset, size: { width, height }, frame, url } = work[next++]
+          if (preset !== 'desktop' && frame.steps?.length &&
+              baseVisibility.get(preset + '\0' + frame.route)?.get(JSON.stringify(frame.steps[0])) === false) {
+            (previews[frame.id] ??= {})[preset] = { unavailable: 'hidden-control' }
+            gaps.push({ id: frame.id, label: frame.label, preset, stage: 'step-click', reason: 'hidden-control',
+              detail: 'Control is hidden on the base screen at this size' })
+            dirty.add(frame.id)
+            continue
+          }
           let stage = 'goto'
           let isolatedContext = null
           let page = sharedPage
@@ -174,6 +202,10 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
                 throw Error(actual !== frame.route ? `Redirected to ${actual}` : 'Mapped state changed at this size')
               }
               await pause(40)
+            }
+            if (preset !== 'desktop' && !frame.steps?.length && firstSteps.has(frame.route)) {
+              const visible = await firstStepVisibility(page, firstSteps.get(frame.route).values()).catch(() => null)
+              if (visible) baseVisibility.set(preset + '\0' + frame.route, visible)
             }
             stage = 'capture'
             const prefix = frame.id + '-' + preset

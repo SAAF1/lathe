@@ -132,10 +132,10 @@ export async function loadRepoConfig(directory, cli = {}, { publication = false,
   const entry = await detectProjectEntry(root, app, detected)
   if (config.url) config.url = publicUrl(config.url)
   if (config.upstream) config.upstream = Number(config.upstream)
-  // Native Vite directory launches and Vite Variant builds never run committed
+  // The in-process React Vite host and Vite Variant builds never run committed
   // start/build commands; proxy launches and non-Vite builds enforce approval.
-  const isVite = ['vite', 'vite-plus'].includes(entry.bundler)
-  const commands = isVite && !proxy ? [] : publication ? ['build'] : ['start', 'build']
+  const inProcess = publication ? ['vite', 'vite-plus'].includes(entry.bundler) : entry.reactViteHost
+  const commands = inProcess && !proxy ? [] : publication ? ['build'] : ['start', 'build']
   for (const key of commands) {
     if (!(key in committed) || key in overrides || key in local) continue
     const fingerprint = digest(JSON.stringify([key, app, config[key]]))

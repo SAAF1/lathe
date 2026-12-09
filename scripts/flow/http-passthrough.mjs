@@ -2,6 +2,7 @@ import { request as httpRequest } from 'node:http'
 import { connect } from 'node:net'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
 import { flowPath } from '../../extension/flow-attachment.js'
+import { forwardedRule } from './proxy-paths.mjs'
 
 const DECODERS = { gzip: gunzipSync, 'x-gzip': gunzipSync, deflate: inflateSync, br: brotliDecompressSync }
 
@@ -97,9 +98,27 @@ function canvasFrameHeaders(headers) {
   if (csp) headers['content-security-policy'] = csp.replace(/(^|[;,])(\s*frame-ancestors\s+)'none'(?=\s*(?:[;,]|$))/gi, "$1$2'self'")
 }
 
-export function createPassThrough({ targetHost, targetPort, stats, canvas }) {
+// Synthetic data only: a live request on a path the dev server forwards to a
+// backend was not mocked by the app, so it is refused instead of sent upstream.
+function blockedBackendPath(blockedApi, req, isUpgrade = false) {
+  if (!blockedApi?.length) return null
+  const pathname = URL.parse(req.url, 'http://upstream.invalid')?.pathname ?? req.url
+  const dest = req.headers['sec-fetch-dest']
+  const resourceType = isUpgrade ? 'websocket' : (!dest || dest === 'empty' ? 'fetch' : dest)
+  return forwardedRule(blockedApi, pathname, resourceType) ? pathname : null
+}
+
+export function createPassThrough({ targetHost, targetPort, stats, canvas, blockedApi = [] }) {
   const activeSockets = new Set()
   function proxyHttp(req, res, origin) {
+    const blocked = blockedBackendPath(blockedApi, req)
+    if (blocked) {
+      stats.blockedBackendRequests = (stats.blockedBackendRequests ?? 0) + 1
+      res.writeHead(403, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+        .end(JSON.stringify({ ok: false, error: 'Synthetic data mode blocked an unmocked backend request to ' + blocked +
+          '. Mock this path in the app, or open without --data synthetic.' }))
+      return
+    }
     const upstreamHeaders = { ...req.headers, host: authority(targetHost, targetPort) }
     if (upstreamHeaders.origin === origin) upstreamHeaders.origin = 'http://' + upstreamHeaders.host
     if (req.method === 'GET' && (req.headers['service-worker'] === 'script' || String(req.headers.accept ?? '').toLowerCase().includes('text/html'))) upstreamHeaders['accept-encoding'] = 'identity'
@@ -162,7 +181,7 @@ export function createPassThrough({ targetHost, targetPort, stats, canvas }) {
   }
 
   function upgrade(req, clientSocket, head, publicHost, origin) {
-    if (req.headers.host !== publicHost) { clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return }
+    if (req.headers.host !== publicHost || blockedBackendPath(blockedApi, req, true)) { clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return }
     const upstream = connect(targetPort, targetHost)
     activeSockets.add(clientSocket); activeSockets.add(upstream)
     let closed = false

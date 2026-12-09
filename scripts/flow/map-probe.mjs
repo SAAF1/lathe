@@ -1,4 +1,4 @@
-// Generic visual readiness, conservative Escape reset, and cross-route shell deduplication.
+// Generic visual readiness, conservative Escape reset, and run-wide duplicate screen detection.
 import { flowRoute, observePage } from './page-state.mjs'
 
 export async function waitForVisualReady(page, maxWaitMs = 1800) {
@@ -53,26 +53,51 @@ export async function tryResetWithEscape(page, route, baseline) {
   return false
 }
 
-export function createShellDeduplicator(minMatchingRoutes = 2) {
-  const outcomes = new Map()
-  let skipped = 0
+// A base screen's identity: its title and full visible text. Near-empty
+// loading shells get none, so they are never treated as the same screen.
+export async function baseScreenIdentity(page) {
+  const { title, text } = await page.evaluate(() => ({ title: document.title.trim(),
+    text: (document.body?.innerText ?? '').replace(/\s+/g, ' ').trim() })).catch(() => ({ title: '', text: '' }))
+  return text.length >= 16 && !/^loading[. …]*$/i.test(text) ? JSON.stringify([title, text]) : null
+}
+
+// An opened state's identity: the control plus the full text of what it opened.
+// The same control opening different content on another page stays distinct.
+// A surface without text (a bare selected tab) gives no run-wide identity.
+export async function openedStateIdentity(page, trigger, additions) {
+  const { surfaces } = await page.evaluate(observePage, 'surface-text')
+  const texts = additions.map(added => surfaces.find(open => open.role === added.role && open.label === added.label)?.text ?? '')
+  return texts.every(Boolean) ? JSON.stringify([trigger.role, trigger.label, Boolean(trigger.popup), additions, texts]) : null
+}
+
+// One capture per distinct screen across the whole run. `claim` checks and
+// reserves an identity in one synchronous step, so parallel tabs never race.
+// A repeat returns the owner and is listed on its frame's `alsoOn` routes.
+export function createCaptureRegistry() {
+  const owners = new Map()
+  let duplicates = 0
   return {
-    shouldSkip(trigger) {
-      if (!trigger.inShell) return false
-      const key = trigger.role + ':' + trigger.label
-      const entry = outcomes.get(key)
-      if (!entry || entry.diverged || entry.routes.size < minMatchingRoutes) return false
-      skipped++
-      return true
+    has(identity) { return owners.has(identity) },
+    claim(identity, route) {
+      const owner = owners.get(identity)
+      if (!owner) {
+        owners.set(identity, { route, frame: null, alsoOn: [] })
+        return null
+      }
+      duplicates++
+      if (route !== owner.route && !owner.alsoOn.includes(route)) {
+        owner.alsoOn.push(route)
+        if (owner.frame) owner.frame.alsoOn = owner.alsoOn
+      }
+      return owner
     },
-    record(trigger, route, signature) {
-      if (!trigger.inShell || !signature) return
-      const key = trigger.role + ':' + trigger.label
-      let entry = outcomes.get(key)
-      if (!entry) outcomes.set(key, entry = { signature, routes: new Set([route]), diverged: false })
-      else if (entry.signature !== signature) entry.diverged = true
-      else entry.routes.add(route)
+    settle(identity, frame) {
+      const owner = owners.get(identity)
+      owner.frame = frame
+      if (owner.alsoOn.length) frame.alsoOn = owner.alsoOn
     },
-    get skippedCount() { return skipped },
+    // A capture that failed after its claim frees the identity for the next route.
+    release(identity) { owners.delete(identity) },
+    get duplicates() { return duplicates },
   }
 }

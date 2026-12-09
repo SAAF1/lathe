@@ -105,10 +105,21 @@ async function reactRouterRoutes(root) {
   return found.size ? { router: 'react-router', routes: [...found].sort() } : null
 }
 
+// Next.js file routes apply only to an app that declares next itself or has its
+// own next.config. A plain React app may still keep components in src/pages.
+async function isNextApp(root) {
+  let pkg = null
+  try { pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) } catch { /* No readable manifest. */ }
+  if (['dependencies', 'devDependencies', 'peerDependencies'].some(field => pkg?.[field]?.next)) return true
+  for (const ext of ['js', 'mjs', 'cjs', 'ts']) if (await exists(join(root, 'next.config.' + ext))) return true
+  return false
+}
+
 export async function discoverRouterRoutes(root) {
+  const next = await isNextApp(root)
   return (await tanstackRoutes(root)) ??
-    (await nextAppRoutes(root)) ??
-    (await nextPagesRoutes(root)) ??
+    (next ? await nextAppRoutes(root) : null) ??
+    (next ? await nextPagesRoutes(root) : null) ??
     (await reactRouterRoutes(root)) ??
     { router: 'unknown', routes: [] }
 }
