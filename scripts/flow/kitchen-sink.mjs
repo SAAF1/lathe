@@ -14,6 +14,7 @@ import { repoSettings } from './repo-config.mjs'
 const exec = promisify(execFile)
 export const KITCHEN_SINK_PATH = '/lathe-kitchen-sink.html'
 const HTML = 'lathe-kitchen-sink.html', SPECIMENS = 'LatheKitchenSink', MOUNT = 'lathe-kitchen-sink', CSS = 'lathe-kitchen-sink.css'
+const uiKitDir = /(?:^|\/)(?:ui|primitives)\//i
 const componentDir = /(?:^|\/)(?:components?|ui|primitives)\//i
 const reserved = ['React', 'LatheKitchenSink', 'LatheSpecimenBoundary', 'Specimen', 'SpecimenCard', 'ReactDOM', 'createRoot']
 const posix = path => path.split(sep).join('/')
@@ -75,7 +76,9 @@ export async function planKitchenSink(appRoot) {
   const { discoverComponentCatalog } = await import('../../component-catalog.mjs')
   const src = srcDirOf(appRoot)
   const { definitions } = await discoverComponentCatalog(src, { includeVisualRoots: true })
-  const bySource = Map.groupBy(definitions.filter(item => componentDir.test(posix(item.source))), item => item.source)
+  const inUiKit = definitions.filter(item => uiKitDir.test(posix(item.source)))
+  const scoped = inUiKit.length ? inUiKit : definitions.filter(item => componentDir.test(posix(item.source)))
+  const bySource = Map.groupBy(scoped, item => item.source)
   const ext = existsSync(join(appRoot, 'tsconfig.json')) || [...bySource.keys()].some(file => /\.tsx?$/.test(file)) ? 'tsx' : 'jsx'
   const taken = new Set(reserved), files = []
   for (const [source, items] of [...bySource].sort(([a], [b]) => a.localeCompare(b))) {

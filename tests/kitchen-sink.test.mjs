@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { createComponentPreviews } from '../scripts/flow/design-system-previews.mjs'
+import { attachIconGlyphs } from '../scripts/flow/icon-glyphs.mjs'
 import { cleanKitchenSink, componentSheetSource, generateKitchenSink, readKitchenSink } from '../scripts/flow/kitchen-sink.mjs'
 
 const exec = promisify(execFile)
@@ -221,4 +222,35 @@ test('monorepo exclude merges per app, preserves user rules, detects Tailwind v3
   assert.match(afterCleanA, /\*\.local/)
   assert.match(afterCleanA, /keep-me\.tmp/)
   assert.doesNotMatch(afterCleanA, /\/apps\/a\//)
+})
+
+
+test('prefers dedicated ui/ folder over app feature components, and loads real lucide-react SVG geometry', async t => {
+  const mixed = {
+    ...app,
+    'src/components/ChatView.tsx': 'export function ChatView() { return <section>Chat</section> }\n',
+    'node_modules/lucide-react/package.json': '{"name":"lucide-react","version":"0.564.0"}',
+    'node_modules/lucide-react/dist/esm/icons/arrow-left.js': `
+      const __iconNode = [["path", { d: "m12 19-7-7 7-7", key: "1" }], ["path", { d: "M19 12H5", key: "2" }]];
+      export default __iconNode;
+    `,
+  }
+  const dir = await makeRepo(t, mixed)
+  const generated = await generateKitchenSink(dir)
+  assert.equal(generated.ok, true)
+  assert.deepEqual(generated.components.map(c => c.name), ['Button', 'Card', 'Input'], 'skips src/components/ChatView when src/components/ui exists')
+
+  const flatOnly = await makeRepo(t, {
+    'package.json': app['package.json'], 'tsconfig.json': '{}', 'index.html': app['index.html'],
+    'src/main.tsx': app['src/main.tsx'], 'src/index.css': app['src/index.css'], 'src/App.tsx': app['src/App.tsx'],
+    'src/components/Button.tsx': app['src/components/ui/button.tsx'],
+  })
+  const flatResult = await generateKitchenSink(flatOnly)
+  assert.equal(flatResult.ok, true)
+  assert.deepEqual(flatResult.components.map(c => c.name), ['Button'], 'falls back to components/ when no ui/ folder exists')
+
+  const items = [{ source: 'lucide-react', name: 'ArrowLeftIcon' }, { source: 'lucide-react', name: 'MissingIcon' }]
+  await attachIconGlyphs(items, dir)
+  assert.deepEqual(items[0].iconSvg, [['path', { d: 'm12 19-7-7 7-7' }], ['path', { d: 'M19 12H5' }]])
+  assert.equal(items[1].iconSvg, undefined)
 })

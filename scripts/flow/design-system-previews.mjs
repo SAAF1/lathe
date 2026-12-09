@@ -4,6 +4,7 @@
 import { readPhotoIndex } from './component-photo-files.mjs'
 import { storyCategory } from './design-system-layout.mjs'
 import { specimenUrl } from './component-specimen.mjs'
+import { attachIconGlyphs } from './icon-glyphs.mjs'
 import { fetchStorybookStories, matchStorybookPreviews } from './storybook-previews.mjs'
 
 const localFile = /\.[cm]?[jt]sx?$/
@@ -11,8 +12,9 @@ const storiesPerCard = 12
 
 // componentSheet() resolves to { url, components: [{ name, source }] } or null. Only components listed on a
 // generated sheet get a card frame; any other components page is offered as one sheet-level link.
-export function createComponentPreviews({ storybookUrl = null, componentSheet = async () => null, specimenSpec = () => null, cacheMs = 30000 } = {}) {
+export function createComponentPreviews({ appRoot = null, storybookUrl = null, componentSheet = async () => null, specimenSpec = () => null, cacheMs = 30000 } = {}) {
   let cached = null
+  const iconCache = new Map()
   function stories() {
     if (!storybookUrl) return Promise.resolve(null)
     if (!cached || Date.now() - cached.at > cacheMs) {
@@ -33,6 +35,7 @@ export function createComponentPreviews({ storybookUrl = null, componentSheet = 
     const spec = specimenSpec()
     const specimens = new Set(spec?.groups.flatMap(group => group.components.map(comp => comp.source + '\0' + comp.name)))
     const components = sheet.sections.flatMap(section => section.items).filter(item => item.type === 'component')
+    await attachIconGlyphs(components, appRoot, iconCache)
     const familyOf = new Map((sheet.families ?? []).flatMap(f => f.memberIds.map(id => [id, f.id])))
     const matches = storybook?.stories.length
       ? matchStorybookPreviews(components.map(({ id, name, source, definitionSource, definitionName, importPaths }) => ({

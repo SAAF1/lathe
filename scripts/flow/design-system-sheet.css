@@ -217,6 +217,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .ds-icon-tile[data-selected] { border-color: var(--li-active); box-shadow: 0 0 0 1px var(--li-active); }
 .ds-icon-tile:is([data-bucket="phase-out"], [data-bucket="ignore"]) { opacity: 0.5; }
 .ds-icon-tile[data-bucket="use"] .ds-icon-glyph { color: var(--ds-use); }
-.ds-icon-glyph { font-size: 12px; font-weight: 600; line-height: 18px; }
+.ds-icon-glyph { display: inline-flex; align-items: center; justify-content: center; height: 18px; font-size: 12px; font-weight: 600; line-height: 18px; }
+.ds-icon-glyph svg { display: block; width: 18px; height: 18px; }
 .ds-icon-name { max-width: 100%; color: var(--li-muted); font-size: 9.5px; line-height: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ds-icon-chosen { min-height: 16px; }

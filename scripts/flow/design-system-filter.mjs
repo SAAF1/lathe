@@ -57,6 +57,13 @@ export function openFilterPopover(anchor, filters, counts, onChange) {
   }
   columns.append(category, verdict)
   popup.append(search, columns)
+  if (counts.appComponents > 0) {
+    const scope = ui.element('fieldset', 'ds-filter-group')
+    scope.append(ui.element('legend', '', 'Scope'))
+    scope.append(choice('checkbox', 'showAppComponents', 'app', 'Show app components', Boolean(filters.showAppComponents), counts.appComponents,
+      target => onChange({ showAppComponents: target.checked })))
+    popup.append(scope)
+  }
   const close = ui.mountPopup(anchor, popup, rect => [rect.left, rect.bottom + 6], { below: true })
   popup.addEventListener('keydown', event => {
     if (event.key === 'Escape' || (event.key === 'Enter' && event.target === input)) {
@@ -94,6 +101,7 @@ export function activeFilters(state, drillLabel, change) {
     }])
   }
   if (state.verdict !== 'all') list.push([verdictFilters.find(([value]) => value === state.verdict)[1], () => change({ verdict: 'all' })])
+  if (state.showAppComponents) list.push(['App components', () => change({ showAppComponents: false, source: null })])
   return list
 }
 

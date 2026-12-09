@@ -85,13 +85,24 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
   const layers = createDesignSystemLayers({ onReveal: id => revealFrame(id) })
   const shelves = createShelves()
   const state = { sheet: null, error: null, loading: null, query: '', categories: new Set(), verdict: 'all',
-    source: null, drill: null, selected: null, mode: 'canvas' }
+    showAppComponents: false, source: null, drill: null, selected: null, mode: 'canvas' }
   try { state.mode = ['grid', 'column'].includes(sessionStorage.getItem(modeKey)) ? 'grid' : 'canvas' } catch {}
   let closeFilter = null
 
   const sections = () => state.sheet?.sections ?? []
-  const allItems = () => sections().flatMap(section => section.items)
-  const findItem = id => allItems().find(item => item.id === id)
+  const uiKitSection = section => section.items.some(item => item.type === 'component') &&
+    section.sourceGroup !== handBuilt && !catchAll.has(section.sourceGroup) &&
+    (/(?:^|\/)(?:ui|primitives)$/i.test(section.sourceGroup) || section.sourceGroup.startsWith('@') || !section.sourceGroup.includes('/'))
+  const appComponentSection = section => {
+    if (!section.items.some(item => item.type === 'component')) return false
+    if (section.sourceGroup === 'Feature-specific') return true
+    if (section.sourceGroup === handBuilt || catchAll.has(section.sourceGroup) || uiKitSection(section)) return false
+    return sections().some(uiKitSection)
+  }
+  const activeSections = () => state.showAppComponents ? sections() : sections().filter(section => !appComponentSection(section))
+  const appComponentCount = () => sections().filter(appComponentSection).reduce((sum, section) => sum + section.items.length, 0)
+  const allItems = () => activeSections().flatMap(section => section.items)
+  const findItem = id => sections().flatMap(section => section.items).find(item => item.id === id)
   const inSource = (item, key) => !key || item.sourceGroup === key
   const visible = (item, filtersOnly = false) => matchesFilters(item, state, categoryOf, itemLabel) &&
     (filtersOnly || ((!state.drill || item.id === state.drill) && inSource(item, state.source)))
@@ -100,7 +111,7 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
     const uses = section => section.items.reduce((sum, item) => sum + (item.uses ?? 0), 0)
     const rank = section => section.sourceGroup === handBuilt ? 3 : catchAll.has(section.sourceGroup) ? 2
       : section.items.some(item => item.type === 'component') ? 0 : 1
-    return [...sections()].sort((a, b) => rank(a) - rank(b) || uses(b) - uses(a))
+    return [...activeSections()].sort((a, b) => rank(a) - rank(b) || uses(b) - uses(a))
   }
 
   function labelFor(id) {
@@ -155,8 +166,11 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
 
   filterButton.onclick = () => {
     if (closeFilter && filterButton.getAttribute('aria-expanded') === 'true') { closeFilter(); return }
-    const counts = Object.fromEntries([['all', allItems().length], ...categories.map(([key]) =>
-      [key, allItems().filter(item => categoryOf(item) === key).length])])
+    const counts = {
+      ...Object.fromEntries([['all', allItems().length], ...categories.map(([key]) =>
+        [key, allItems().filter(item => categoryOf(item) === key).length])]),
+      appComponents: appComponentCount(),
+    }
     closeFilter = openFilterPopover(filterButton, state, counts, change)
   }
 

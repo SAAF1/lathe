@@ -103,6 +103,32 @@ export function itemFrame(frame, ctx) {
   return card
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg'
+function iconGlyph(item) {
+  const wrap = ui.element('span', 'ds-icon-glyph')
+  if (Array.isArray(item.iconSvg) && item.iconSvg.length) {
+    const svg = document.createElementNS(SVG_NS, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('width', '18')
+    svg.setAttribute('height', '18')
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('stroke', 'currentColor')
+    svg.setAttribute('stroke-width', '1.75')
+    svg.setAttribute('stroke-linecap', 'round')
+    svg.setAttribute('stroke-linejoin', 'round')
+    svg.setAttribute('aria-hidden', 'true')
+    for (const [tag, attrs] of item.iconSvg) {
+      const node = document.createElementNS(SVG_NS, tag)
+      for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value))
+      svg.append(node)
+    }
+    wrap.append(svg)
+    return wrap
+  }
+  wrap.textContent = item.name.replace(/Icon$/, '').replace(/[^A-Z0-9]/g, '').slice(0, 2) || item.name.slice(0, 2)
+  return wrap
+}
+
 // One dense Icon Grid per library. Each tile selects its icon for verdicts, Feedback and Uses.
 export function iconGrid(frame, ctx) {
   const { library, icons } = frame
@@ -123,8 +149,7 @@ export function iconGrid(frame, ctx) {
     if (ctx.selectedId === item.id) tile.dataset.selected = ''
     tile.setAttribute('aria-label', 'Open feedback for ' + item.name + ', ' + plural(item.uses, 'use'))
     tile.title = item.name + ' · ' + plural(item.uses, 'use')
-    tile.append(ui.element('span', 'ds-icon-glyph', item.name.replace(/Icon$/, '').replace(/[^A-Z0-9]/g, '').slice(0, 2) || item.name.slice(0, 2)),
-      ui.element('span', 'ds-icon-name', item.name))
+    tile.append(iconGlyph(item), ui.element('span', 'ds-icon-name', item.name))
     tile.onclick = () => ctx.onSelect({ type: 'item', id: item.id })
     grid.append(tile)
   }

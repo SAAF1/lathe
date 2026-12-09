@@ -670,3 +670,33 @@ test('Variables mode splits sources from a Layers tree that reveals frames; ligh
     assert.equal(await sidebar.getByRole('separator', { name: 'Resize Variants and Layers' }).isVisible(), true)
   } finally { await h.close() }
 })
+
+
+test('app feature components are hidden by default when a UI kit exists and appear via the opt-in Filter toggle', async t => {
+  const { dir, save } = await tempDir(t)
+  await save('app/package.json', '{"dependencies":{"tailwindcss":"^4.0.0"}}')
+  await save('app/src/components/ui/button.tsx', 'export const Button = props => <button {...props} />')
+  await save('app/src/components/ChatView.tsx', 'export const ChatView = () => <section>Chat</section>')
+  await save('app/pages/Home.tsx', `import { Button } from '../src/components/ui/button'
+    import { ChatView } from '../src/components/ChatView'
+    export const Home = () => <><Button /><ChatView /></>`)
+  await save('canvas/canvas-project.json', '{"version":1}')
+  const api = createReviewApi(join(dir, 'canvas'), async () => [], join(dir, 'app'))
+  const { h, sidebar, sheet, board } = await openSheet(api)
+  try {
+    const sources = sidebar.getByRole('list', { name: 'Design system sources' })
+    assert.deepEqual(await sources.locator('.ds-source-label').allTextContents(), ['All', 'src/components/ui'])
+    assert.equal(await board('src/components').count(), 0, 'app components hidden by default')
+
+    await sheet.getByRole('button', { name: 'Filter', exact: true }).click()
+    const popover = sheet.getByRole('dialog', { name: 'Filter design system' })
+    await popover.getByRole('checkbox', { name: /Show app components/ }).check()
+    await popover.press('Escape')
+    assert.deepEqual(await sources.locator('.ds-source-label').allTextContents(), ['All', 'src/components/ui', 'src/components'])
+    assert.equal(await board('src/components').count(), 1)
+    assert.deepEqual(await board('src/components').locator('.ds-card-title').allTextContents(), ['ChatView'])
+
+    await sheet.getByRole('button', { name: 'Remove filter App components' }).click()
+    assert.equal(await board('src/components').count(), 0)
+  } finally { await h.close() }
+})

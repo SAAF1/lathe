@@ -113,7 +113,7 @@ function reviewRows() {
 // Set once the --source Vite server knows the project's component matrix.
 let matrixSpec = null
 const reviewApi = durableCanvas && comparison?.role !== 'proposal' && createReviewApi(mapRoot, reviewRows, appRoot, {
-  attachPreviews: createComponentPreviews({ storybookUrl, specimenSpec: () => matrixSpec,
+  attachPreviews: createComponentPreviews({ appRoot, storybookUrl, specimenSpec: () => matrixSpec,
     componentSheet: componentSheetSource({ appRoot, componentsUrl: process.env.INSPECTOR_COMPONENTS_URL || null, upstreamPort }) }),
 })
 if (reviewApi) {
