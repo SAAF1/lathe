@@ -57,5 +57,23 @@
     return { sourceLocation, sourceColumnBase: 1, ...(expectedTag ? { expectedTag } : {}), sourceLocator: locator }
   }
 
-  ui.remoteSource = { ensure, peek, settle, invalidate, journalFields }
+  // A component call site that may offer prop dropdowns: one unique, non-repeated match whose climb began at
+  // the selected host and crossed no other host element (hop >= 1), so the selection is that component's root.
+  function callSite(result) {
+    if (!result?.located || result.ambiguous || result.inMap || !modes.has(result.mode) || typeof result.sourcePath !== 'string') return null
+    if (!Number.isSafeInteger(result.hop) || result.hop < 1 || result.hop > 16 || result.columnBase !== 1) return null
+    if (typeof result.tag !== 'string' || !/^[A-Z][\w$]{0,60}(?:\.[A-Za-z_$][\w$]{0,60})*$/.test(result.tag)) return null
+    const location = result.sourcePath + ':' + result.line + ':' + result.column
+    if (location.length > 260 || !relativeLocation.test(location)) return null
+    return { file: result.sourcePath, line: result.line, column: result.column, columnBase: 1, componentName: result.tag }
+  }
+
+  // Live scalar props of the located component fiber, read fresh from the committed tree.
+  function liveProps(node) {
+    const hop = peek(node)?.hop
+    if (!node?.isConnected || !Number.isSafeInteger(hop)) return null
+    return ui.sourceStackRequest?.(node)?.fibers?.[hop]?.props ?? null
+  }
+
+  ui.remoteSource = { ensure, peek, settle, invalidate, journalFields, callSite, liveProps }
 })()

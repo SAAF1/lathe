@@ -17,6 +17,7 @@ import { buildSourceHandoff } from './source-handoff.mjs'
 import { createSourceApplyManager, undoSnapshotWithAiFallback } from './source-apply-worker.mjs'
 import { applyComponentPropEdit, inspectComponentCallSite } from './source-prop-apply.mjs'
 import { createSourceLocator } from './source-locate.mjs'
+import { createPropTypesRegistry } from './source-prop-types.mjs'
 import { listSnapshots } from './source-snapshots.mjs'
 import { addVisualEvidence, maxEvidenceLength, removeVisualEvidence, saveVisualEvidence } from './visual-evidence.mjs'
 
@@ -389,11 +390,15 @@ const validators = journalValidators(journalRoute)
 // Catalogs are independent source reads. Requests arriving during the same
 // listener check can share its result; later reads and all writes verify anew.
 const startupCatalogs = new Set(['colorCatalog', 'fontFamilyCatalog', 'spacingCatalog', 'textStyleCatalog', 'variablesCatalog', 'applyStatus'])
-// Source lookups only read the bound app's bundles and files. They run beside the write queue so a slow
-// lookup never delays a save or Undo, and every queued request that can write drops the bundle caches.
-const readOnlyRequests = new Set([...startupCatalogs, 'locateSource'])
-const nonWritingRequests = new Set([...readOnlyRequests, 'ping', 'load', 'check', 'tokenPolicy', 'inspectComponentCallSite'])
+// Source lookups and prop-option reads only read the bound app's bundles and files. They run beside the write
+// queue so a slow lookup or a cold TypeScript program never delays a save or Undo, and every queued request
+// that can write drops the bundle caches. Writes re-verify the call site and its options themselves.
+const readOnlyRequests = new Set([...startupCatalogs, 'locateSource', 'inspectComponentCallSite'])
+const nonWritingRequests = new Set([...readOnlyRequests, 'ping', 'load', 'check', 'tokenPolicy'])
 const sourceLocator = createSourceLocator()
+// The target repo's TypeScript runs only in a separate worker process per bound project, never in this one.
+const propTypes = createPropTypesRegistry()
+process.once('exit', () => propTypes.disposeAll())
 const pendingVerifications = new Map()
 async function retireJournalEdits(binding, appliedIds) {
   if (!appliedIds.length) return
@@ -491,6 +496,7 @@ async function handle(message) {
     return inspectComponentCallSite(binding.source, message.request, {
       protectedDirs: binding.protectedDirs ?? [],
       catalogDefs: catalog.definitions,
+      typeOptions: propTypes.optionsFor(binding),
     })
   }
   if (message.type === 'undoSourceSnapshot') {
@@ -507,7 +513,7 @@ async function handle(message) {
     const catalog = await discoverComponentCatalog(binding.source)
     const result = await applyComponentPropEdit(binding.source, message.request, {
       stateDir: root, bindingId: binding.id, protectedDirs: binding.protectedDirs ?? [],
-      requireFileHash: true, catalogDefs: catalog.definitions,
+      requireFileHash: true, catalogDefs: catalog.definitions, typeOptions: propTypes.optionsFor(binding),
     })
     return { ...result, snapshots: await listSnapshots(root, binding.id) }
   }

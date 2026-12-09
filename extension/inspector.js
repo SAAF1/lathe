@@ -70,11 +70,30 @@
   }
   const directBlockedSummaryReasons = new Set(['protected-ui-root', 'not-fast-refresh-safe', 'jsx-element-not-found', 'component-tag-mismatch'])
   let directSourceDirty = false
-  async function inspectDirectSourceComponent(node) {
+  // The selected element's own component call site: React 18 _debugSource, or (React 19) a unique owner-stack
+  // match that remote-source.js verified as this element's root host. Never ambiguous or inside .map().
+  function react18CallSite(node) {
     const located = typeof ui.locateSource === 'function' ? ui.locateSource(node) : null
     const comp = located?.provider === 'react18-fiber' ? located.component : null
     if (!comp?.name || !comp.file) return null
-    const callSite = { file: comp.file, line: comp.line, column: comp.column, columnBase: comp.columnBase ?? 1, componentName: comp.name }
+    return { file: comp.file, line: comp.line, column: comp.column, columnBase: comp.columnBase ?? 1, componentName: comp.name }
+  }
+  const liveCallSite = node => react18CallSite(node) ?? ui.remoteSource?.callSite(ui.remoteSource.peek(node)) ?? null
+  const sameCallSite = (a, b) => Boolean(a && b) && a.file === b.file && a.line === b.line && a.column === b.column &&
+    a.columnBase === b.columnBase && a.componentName === b.componentName
+  const liveComponentProps = node => ui.locateSource?.(node)?.component?.props ?? ui.remoteSource?.liveProps(node) ?? null
+  const booleanOptions = [{ value: true, label: 'True' }, { value: false, label: 'False' }]
+  async function inspectDirectSourceComponent(node) {
+    let callSite = react18CallSite(node)
+    let remote = false
+    if (!callSite) {
+      // React 19: the owner-stack lookup and TypeScript options hydrate off the write queue; stale replies are dropped.
+      await ui.remoteSource?.ensure(node, send)
+      callSite = ui.remoteSource?.callSite(ui.remoteSource.peek(node)) ?? null
+      remote = true
+    }
+    if (!callSite || !node.isConnected) return null
+    const comp = { name: callSite.componentName, file: callSite.file, line: callSite.line, column: callSite.column }
     const site = await send({ type: 'inspectComponentCallSite', request: callSite }).catch(() => null)
     if (!site) return null
     if (!site.ok) {
@@ -83,7 +102,7 @@
         id: comp.file + ':' + comp.line + ':' + comp.column,
         name: comp.name,
         library: comp.file + ':' + comp.line,
-        directSource: true,
+        directSource: true, remote,
         description: directReadOnlyLabels[site.reason] ?? 'Read only',
         callSite,
         properties: [],
@@ -96,9 +115,12 @@
     for (const [id, prop] of Object.entries(site.props)) {
       const unavailableReason = siteBlock ?? (prop.reason && (directReadOnlyLabels[prop.reason] ?? 'Read only'))
       if (unavailableReason && prop.authored === 'omitted') continue
+      const value = prop.authored === 'omitted' ? prop.defaultValue : prop.value
+      // An unknown boolean default (TypeScript-only options) shows Default and offers explicit True and False.
+      const unknownBoolean = value === undefined && prop.options?.length === 2 && prop.options.includes(true) && prop.options.includes(false)
       properties.push({
-        id, value: prop.authored === 'omitted' ? prop.defaultValue : prop.value,
-        rawValue: prop.value, authored: prop.authored, options: prop.options, unavailableReason,
+        id, value, rawValue: prop.value, authored: prop.authored, unavailableReason,
+        options: unknownBoolean ? booleanOptions : prop.options, validOptions: prop.options,
       })
     }
     properties.sort((a, b) => Number(a.authored === 'omitted') - Number(b.authored === 'omitted') ||
@@ -108,15 +130,21 @@
       id: comp.file + ':' + comp.line + ':' + comp.column,
       name: comp.name,
       library: comp.file + ':' + comp.line,
-      directSource: true, description: properties.length ? null : siteBlock,
+      directSource: true, remote, description: properties.length ? null : siteBlock,
       callSite: { ...callSite, fileSha256: site.fileSha256 },
       properties,
     }
   }
-  async function inspectSelectedComponent(node, route) {
+  // keep: leave the current component in place while a background refresh runs (React 19 lookups can take a
+  // moment); a refresh that finds nothing clears it.
+  async function inspectSelectedComponent(node, route, { keep = false } = {}) {
     const request = ++componentRead
-    currentComponent = null
-    if (!node?.isConnected) return
+    const kept = keep ? currentComponent : null
+    currentComponent = kept
+    if (!node?.isConnected) {
+      currentComponent = null
+      return
+    }
     let component
     if (node.hasAttribute('data-inspector-component')) {
       const registered = await ui.inspectComponent(node, route)
@@ -131,8 +159,14 @@
       }
     }
     if (!component) component = await inspectDirectSourceComponent(node)
-    if (!component) return
     if (request !== componentRead || node !== selection.current || !node.isConnected || route !== currentRoute) return
+    if (!component) {
+      if (kept) {
+        currentComponent = null
+        renderFields({ keepPopup: true })
+      }
+      return
+    }
     directSourceDirty = false
     currentComponent = component
     renderFields({ keepPopup: true })
@@ -149,22 +183,16 @@
     if (component.directSource) {
       let activeComponent = component
       let activeProp = property
-      const matchesCallSite = (located, site) => {
-        const live = located?.component
-        return located?.provider === 'react18-fiber' && live && site && live.name === site.componentName &&
-          live.file === site.file && live.line === site.line && live.column === site.column &&
-          (live.columnBase ?? 1) === site.columnBase
-      }
-      const located = ui.locateSource?.(node)
-      const siteChanged = !matchesCallSite(located, component.callSite)
-      const liveProps = located?.component?.props
+      const site = liveCallSite(node)
+      const siteChanged = !sameCallSite(site, component.callSite)
+      const liveProps = liveComponentProps(node)
       const liveMismatch = liveProps && (property.authored === 'present'
         ? liveProps[property.id] !== property.rawValue
         : Object.hasOwn(liveProps, property.id))
       if (siteChanged || directSourceDirty || liveMismatch) {
         await inspectSelectedComponent(node, path)
         if (siteChanged || !stillSelected() || !currentComponent?.directSource ||
-            !matchesCallSite(located, currentComponent.callSite) || !matchesCallSite(ui.locateSource?.(node), component.callSite)) {
+            !sameCallSite(site, currentComponent.callSite) || !sameCallSite(liveCallSite(node), component.callSite)) {
           throw Error('The selected component changed. Review its properties and try again.')
         }
         activeComponent = currentComponent
@@ -180,7 +208,7 @@
           authored: activeProp.authored,
           ...(activeProp.authored === 'present' ? { before: activeProp.rawValue } : {}),
           requested: next,
-          ...(activeProp.options?.length ? { validOptions: activeProp.options } : {}),
+          ...(activeProp.validOptions?.length ? { validOptions: activeProp.validOptions } : {}),
         },
       })
       if (result?.ok && !result.applied) return
@@ -190,7 +218,7 @@
       await sourceApplyUI?.checkStatus({ clearError: true })
       const deadline = performance.now() + 600
       while (node.isConnected && performance.now() < deadline) {
-        const liveProps = ui.locateSource?.(node)?.component?.props
+        const liveProps = liveComponentProps(node)
         if (liveProps && (liveProps[property.id] === next ||
           (result.authored === 'omitted' && !Object.hasOwn(liveProps, property.id)))) break
         await new Promise(resolve => setTimeout(resolve, 25))
@@ -926,7 +954,12 @@
       ui.remoteSource?.invalidate()
       busy = false
       panel.setAttribute('aria-busy', 'false')
-      if (currentComponent && selection.current?.isConnected) await inspectSelectedComponent(selection.current, currentRoute).catch(() => {})
+      if (currentComponent && selection.current?.isConnected) {
+        const remote = currentComponent.remote === true
+        const refresh = inspectSelectedComponent(selection.current, currentRoute, { keep: remote }).catch(() => {})
+        // React 19 call sites re-locate against fresh bundles; let that hydrate without holding the panel.
+        if (!remote) await refresh
+      }
       renderFields({ keepPopup })
       selection.syncOutline()
       recoveryRequested ||= recovery.hasStyleConflict()
@@ -1977,15 +2010,18 @@
     const node = selection.current
     if (!node?.isConnected || !currentComponent?.directSource) return
     directSourceDirty = true
-    const previousProps = JSON.stringify(ui.locateSource?.(node)?.component?.props ?? null)
+    const remote = currentComponent.remote === true
+    const previousProps = JSON.stringify(liveComponentProps(node))
     void (async () => {
       const deadline = performance.now() + 400
       while (selection.current === node && node.isConnected && performance.now() < deadline) {
-        const currentProps = JSON.stringify(ui.locateSource?.(node)?.component?.props ?? null)
+        const currentProps = JSON.stringify(liveComponentProps(node))
         if (currentProps !== previousProps) break
         await new Promise(resolve => setTimeout(resolve, 25))
       }
-      if (selection.current === node && node.isConnected) await inspectSelectedComponent(node, currentRoute)
+      // A source change can rebuild bundles: React 19 lookups must read them afresh.
+      if (remote) ui.remoteSource?.invalidate()
+      if (selection.current === node && node.isConnected) await inspectSelectedComponent(node, currentRoute, { keep: remote })
     })()
   })
   window.addEventListener('resize', refreshResponsiveLayout)

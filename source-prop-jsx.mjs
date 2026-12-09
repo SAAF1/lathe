@@ -79,10 +79,12 @@ function insertAttribute(magic, code, opening, text) {
   return magic.appendLeft(last.end, ' ' + text)
 }
 
+// defaultValue is the component's known boolean default. When it is unknown (undefined), a boolean is written
+// explicitly, prop or prop={false}, and never removed: removal could silently pick a different runtime value.
 export function editJsxProp(code, opening, prop, current, requested, defaultValue) {
   const magic = new MagicString(code)
   const boolean = typeof requested === 'boolean'
-  const remove = boolean && requested === (defaultValue === true)
+  const remove = boolean && typeof defaultValue === 'boolean' && requested === defaultValue
   if (remove) {
     if (current.attr) removeAttribute(magic, code, current.attr)
   } else if (current.literal) {

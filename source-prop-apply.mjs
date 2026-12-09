@@ -19,8 +19,22 @@ const deniedProps = new Set(`
   controlled loading isLoading pending isPending submitting error invalid isInvalid
 `.trim().split(/\s+/))
 
-function denied(prop) {
+export function isDeniedProp(prop) {
   return deniedProps.has(prop) || /^on[A-Z]/.test(prop) || /^(?:aria|data)-/i.test(prop)
+}
+const denied = isDeniedProp
+const jsxTag = name => name.type === 'JSXIdentifier' ? name.name
+  : name.type === 'JSXMemberExpression' ? jsxTag(name.object) + '.' + name.property.name : null
+
+// Read-only TypeScript options for a call site the local catalog cannot verify (for example a component
+// from node_modules). Only the options are read from the library; the edit still targets the app file.
+async function typedDefinition(typeOptions, resolved, opening) {
+  if (typeof typeOptions !== 'function') return null
+  const name = jsxTag(opening.name)
+  if (!name || !/^[A-Z]/.test(name)) return null
+  const typed = await typeOptions({ file: resolved.absolute, line: opening.loc.start.line, column: opening.loc.start.column }).catch(() => null)
+  if (!typed?.available || typed.tag !== name || !typed.options || !Object.keys(typed.options).length) return null
+  return { name, source: 'typescript', typescript: true, options: typed.options, defaults: {} }
 }
 
 function optionType(options) {
@@ -57,7 +71,7 @@ export async function resolveSafeFile(repoRoot, rawFile, protectedDirs = []) {
   return { root, absolute: target, relative: posixRel }
 }
 
-async function analyzeCallSite(repoRoot, { file, line, column, columnBase = 1, componentName }, { protectedDirs = [], requireFastRefreshSafe = true, catalogDefs = null } = {}) {
+async function analyzeCallSite(repoRoot, { file, line, column, columnBase = 1, componentName }, { protectedDirs = [], requireFastRefreshSafe = true, catalogDefs = null, typeOptions = null } = {}) {
   if (typeof componentName !== 'string' || !componentName.trim()) return { error: 'invalid-component-name' }
   if (!Number.isSafeInteger(line) || line < 1 || !Number.isSafeInteger(column) || column < 0) return { error: 'invalid-source-location' }
   if ((columnBase !== 0 && columnBase !== 1) || (columnBase === 1 && column < 1)) return { error: 'invalid-source-location' }
@@ -73,11 +87,13 @@ async function analyzeCallSite(repoRoot, { file, line, column, columnBase = 1, c
   const hit = findOpening(ast, node => node.loc?.start?.line === line && node.loc.start.column === targetCol)
   if (!hit) return { error: 'jsx-element-not-found', fileSha256 }
   const defs = catalogDefs ?? (await discoverComponentCatalog(resolved.root)).definitions
-  const { def, error } = resolveCatalogDef(ast, hit.opening, resolved, defs)
+  const catalog = resolveCatalogDef(ast, hit.opening, resolved, defs)
+  const def = catalog.def ?? await typedDefinition(typeOptions, resolved, hit.opening)
   if (hit.opening.name.type === 'JSXIdentifier' && hit.opening.name.name !== componentName && def?.name !== componentName) {
     return { error: 'component-tag-mismatch', fileSha256 }
   }
-  if (!def) return { error: error ?? 'unverified-component-options', fileSha256 }
+  if (def?.typescript && def.name !== componentName && hit.opening.name.type !== 'JSXIdentifier') return { error: 'component-tag-mismatch', fileSha256 }
+  if (!def) return { error: catalog.error ?? 'unverified-component-options', fileSha256 }
   return { resolved, code, fileSha256, ...hit, def }
 }
 
@@ -95,14 +111,15 @@ export async function inspectComponentCallSite(repoRoot, request, options = {}) 
     const current = readProp(opening, name, type)
     const reason = block ?? current.reason ?? (denied(name) || !type ? 'unsupported-prop' : null)
     if (reason && current.authored === 'omitted') continue
-    const defaultValue = type === 'boolean' ? def.defaults?.[name] === true : def.defaults?.[name]
+    // TypeScript knows a prop's type, not its runtime default: leave it unknown so the Inspector shows Default.
+    const defaultValue = def.typescript ? undefined : type === 'boolean' ? def.defaults?.[name] === true : def.defaults?.[name]
     props[name] = { authored: current.authored, value: current.value, defaultValue, options: reason ? [] : options, reason }
   }
-  return { ok: true, fileSha256, reason: block, definition: { name: def.name, source: def.source }, props }
+  return { ok: true, fileSha256, reason: block, definition: { name: def.name, source: def.source, ...(def.typescript ? { typed: true } : {}) }, props }
 }
 
 export async function applyComponentPropEdit(repoRoot, request, {
-  stateDir, bindingId, protectedDirs = [], allowedOptions, catalogDefs, requireFastRefreshSafe = true, requireFileHash = false,
+  stateDir, bindingId, protectedDirs = [], allowedOptions, catalogDefs, typeOptions, requireFastRefreshSafe = true, requireFileHash = false,
 } = {}) {
   if (!request || typeof request !== 'object') return fail('invalid-request')
   const { requested, authored, before, componentName, prop } = request
@@ -112,7 +129,7 @@ export async function applyComponentPropEdit(repoRoot, request, {
   if (authored === 'present' && !['string', 'boolean'].includes(typeof before)) return fail('missing-before-value')
   if (!stateDir || !bindingId) return fail('missing-snapshot-config')
 
-  const site = await analyzeCallSite(repoRoot, request, { protectedDirs, requireFastRefreshSafe, catalogDefs })
+  const site = await analyzeCallSite(repoRoot, request, { protectedDirs, requireFastRefreshSafe, catalogDefs, typeOptions })
   if (site.error) return fail(site.error)
   const { resolved, code, fileSha256, opening, inMap, def } = site
   if ((requireFileHash || request.fileSha256 !== undefined) && fileSha256 !== request.fileSha256) return fail('stale-file-version')
@@ -130,7 +147,10 @@ export async function applyComponentPropEdit(repoRoot, request, {
   if (current.reason) return fail(current.reason)
   if (authored !== current.authored) return fail(authored === 'present' ? 'prop-not-found' : 'prop-already-present')
   if (authored === 'present' && before !== current.value) return fail('stale-prop-value')
-  const edit = editJsxProp(code, opening, prop, current, requested, def.defaults?.[prop])
+  // A parsed local component's omitted boolean is false unless it declares a default. A TypeScript-only
+  // definition has no known default, so a boolean is always written explicitly and never removed.
+  const knownDefault = def.typescript ? undefined : type === 'boolean' ? def.defaults?.[prop] === true : def.defaults?.[prop]
+  const edit = editJsxProp(code, opening, prop, current, requested, knownDefault)
   if (edit.error) return fail(edit.error)
   const { nextCode } = edit
   if (nextCode === code) return { ok: true, applied: false, authored, value: requested, fileSha256 }
