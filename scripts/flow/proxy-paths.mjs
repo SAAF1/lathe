@@ -34,9 +34,8 @@ export function apiPrefixes(api) {
   return entries
 }
 
-// Pure-JSON configs are parsed. Code configs cannot be read safely, so synthetic
-// capture needs an explicit, non-empty api list beside them.
-export async function forwardedPaths(appRoot, { api } = {}) {
+// Pure-JSON configs are parsed into rules; code configs are only named.
+export async function proxyConfigs(appRoot) {
   const rules = []
   const code = codeConfigs.filter(file => existsSync(join(appRoot, file)))
   const addProxyKeys = (keys, source, file) => {
@@ -66,11 +65,19 @@ export async function forwardedPaths(appRoot, { api } = {}) {
       if (pattern.test(text)) code.push(file)
     }
   }
+  return { rules, code: [...new Set(code)] }
+}
+
+// Code configs cannot be read safely, so synthetic capture needs an explicit,
+// non-empty api list beside them.
+export async function forwardedPaths(appRoot, { api } = {}) {
+  const { rules, code } = await proxyConfigs(appRoot)
   const declared = api === undefined ? [] : apiPrefixes(api)
   for (const prefix of declared) rules.push({ prefix, source: 'api' })
   if (code.length && !declared.length) {
     throw Error('Synthetic capture refused: ' + code.join(', ') + ' configures the dev proxy in code. ' +
-      'Add a non-empty api list of forwarded path prefixes (for example ["/api"]) to the local project config.')
+      'Add a non-empty api list of forwarded path prefixes to the local project config, for example: ' +
+      `node scripts/flow/config-cli.mjs <repo> set api '["/api"]'`)
   }
   return { rules, code }
 }

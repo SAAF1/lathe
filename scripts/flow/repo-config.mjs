@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path'
 import { loopbackUrl } from './canvas-probe.mjs'
 import { detectProjectEntry, resolveWebAppRoot } from './setup.mjs'
 
-const slots = ['app', 'url', 'upstream', 'start', 'storybook', 'build', 'api', 'data', 'scenarios']
-// Only the person running the capture can attest that the app serves synthetic data.
-const privateSlots = ['data', 'scenarios']
+export const slots = ['app', 'url', 'upstream', 'start', 'storybook', 'componentsUrl', 'build', 'api', 'data', 'scenarios', 'signIn']
+// Only the person running the capture can attest that the app serves synthetic
+// data. Backend paths and saved sign-in sessions describe one machine's setup.
+export const privateSlots = ['data', 'scenarios', 'api', 'signIn']
+const secretKey = /(?:secret|password|passwd|token|credential|authorization|cookie|api[-_]?key|private[-_]?key|pairing[-_]?key)/i
+// Bearer headers, JWTs, and long opaque strings are credentials, not settings.
+const secretValue = /^(?:bearer|basic)\s+\S|^eyJ[\w-]{8,}\.[\w-]{8,}\.|^(?:sk|pk|ghp|gho|xox[abp])[-_][\w-]{12,}|^(?=\S*\d)(?=\S*[a-z])[\w+=-]{40,}$/i
 const digest = value => createHash('sha256').update(value).digest('hex')
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nonempty = value => typeof value === 'string' && value.trim().length > 0
@@ -30,9 +34,15 @@ function publicUrl(value) {
   return url.origin
 }
 
+// Private config is plain JSON on disk too: keep credentials out of both files.
+export function rejectSecrets(value, key = '', file = 'the project config') {
+  if (secretKey.test(key)) throw Error('Secret-like keys are forbidden in ' + file + ' (' + key + ')')
+  if (typeof value === 'string' && secretValue.test(value.trim())) throw Error('Secret-like values are forbidden in ' + file)
+  if (value && typeof value === 'object') for (const [name, item] of Object.entries(value)) rejectSecrets(item, name, file)
+}
+
 function inspectCommitted(value, key = '') {
-  if (/(?:secret|password|passwd|token|credential|authorization|cookie|api[-_]?key|private[-_]?key|pairing[-_]?key)/i.test(key))
-    throw Error('Secret-like keys are forbidden in inspector.config.json')
+  if (secretKey.test(key)) throw Error('Secret-like keys are forbidden in inspector.config.json')
   if (value && typeof value === 'object') {
     for (const [name, item] of Object.entries(value)) inspectCommitted(item, name)
   } else if (typeof value === 'string') {
@@ -54,7 +64,7 @@ function checkCommandLiterals(command) {
 function validate(config, committed = false) {
   if (!object(config) || Object.keys(config).some(key => !slots.includes(key))) throw Error('Expected only supported repo config slots')
   if (committed && privateSlots.some(key => key in config))
-    throw Error('data and scenarios are private attestations. Set them in the local project config or with --data, never in inspector.config.json')
+    throw Error('data and scenarios are private attestations, and api and signIn are private settings. Set them with node scripts/flow/config-cli.mjs <repo> set, or with --data, never in inspector.config.json')
   if (committed) {
     const { start, build, ...data } = config
     inspectCommitted(data)
@@ -75,6 +85,9 @@ function validate(config, committed = false) {
       loopbackUrl(url)
     }
   }
+  if ('componentsUrl' in config && (!nonempty(config.componentsUrl) || !loopbackUrl(config.componentsUrl)))
+    throw Error('Expected componentsUrl as a loopback URL of a page that shows your components')
+  if ('signIn' in config) validateSignIn(config.signIn)
   if ('api' in config && !(typeof config.api === 'string' || object(config.api) ||
       (Array.isArray(config.api) && config.api.every(item => typeof item === 'string')))) throw Error('Expected api string, string array, or object')
   if ('data' in config && config.data !== 'synthetic') throw Error("Expected data: 'synthetic'")
@@ -83,6 +96,66 @@ function validate(config, committed = false) {
     Object.values(scenario).some(values => !object(values) || Object.values(values).some(value => typeof value !== 'string')))))
     throw Error('Expected scenarios { name: { query?, localStorage? } } with string values')
   if ('scenarios' in config && config.data !== 'synthetic') throw Error("scenarios require data: 'synthetic'")
+}
+
+// A saved session file stays inside the private project folder; a bootstrap
+// page is a loopback sign-in URL. Either one is used only with synthetic data.
+function validateSignIn(signIn) {
+  const keys = object(signIn) ? Object.keys(signIn) : []
+  if (keys.length !== 1 || !['storageState', 'bootstrapUrl'].includes(keys[0]))
+    throw Error('Expected signIn { storageState: "storage-state.json" } or { bootstrapUrl: "http://localhost:<port>/..." }')
+  if (keys[0] === 'bootstrapUrl') loopbackUrl(signIn.bootstrapUrl)
+  else if (!nonempty(signIn.storageState) || !inside(signIn.storageState) || !signIn.storageState.endsWith('.json'))
+    throw Error('signIn.storageState must be a .json file name inside the private project folder')
+}
+
+export function validatePrivateConfig(config) {
+  validate(config)
+  const file = 'the private project config'
+  const { scenarios = {}, ...settings } = config
+  rejectSecrets(settings, '', file)
+  // Scenario storage keys are the app's own names (such as cookie-consent); their values still cannot be credentials.
+  for (const scenario of Object.values(scenarios)) {
+    for (const values of Object.values(scenario)) for (const value of Object.values(values)) rejectSecrets(value, '', file)
+  }
+}
+
+export const readConfigFile = configFile
+
+// Private files hold one person's settings and sessions: owner-only, replaced whole.
+export async function writePrivateFile(path, text) {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  const temporary = path + '.' + process.pid + '-' + Date.now() + '.tmp'
+  try {
+    await writeFile(temporary, text, { mode: 0o600, flag: 'wx' })
+    await rename(temporary, path)
+  } finally { await rm(temporary, { force: true }) }
+}
+
+export async function updatePrivateConfig(root, update) {
+  const file = join(privateRepoState(root), 'config.json')
+  const config = update({ ...await configFile(file) })
+  validatePrivateConfig(config)
+  await writePrivateFile(file, JSON.stringify(config, null, 2) + '\n')
+  return { file, config }
+}
+
+// Each slot's value and where it came from, without running or approving commands.
+export async function repoSettings(directory, cli = {}) {
+  const root = await realpath(directory)
+  const privateFile = join(privateRepoState(root), 'config.json')
+  const [committed, local, detected] = await Promise.all([configFile(join(root, 'inspector.config.json')), configFile(privateFile), resolveWebAppRoot(root)])
+  validate(committed, true)
+  validate(local)
+  const flags = Object.fromEntries(slots.filter(key => cli[key] !== undefined).map(key => [key, cli[key]]))
+  validate(flags)
+  const pick = key => key in flags ? { value: flags[key], source: 'flag' } : key in local ? { value: local[key], source: 'private' } :
+    key in committed ? { value: committed[key], source: 'committed' } : null
+  const unique = !detected.isMonorepo || detected.candidates.length === 1
+  const app = pick('app') ?? (unique ? { value: detected.appRelative, source: 'detected' } : null)
+  const appRoot = app && await realpath(resolve(root, app.value)).catch(() => null)
+  if (appRoot && !inside(relative(root, appRoot))) throw Error('app must resolve inside the opened repo')
+  return { root, privateFile, detected, app, appRoot, pick }
 }
 
 // Synthetic capture settings come from the private config or an explicit override
@@ -94,7 +167,9 @@ export async function captureDataSettings(directory, cli = {}) {
   const override = Object.fromEntries(['data', 'scenarios', 'api'].filter(key => cli[key] !== undefined).map(key => [key, cli[key]]))
   const merged = { ...local, ...override }
   validate(merged)
-  return { root, data: merged.data ?? null, scenarios: merged.scenarios ?? {}, api: merged.api }
+  const signIn = merged.signIn && { ...merged.signIn,
+    ...(merged.signIn.storageState ? { storageStatePath: join(privateRepoState(root), merged.signIn.storageState) } : {}) }
+  return { root, data: merged.data ?? null, scenarios: merged.scenarios ?? {}, api: merged.api, signIn: signIn ?? null }
 }
 
 export function privateRepoState(root) {

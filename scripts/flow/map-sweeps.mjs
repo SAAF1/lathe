@@ -1,20 +1,39 @@
 // Session bootstrap/attach, theme sweeps (light/dark), and generic API edge-state capture.
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { blocksForwarded } from './capture-context.mjs'
+import { captureDataSettings } from './repo-config.mjs'
+import { waitForSignedIn } from './sign-in.mjs'
 
 // A saved session or sign-in page captures logged-in screens and writes their
 // screenshots to disk, so it needs the person's attestation that the data is fake.
-export function refuseUnattestedSession({ bootstrapUrl, storageStatePath, guard }) {
+export function refuseUnattestedSession({ bootstrapUrl, storageStatePath, guard, source }) {
   if (!bootstrapUrl && !storageStatePath) return
   if (guard?.synthetic) return
-  throw Error('Signed-in capture refused: ' + (storageStatePath ? '--storage-state' : '--bootstrap-url') +
+  const saved = source === 'signIn'
+  throw Error('Signed-in capture refused: ' + (saved ? 'the private signIn setting' : storageStatePath ? '--storage-state' : '--bootstrap-url') +
     ' captures logged-in screens and saves their screenshots to disk, so it needs fake (synthetic) data. ' +
-    "If this app shows only synthetic data, rerun with --data synthetic or set data: 'synthetic' in the local project config.")
+    "If this app shows only synthetic data, rerun with --data synthetic or set data: 'synthetic' in the local project config." +
+    (saved ? ' Otherwise remove the saved session: node scripts/flow/config-cli.mjs <repo> unset signIn' : ''))
 }
 
-export async function resolveSessionOptions(browser, start, viewport, { bootstrapUrl, storageStatePath, guard = null } = {}) {
-  refuseUnattestedSession({ bootstrapUrl, storageStatePath, guard })
+// Flags win; otherwise the private signIn setting supplies the session. Either
+// one is refused before any output unless synthetic data is attested.
+export async function signedInSession(appRoot, { bootstrapUrl, storageStatePath, data, guard }) {
+  let session = { bootstrapUrl, storageStatePath, source: 'flag' }
+  if (!bootstrapUrl && !storageStatePath) {
+    const { signIn } = await captureDataSettings(appRoot, data ? { data } : {})
+    session = { bootstrapUrl: signIn?.bootstrapUrl ?? null, storageStatePath: signIn?.storageStatePath ?? null, source: 'signIn' }
+  }
+  refuseUnattestedSession({ ...session, guard })
+  if (session.source === 'signIn' && session.storageStatePath && !existsSync(session.storageStatePath))
+    throw Error('The saved sign-in session is missing. Sign in again with npm run open -- <repo> --sign-in <sign-in-url> --data synthetic')
+  return session
+}
+
+export async function resolveSessionOptions(browser, start, viewport, { bootstrapUrl, storageStatePath, guard = null, source } = {}) {
+  refuseUnattestedSession({ bootstrapUrl, storageStatePath, guard, source })
   if (storageStatePath) {
     const storageState = JSON.parse(await readFile(resolve(storageStatePath), 'utf8'))
     return { storageState, allowSameOriginWebSocket: true, guard }
@@ -26,13 +45,9 @@ export async function resolveSessionOptions(browser, start, viewport, { bootstra
   try {
     const bootPage = await bootContext.newPage()
     await bootPage.goto(bootstrapUrl, { waitUntil: 'domcontentloaded', timeout: 15000 })
-    const deadline = Date.now() + 8000
-    while (Date.now() < deadline) {
-      const current = new URL(bootPage.url())
-      if (current.origin === start.origin && !current.pathname.startsWith('/pair')) break
-      await new Promise(resolve => setTimeout(resolve, 150))
-    }
-    await bootPage.waitForTimeout(500)
+    const timeoutMs = Number(process.env.INSPECTOR_SIGN_IN_TIMEOUT_MS) || 15000
+    const { signedIn } = await waitForSignedIn(bootPage, { origin: start.origin, signInPath: new URL(bootstrapUrl).pathname, timeoutMs })
+    if (!signedIn) console.error('The sign-in page did not reach the app within ' + Math.round(timeoutMs / 1000) + ' seconds. Capturing with the session it set.')
     return { storageState: await bootContext.storageState(), allowSameOriginWebSocket: true, guard }
   } finally {
     await bootContext.close()

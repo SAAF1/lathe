@@ -28,7 +28,7 @@ test('repo-root config precedence, command approval and slot boundaries', async 
   })
   const config = { app: 'apps/one', upstream: 6500, url: 'http://localhost:6501',
     start: 'npm run dev', build: { command: 'npm run mock-build', output: 'dist' },
-    storybook: ['http://localhost:6502', 'http://localhost:6503'], api: { mockDir: 'fixtures' } }
+    storybook: ['http://localhost:6502', 'http://localhost:6503'], componentsUrl: 'http://localhost:6504' }
   await commit(config)
   await assert.rejects(load(), /start.*--approve-commands/)
   await assert.rejects(load({ start: 'private-command' }), /build.*--approve-commands/)
@@ -51,6 +51,7 @@ test('repo-root config precedence, command approval and slot boundaries', async 
   assert.deepEqual(selected.config.storybook, config.storybook)
   for (const bad of [{ app: '/absolute' }, { app: '../outside' }, { api: { authToken: 'abc' } },
     { url: 'https://localhost:1234' }, { upstream: 70000 }, { storybook: 'http://example.org' },
+    { api: ['/api'] }, { signIn: { storageState: 'storage-state.json' } }, { componentsUrl: 'http://example.org' },
     { api: { path: '/absolute' } }, { build: { command: 'build', output: '../escape' } }]) {
     await commit(bad)
     await assert.rejects(load())

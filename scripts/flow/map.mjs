@@ -12,7 +12,8 @@ import { validateMap, validateRoute } from './map-validate.mjs'
 import { isAuthRoute } from './replay.mjs'
 import { flowRoute, withoutRedirectEcho } from './page-state.mjs'
 import { createAuditCapture, prepareAuditCapture, writeAudit } from './capture-variables.mjs'
-import { captureEdgeStates, captureScenarios, captureThemeSweeps, refuseUnattestedSession, resolveSessionOptions } from './map-sweeps.mjs'
+import { captureEdgeStates, captureScenarios, captureThemeSweeps, resolveSessionOptions, signedInSession } from './map-sweeps.mjs'
+import { loginWallWarning } from './map-health.mjs'
 import { baseScreenIdentity, createCaptureRegistry, matchesBaseline, openedStateIdentity, readThemeFlags, tryResetWithEscape, waitForVisualReady } from './map-probe.mjs'
 import { createRouteQueue } from './route-queue.mjs'
 import { resolveWebAppRoot } from './setup.mjs'
@@ -86,13 +87,14 @@ async function refuseRun(error) {
   if (stream && intoCanvas) await settleInterruptedCapture(output, 'Capture did not start', { scaffoldOnly: true }).catch(() => {})
   throw error
 }
-let workspace, topology, guard
+let workspace, topology, guard, session
 try {
   workspace = await resolveWebAppRoot(repo)
   topology = await routeTopology(workspace.appRoot)
   // Synthetic data is a private attestation. A refused one stops before any output.
   guard = await captureGuard(workspace.appRoot, start.origin, options.data ? { data: options.data } : {})
-  refuseUnattestedSession({ bootstrapUrl, storageStatePath, guard })
+  // A flag or the private signIn setting; either is refused here without synthetic data.
+  session = await signedInSession(workspace.appRoot, { bootstrapUrl, storageStatePath, data: options.data, guard })
 } catch (error) { await refuseRun(error) }
 const appRoot = workspace.appRoot
 const candidates = topology.routes
@@ -105,6 +107,9 @@ const frameForRoute = new Map()
 // Routes whose screen repeats one already captured (same page content, or a
 // fallback page), resolved to that screen's frame when links are joined.
 const duplicateRoutes = new Map()
+// Scheduled routes that landed on a sign-in route, for the login-wall health check.
+const authLandings = new Map()
+let healthWarning = null
 const baseScreens = createCaptureRegistry()
 const openedStates = createCaptureRegistry()
 const claimedRoutes = new Set()
@@ -337,7 +342,7 @@ function currentMap(extra) {
   const listed = [...frames, ...pending]
     .sort((a, b) => orderOf(a.route) - orderOf(b.route) || a.steps.length - b.steps.length || a.label.localeCompare(b.label))
   return { projectName, origin: start.origin, viewport, frames: listed, connections, gaps, coverage, ...(ledger ? { coverageLedger: ledger } : {}),
-    ...(guard ? { stillMissing: { unmockedApis: unmockedApis(guard) } } : {}), ...(stream ? { capturing } : {}), ...extra }
+    ...(guard ? { stillMissing: { unmockedApis: unmockedApis(guard) } } : {}), ...(healthWarning ? { healthWarning } : {}), ...(stream ? { capturing } : {}), ...extra }
 }
 
 function refreshPriority() {
@@ -390,7 +395,7 @@ let browser
 try {
   if (stream) await writeMap()
   browser = await launchBrowser()
-  const contextOptions = await timed('session', () => resolveSessionOptions(browser, start, viewport, { bootstrapUrl, storageStatePath, guard }))
+  const contextOptions = await timed('session', () => resolveSessionOptions(browser, start, viewport, { ...session, guard }))
   const freshContext = () => captureContext(browser, start.origin, viewport, 1, { ...contextOptions, colorScheme: 'light' })
   const initialStorage = contextOptions.storageState?.origins?.find(entry => entry.origin === start.origin)?.localStorage ?? []
   const preparedAudit = await prepareAuditCapture(appRoot)
@@ -453,6 +458,7 @@ try {
     const landed = withoutRedirectEcho(new URL(page.url()), route)
     const actual = flowRoute(landed)
     const targetRoute = actual
+    if (isAuthRoute(actual)) authLandings.set(route, landed.pathname)
     if (actual !== route) {
       const auth = isAuthRoute(actual)
       if (auth) gaps.push({ route, reason: 'Redirected to ' + landed.pathname })
@@ -674,6 +680,8 @@ try {
     timingsMs: timings,
   }
   ledger = coverageLedger({ topology, frames, unmockedApis: unmockedApis(guard) })
+  healthWarning = loginWallWarning({ visited, authLandings, duplicateRoutes })
+  if (healthWarning) console.log('Warning: ' + healthWarning + '. Run npm run open -- <repo> --check to see what to set.')
   const orderOf = route => routes.orderOf(route)
   scans.sort((a, b) => orderOf(a.page.id) - orderOf(b.page.id))
   await writeAudit(output, scans)

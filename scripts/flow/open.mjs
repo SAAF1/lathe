@@ -10,11 +10,15 @@ import { parseArgs } from 'node:util'
 import { probeCanvas, loopbackUrl } from './canvas-probe.mjs'
 import { validateMap } from './map-validate.mjs'
 import { enclosingProxyRepo, launchProxy, listenerRoot, proxyCommand, quote } from './open-proxy.mjs'
+import { formatReadiness, inspectReadiness } from './readiness.mjs'
 import { loadRepoConfig } from './repo-config.mjs'
+import { signInOnce } from './sign-in.mjs'
 import { prepareStreamingCanvas, spawnStreamingMap, watchStreamingMap } from './stream-canvas.mjs'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
 const hash = path => createHash('sha256').update(path).digest('hex')
+// The repo a failed launch was configuring, for the readiness readout after its error.
+let checkedRepo = null
 function ready(host, canvas, reused) {
   console.log(JSON.stringify({ ok: true, mode: host.mode, url: host.url,
     port: Number(new URL(host.url).port || 80), canvas, reused, editingPosture: host.editingPosture }))
@@ -98,17 +102,28 @@ async function run() {
     url: { type: 'string' }, upstream: { type: 'string' }, start: { type: 'string' },
     storybook: { type: 'string', multiple: true }, build: { type: 'string' }, api: { type: 'string' }, data: { type: 'string' },
     'approve-commands': { type: 'boolean' }, 'allow-direct-write': { type: 'boolean' }, stream: { type: 'boolean' },
-    'bootstrap-url': { type: 'string' },
+    'bootstrap-url': { type: 'string' }, check: { type: 'boolean' }, json: { type: 'boolean' },
+    'sign-in': { type: 'string' }, headless: { type: 'boolean' },
     app: { type: 'string' }, repo: { type: 'string' }, canvas: { type: 'string' }, port: { type: 'string' }, 'allow-ai': { type: 'boolean' },
   } })
-  if (positionals.length !== 1) throw Error('Usage: open <app-dir | url> [--app <dir>] [--repo <dir>] [--canvas <dir>] [--port <port>] [--stream] [--allow-ai]')
+  if (positionals.length !== 1) throw Error('Usage: open <app-dir | url> [--app <dir>] [--repo <dir>] [--canvas <dir>] [--port <port>] [--stream] [--allow-ai] | open <repo> --check [--json] | open <repo> --sign-in <url> --data synthetic')
   if (values.build) values.build = JSON.parse(values.build)
   if (/^\s*[\[{]/.test(values.api ?? '')) values.api = JSON.parse(values.api)
   // --data synthetic is an explicit override; child servers and captures inherit it.
   if (values.data !== undefined && values.data !== 'synthetic') throw Error("Expected --data synthetic")
   if (values.data) process.env.INSPECTOR_DATA = values.data
   const [target] = positionals
-  if (/^\w+:\/\//.test(target)) return openUrl(target, values)
+  if (values.check || values['sign-in']) {
+    if (/^\w+:\/\//.test(target)) throw Error('--check and --sign-in take the repo folder, not a URL')
+    if (values['sign-in']) return signInOnce(values.repo ?? target, values['sign-in'], { data: values.data, headless: values.headless })
+    const result = await inspectReadiness(values.repo ?? target, { app: values.app, port: values.port })
+    console.log(values.json ? JSON.stringify(result, null, 2) : formatReadiness(result))
+    if (!result.ok) process.exitCode = 2
+    return
+  }
+  const url = /^\w+:\/\//.test(target)
+  checkedRepo = values.repo ?? (url ? null : target)
+  if (url) return openUrl(target, values)
   const root = await realpath(target)
   if (root === resolve(repo) || (existsSync(join(root, 'scripts/flow/serve.mjs')) &&
     existsSync(join(root, 'extension/manifest.json')))) throw Error('To open the Inspector study run npm run open -- designs/shadcn-admin, or npm run preview:study to rebuild previews.')
@@ -203,6 +218,20 @@ async function run() {
   }
 }
 
+// Missing or ambiguous config keeps its one JSON line first on stderr; the
+// plain-English checklist follows it for the person reading the terminal.
+async function explainMissing(error) {
+  let missing
+  try { missing = JSON.parse(error.message).missing } catch { return }
+  if (!missing || !checkedRepo) return
+  const result = await inspectReadiness(checkedRepo).catch(() => null)
+  if (result) console.error('\nReadiness for ' + result.repo + ':\n' + formatReadiness(result))
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  try { await run() } catch (error) { console.error(error.message); process.exitCode = 1 }
+  try { await run() } catch (error) {
+    console.error(error.message)
+    process.exitCode = 1
+    await explainMissing(error)
+  }
 }
