@@ -16,7 +16,9 @@ export function positionOnCanvas(element, x, y) {
 export function canvasCamera(map) {
   const origin = { x: 0, y: 0 }
   const step = 2 ** 18
-  let scale
+  // Only section focus buttons read --canvas-zoom. Writing it on #map would restyle
+  // every card on each zoom frame; a few buttons are cheap, and new ones are seeded.
+  const focusButtons = map.getElementsByClassName('variant-section-focus')
   return (view, syncZoomVar = true) => {
     for (const axis of ['x', 'y']) {
       const world = -view[axis] / view.scale
@@ -27,9 +29,11 @@ export function canvasCamera(map) {
     }
     const x = view.x + origin.x * view.scale
     const y = view.y + origin.y * view.scale
-    if (syncZoomVar && scale !== view.scale && map.querySelector('.variant-section-focus')) {
-      scale = view.scale
-      map.style.setProperty('--canvas-zoom', String(scale))
+    if (syncZoomVar && focusButtons.length) {
+      const zoom = String(view.scale)
+      for (const button of focusButtons) {
+        if (button.style.getPropertyValue('--canvas-zoom') !== zoom) button.style.setProperty('--canvas-zoom', zoom)
+      }
     }
     map.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + view.scale + ')'
   }
@@ -74,6 +78,7 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
   const headings = new Map()
   const useWindowing = windowing && data.frames.length >= 40
   const missingPreview = previews ? 'Couldn’t load preview' : 'Open live preview'
+  const frameById = new Map(data.frames.map(frame => [frame.id, frame]))
   for (const frame of data.frames) {
     const button = document.createElement('button')
     button.className = 'flow-frame'
@@ -93,6 +98,16 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
     unavailable.className = 'flow-preview-unavailable'
     unavailable.textContent = missingPreview
     function updatePreviewState() {
+      // A streamed map lists screens before their first picture lands.
+      const capturing = card.status === 'pending'
+      button.toggleAttribute('data-capturing', capturing)
+      if (capturing || card.status === 'gap') {
+        button.removeAttribute('data-preview-pending')
+        image.hidden = true
+        unavailable.hidden = false
+        unavailable.textContent = capturing ? 'Capturing…' : 'Couldn’t capture this screen'
+        return
+      }
       const hasFile = image.hasAttribute('src')
       const pending = hasFile && !image.complete
       const failed = hasFile && image.complete && !image.naturalWidth
@@ -108,8 +123,9 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
       if (card.hiddenControl) void switchToDesktop(frame.id)
       else void activate(frame, undefined, false, event)
     })
-    const card = { id: frame.id, button, image, unavailable, updatePreviewState, hiddenControl: false,
-      labelHeight: frameLabelHeight, desktop: frame.image, thumb: frame.thumb, file: null, recorded: frame.recorded }
+    const card = { id: frame.id, button, image, unavailable, updatePreviewState, hiddenControl: false, title: text,
+      labelHeight: frameLabelHeight, desktop: frame.image, thumb: frame.thumb, file: null, recorded: frame.recorded,
+      status: frame.status ?? 'captured' }
     cards.set(frame.id, card)
     if (!useWindowing) map.append(button)
   }
@@ -260,6 +276,98 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
     drawWires(bounds)
   }
 
+  // Picture tiers for a card at its current size. A streamed 2x tier becomes the
+  // sharp file; sharp-previews decodes it before swapping, so 1x stays visible.
+  function assignFiles(card, frame) {
+    const { width, height, preset, mode, fixedHeight } = card.view
+    const saved = previews?.[card.id]?.[preset]
+    const screenshotOnly = frame.reopenable === false || Boolean(frame.theme && frame.theme !== 'light') || Boolean(frame.edgeState)
+    const fittingHug = !screenshotOnly && mode === 'hug' && saved?.height === height
+    const useDesktopThumb = preset === 'desktop' && !fittingHug && Boolean(card.thumb)
+    const file = screenshotOnly
+      ? (preset === 'desktop' && (card.thumb || card.desktop))
+      : (fittingHug && saved.hug) || (useDesktopThumb ? card.thumb : saved?.fixed || (preset === 'desktop' && card.desktop))
+    const midFile = screenshotOnly
+      ? (preset === 'desktop' && card.thumb ? card.desktop : undefined)
+      : (useDesktopThumb ? (saved?.fixed || card.desktop) : undefined)
+    const imageFile = screenshotOnly
+      ? undefined
+      : (fittingHug && saved.hug ? saved.hugSharp : saved?.sharp)
+    // A first 2x tier keeps the decoded 1x picture on screen until the 2x one decodes.
+    if (card.midFile !== midFile || (card.sharpFile && card.sharpFile !== imageFile)) restoreStandardPreview(card)
+    card.midFile = midFile || undefined
+    card.sharpFile = imageFile || undefined
+    card.file = file || null
+    if (mountedCards.has(card)) applyCardSrc(card)
+    const imgHeight = fittingHug || mode === 'fixed' ? height : fixedHeight
+    card.imageWidth = width
+    card.imageHeight = imgHeight
+    card.image.width = width
+    card.image.height = imgHeight
+  }
+
+  // Apply streamed frame and preview changes to existing cards without rebuilding
+  // the board. Returns unknown frame IDs and whether a card's size changed.
+  function updateFrames({ frames: changed = [], removed = [], previews: views = {} } = {}) {
+    const touched = new Set()
+    const unknown = []
+    let needsLayout = false
+    for (const id of removed) {
+      const card = cards.get(id)
+      if (!card || card.recorded) continue
+      restoreStandardPreview(card)
+      card.image.removeAttribute('src')
+      card.button.remove()
+      mountedCards.delete(card)
+      cards.delete(id)
+      frameById.delete(id)
+      for (let i = groups.length - 1; i >= 0; i--) {
+        const idx = groups[i].frames.findIndex(frame => frame.id === id)
+        if (idx === -1) continue
+        groups[i].frames.splice(idx, 1)
+        if (!groups[i].frames.length) {
+          const heading = headings.get(groups[i])
+          heading?.remove()
+          mountedHeadings.delete(heading)
+          headings.delete(groups[i])
+          groups.splice(i, 1)
+        }
+      }
+      needsLayout = true
+    }
+    for (const next of changed) {
+      const frame = frameById.get(next.id)
+      const card = cards.get(next.id)
+      if (!frame || !card || card.recorded) { unknown.push(next.id); continue }
+      const previousLabel = frame.label
+      Object.assign(frame, next)
+      Object.assign(card, { desktop: frame.image, thumb: frame.thumb, status: frame.status ?? 'captured' })
+      if (frame.label !== previousLabel) {
+        if (card.title.textContent === previousLabel) card.title.textContent = frame.label
+        for (const [group, heading] of headings) {
+          if (group.baseId === frame.id && heading.textContent === previousLabel) heading.textContent = frame.label
+        }
+      }
+      touched.add(card)
+    }
+    for (const [id, entry] of Object.entries(views)) {
+      const card = cards.get(id)
+      if (!card || !previews || !entry || typeof entry !== 'object') continue
+      const preset = card.view?.preset
+      const hidden = views => views?.[preset]?.unavailable === 'hidden-control'
+      if (hidden(previews[id]) !== hidden(entry)) needsLayout = true
+      previews[id] = entry
+      touched.add(card)
+    }
+    if (!needsLayout) {
+      for (const card of touched) {
+        if (card.view) assignFiles(card, frameById.get(card.id))
+        card.updatePreviewState()
+      }
+    }
+    return { unknown, needsLayout, updated: touched.size }
+  }
+
   function ensureMounted(frameId) {
     const card = cards.get(frameId)
     if (card) mountCard(card)
@@ -288,7 +396,7 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
         const saved = variants?.[preset]
         const hiddenControl = saved?.unavailable === 'hidden-control'
         const cardHeight = hiddenControl ? 176 : height
-        Object.assign(card, { x, y, width, height: cardHeight })
+        Object.assign(card, { x, y, width, height: cardHeight, view: { width, height, preset, mode, fixedHeight } })
         if (card.hiddenControl !== hiddenControl) {
           card.hiddenControl = hiddenControl
           card.unavailable.classList.toggle('compact', hiddenControl)
@@ -306,28 +414,7 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
         }
         positionOnCanvas(card.button, x, y)
         card.button.style.width = width + 'px'
-        const screenshotOnly = frame.reopenable === false || Boolean(frame.theme && frame.theme !== 'light') || Boolean(frame.edgeState)
-        const fittingHug = !screenshotOnly && mode === 'hug' && saved?.height === height
-        const useDesktopThumb = preset === 'desktop' && !fittingHug && Boolean(card.thumb)
-        const file = screenshotOnly
-          ? (preset === 'desktop' && (card.thumb || card.desktop))
-          : (fittingHug && saved.hug) || (useDesktopThumb ? card.thumb : saved?.fixed || (preset === 'desktop' && card.desktop))
-        const midFile = screenshotOnly
-          ? (preset === 'desktop' && card.thumb ? card.desktop : undefined)
-          : (useDesktopThumb ? (saved?.fixed || card.desktop) : undefined)
-        const imageFile = screenshotOnly
-          ? undefined
-          : (fittingHug && saved.hug ? saved.hugSharp : saved?.sharp)
-        if (card.sharpFile !== imageFile || card.midFile !== midFile) restoreStandardPreview(card)
-        card.midFile = midFile || undefined
-        card.sharpFile = imageFile || undefined
-        card.file = file || null
-        if (mountedCards.has(card)) applyCardSrc(card)
-        const imgHeight = fittingHug || mode === 'fixed' ? height : fixedHeight
-        card.imageWidth = width
-        card.imageHeight = imgHeight
-        card.image.width = width
-        card.image.height = imgHeight
+        assignFiles(card, frame)
         card.unavailable.style.height = cardHeight + 'px'
         card.button.style.minHeight = cardHeight + card.labelHeight + 'px'
         cellsIn(x, y, x + width, y + cardHeight + card.labelHeight, key => {
@@ -348,5 +435,5 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
     else drawWires(null)
   }
   layout()
-  return { cards, headings, layout, updateVisible, ensureMounted, boardArea: () => boardArea }
+  return { cards, headings, layout, updateVisible, ensureMounted, updateFrames, boardArea: () => boardArea }
 }

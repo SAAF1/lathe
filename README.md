@@ -42,8 +42,8 @@ npm run open -- designs/shadcn-admin
 
 | Command | What it does |
 |---|---|
-| `npm run open -- http://localhost:<port> [--app <dir>]` | Attaches to any running local HTTP app through an extension-free loopback proxy. Pass `--app <dir>` if Lathe cannot auto-detect one app folder, and `--repo <dir>` for monorepo roots. |
-| `npm run open -- <app-dir>` | Opens a Vite app on the Flow Canvas or launches a configured non-Vite proxy app (for example `npm run open -- designs/shadcn-admin`). |
+| `npm run open -- http://localhost:<port> [--app <dir>] [--stream]` | Attaches to any running local HTTP app through an extension-free loopback proxy. Pass `--app <dir>` if Lathe cannot auto-detect one app folder, `--repo <dir>` for monorepo roots, and `--stream` to open a live streaming Canvas immediately. |
+| `npm run open -- <app-dir> [--stream]` | Opens a Vite app on the Flow Canvas (pass `--stream` to open immediately with `"Capturing…"` cards streaming in live) or launches a configured non-Vite proxy app (for example `npm run open -- designs/shadcn-admin`). |
 | `npm run doctor -- <url> [--screenshot <path>]` | Verifies the live app, Inspector attachment, and Command-click selection in headless Chromium. Use `npm run --silent doctor -- <url>` for JSON output. |
 | `npm run preview:study` | Rebuilds and serves the bundled `designs/shadcn-admin` study canvas. |
 | `npm run dev:extension` | Launches the disposable Chrome extension development fixture on macOS. |
@@ -76,9 +76,11 @@ Run `npm run open -- <repo-dir>`. Slots resolve individually in strict order: **
 | `start` | Optional foreground command run in `app` when the upstream port is free. Lathe sets `PORT` and waits up to 45 seconds for the listener. |
 | `storybook` | One local HTTP Storybook URL or an array of URLs for the Design System Sheet. |
 | `build` | Static export for frozen non-Vite Variants, e.g. `{"command":"npm run build:mock","output":"dist"}` (`output` relative to `app`). |
-| `api` | Reserved local API configuration. Accepts a string, array of strings, or object. |
+| `api` | Private config only: same-origin path prefixes the dev server forwards to a backend, such as `["/api"]`. Accepts a string, array of strings, or object whose keys are prefixes. Synthetic capture requires it when the dev proxy is configured in code. |
+| `data` | Private only. `"synthetic"` attests that the app serves mock data (for example with MSW). Rejected in `inspector.config.json`. |
+| `scenarios` | Private only, with `data`. Named mock scenarios, each `{ "query": {...}, "localStorage": {...} }` with string values. |
 
-Use `--app`, `--url`, `--upstream`, `--start`, `--storybook`, `--build`, or `--api` to override any slot (repeat `--storybook` for multiple URLs and quote JSON values). Private overrides live in `config.json` under `~/.localhost-inspector/projects/<repo-id>/` (`INSPECTOR_STATE_DIR` overrides the base directory). Keep committed paths relative, addresses on loopback, and omit credentials. Any committed `start` or `build` command requires one-time local approval (`--approve-commands`); approval binds to the command text and app directory (not later edits inside `package.json` scripts), and changing either requires fresh approval.
+Use `--app`, `--url`, `--upstream`, `--start`, `--storybook`, `--build`, `--stream`, or `--data synthetic` to override slots or stream capture on open (repeat `--storybook` for multiple URLs and quote JSON values). Private overrides live in `config.json` under `~/.localhost-inspector/projects/<repo-id>/` (`INSPECTOR_STATE_DIR` overrides the base directory). Keep committed paths relative, addresses on loopback, and omit credentials. Any committed `start` or `build` command requires one-time local approval (`--approve-commands`); approval binds to the command text and app directory (not later edits inside `package.json` scripts), and changing either requires fresh approval.
 
 | Support tier | Boundary |
 | --- | --- |

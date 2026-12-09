@@ -6,7 +6,9 @@ import { dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path'
 import { loopbackUrl } from './canvas-probe.mjs'
 import { detectProjectEntry, resolveWebAppRoot } from './setup.mjs'
 
-const slots = ['app', 'url', 'upstream', 'start', 'storybook', 'build', 'api']
+const slots = ['app', 'url', 'upstream', 'start', 'storybook', 'build', 'api', 'data', 'scenarios']
+// Only the person running the capture can attest that the app serves synthetic data.
+const privateSlots = ['data', 'scenarios']
 const digest = value => createHash('sha256').update(value).digest('hex')
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nonempty = value => typeof value === 'string' && value.trim().length > 0
@@ -51,6 +53,8 @@ function checkCommandLiterals(command) {
 
 function validate(config, committed = false) {
   if (!object(config) || Object.keys(config).some(key => !slots.includes(key))) throw Error('Expected only supported repo config slots')
+  if (committed && privateSlots.some(key => key in config))
+    throw Error('data and scenarios are private attestations. Set them in the local project config or with --data, never in inspector.config.json')
   if (committed) {
     const { start, build, ...data } = config
     inspectCommitted(data)
@@ -73,6 +77,24 @@ function validate(config, committed = false) {
   }
   if ('api' in config && !(typeof config.api === 'string' || object(config.api) ||
       (Array.isArray(config.api) && config.api.every(item => typeof item === 'string')))) throw Error('Expected api string, string array, or object')
+  if ('data' in config && config.data !== 'synthetic') throw Error("Expected data: 'synthetic'")
+  if ('scenarios' in config && (!object(config.scenarios) || Object.entries(config.scenarios).some(([name, scenario]) =>
+    !/^[a-z0-9][a-z0-9-]{0,31}$/.test(name) || name === 'default' || !object(scenario) || Object.keys(scenario).some(key => !['query', 'localStorage'].includes(key)) ||
+    Object.values(scenario).some(values => !object(values) || Object.values(values).some(value => typeof value !== 'string')))))
+    throw Error('Expected scenarios { name: { query?, localStorage? } } with string values')
+  if ('scenarios' in config && config.data !== 'synthetic') throw Error("scenarios require data: 'synthetic'")
+}
+
+// Synthetic capture settings come from the private config or an explicit override
+// only. The committed config is still validated, so it cannot carry data.
+export async function captureDataSettings(directory, cli = {}) {
+  const root = await enclosingProxyRepo(directory)
+  const [committed, local] = await Promise.all([configFile(join(root, 'inspector.config.json')), configFile(join(privateRepoState(root), 'config.json'))])
+  validate(committed, true)
+  const override = Object.fromEntries(['data', 'scenarios', 'api'].filter(key => cli[key] !== undefined).map(key => [key, cli[key]]))
+  const merged = { ...local, ...override }
+  validate(merged)
+  return { root, data: merged.data ?? null, scenarios: merged.scenarios ?? {}, api: merged.api }
 }
 
 export function privateRepoState(root) {

@@ -65,6 +65,25 @@ export const PROFILES = {
     liveOpens: 15,
     domBlocksPerApp: 60,
   },
+  // Regression guard for the 60fps zoom fix: zoom must not restyle every mapped card.
+  // One shared picture set keeps fixture generation and disk use proportional.
+  MAP2K: {
+    name: 'MAP2K',
+    label: '2,000 mapped screens (zoom restyle guard)',
+    flowFrames: 2000,
+    variants: 40,
+    sections: 6,
+    flowShare: 0.45,
+    flowSteps: 4,
+    notesRatio: 0.25,
+    editsRatio: 0.2,
+    marksRatio: 0.2,
+    uncapturedCount: 1,
+    sketches: 40,
+    liveOpens: 5,
+    domBlocksPerApp: 20,
+    identical: true,
+  },
 }
 
 // Initial calibration targets for single-machine baselines (recalibrate per display/DPR).
@@ -92,7 +111,7 @@ export function resolveProfile(name, overrides = {}) {
   const merged = {
     ...base,
     ...overrides,
-    identical: Boolean(overrides.identical),
+    identical: Boolean(overrides.identical ?? base.identical),
     archive: Boolean(overrides.archive),
     dpr: overrides.dpr ?? 2,
     viewport: { width: 1280, height: 800 },

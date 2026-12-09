@@ -13,6 +13,7 @@ const assets = new Map([
   ['variant-editor.html', ['variant-editor.html', 'text/html']],
   ['inspector-request.mjs', ['inspector-request.mjs', 'text/javascript']],
   ['proxy-bridge.mjs', ['proxy-bridge.mjs', 'text/javascript']],
+  ['native-fetch.js', ['native-fetch.js', 'text/javascript']],
   ['variant-editor.mjs', ['variant-editor.mjs', 'text/javascript']],
   ['inter-latin.woff2', ['../../extension/assets/inter-latin.woff2', 'font/woff2']],
   ['component-preview.js', ['../../extension/component-preview.js', 'text/javascript']],
@@ -28,6 +29,7 @@ const assets = new Map([
   ['sketch.mjs', ['sketch.mjs', 'text/javascript']],
   ['workspace.css', ['workspace.css', 'text/css']],
   ['proposal-link.mjs', ['proposal-link.mjs', 'text/javascript']],
+  ['frame-stream.mjs', ['frame-stream.mjs', 'text/javascript']],
   ['variant-overview.mjs', ['variant-overview.mjs', 'text/javascript']],
   ['variant-window.mjs', ['variant-window.mjs', 'text/javascript']],
   ['variant-warmup.mjs', ['variant-warmup.mjs', 'text/javascript']],
@@ -108,7 +110,7 @@ export function serveWorkspaceAsset(path, response, canvasEditor = false) {
 const previewAssets = new Set(['inventory-ui.mjs', 'panel-styles.js', 'menu.js', 'variables-styles.js', 'variables-typography.js',
   'variables-panel.js', 'policy.js', 'authored-styles.js', 'text-style-values.js', 'color-bindings.js', 'solid-color-picker.js',
   'spacing-gap.js', 'grid-tracks.js', 'grid.js', 'variables-audit.js', 'sidebar.css', 'color-preview.mjs', 'spacing-preview.mjs', 'inspector-request.mjs', 'variant-editor.html', 'variant-editor.mjs', 'variant-runtime.mjs', 'component-preview.js',
-  'inter-latin.woff2', 'preview-wheel.mjs', 'frame-theme.mjs', 'variant-inspection.mjs', 'variant-layers.mjs',
+  'inter-latin.woff2', 'native-fetch.js', 'preview-wheel.mjs', 'frame-theme.mjs', 'variant-inspection.mjs', 'variant-layers.mjs',
   'variant-layers.html', 'virtual-list.mjs', 'workspace-layers.mjs', 'workspace-layer-row.mjs', 'workspace-layer-hover.mjs', 'workspace-layer-flows.mjs', 'workspace-layer-details.mjs', 'workspace-layers.css', 'tokens.js', 'styles.js',
   'icons.js', 'dom.js', 'tooltip.js'].map(name => flowPath + name))
 

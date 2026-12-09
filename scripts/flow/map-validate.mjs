@@ -1,5 +1,8 @@
 import { flowRoute } from './page-state.mjs'
 
+// A streamed map lists screens before they are captured. Frames without a status are captured.
+export const frameStatuses = new Set(['pending', 'captured', 'gap'])
+
 export function canonicalRoute(route) {
   const base = 'http://localhost'
   if (typeof route !== 'string' || !route.startsWith('/') || route.startsWith('//'))
@@ -33,6 +36,7 @@ export function validateMap(map, { strict = false } = {}) {
     for (const key of ['steps', 'checkpoint']) {
       if (!Array.isArray(frame[key])) throw Error(`Frame ${frame.id} needs a ${key} array`)
     }
+    if (frame.status !== undefined && !frameStatuses.has(frame.status)) throw Error(`Frame ${frame.id} has an unknown status`)
   }
   return legacyRoutes
 }

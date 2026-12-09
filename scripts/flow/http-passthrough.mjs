@@ -41,12 +41,32 @@ function isBlockedByCsp(cspHeader, publicOrigin) {
   return false
 }
 
-function injectBridge(html, canvas) {
+// Mock-first apps may replace window.fetch. This classic script runs before any
+// app script, so the Inspector keeps the browser's own fetch.
+const NATIVE_FETCH_TAG = '<script src="' + flowPath + 'native-fetch.js"></script>'
+// Runs before the app's own worker listeners, so a strict mock worker never
+// answers or rejects the Inspector's own requests and event streams.
+export const SERVICE_WORKER_BYPASS = "self.addEventListener('fetch', e => { if (new URL(e.request.url).pathname.startsWith(" +
+  JSON.stringify(flowPath).replaceAll('"', "'") + ')) e.stopImmediatePropagation() })\n'
+
+function afterTag(html, lower, name) {
+  const match = new RegExp('<' + name + '(?:\\s[^>]*)?>').exec(lower)
+  return match ? match.index + match[0].length : -1
+}
+
+export function injectBridge(html, canvas) {
   const src = flowPath + 'proxy-bridge.mjs' + (canvas ? '?canvas' : '')
   const tag = '<script type="module" src="' + src + '"></script>'
-  const lower = html.toLowerCase()
+  let lower = html.toLowerCase()
+  const head = [afterTag(html, lower, 'head'), afterTag(html, lower, 'html'), afterTag(html, lower, '!doctype')].find(index => index >= 0) ?? 0
+  html = html.slice(0, head) + NATIVE_FETCH_TAG + html.slice(head)
+  lower = html.toLowerCase()
   const idx = lower.lastIndexOf('</body>') >= 0 ? lower.lastIndexOf('</body>') : lower.lastIndexOf('</head>')
   return idx >= 0 ? html.slice(0, idx) + tag + html.slice(idx) : html + tag
+}
+
+function decodeBody(raw, enc) {
+  return Object.hasOwn(DECODERS, enc) ? DECODERS[enc](raw) : raw
 }
 
 function rewriteLocation(location, targetHost, targetPort, publicOrigin) {
@@ -82,13 +102,14 @@ export function createPassThrough({ targetHost, targetPort, stats, canvas }) {
   function proxyHttp(req, res, origin) {
     const upstreamHeaders = { ...req.headers, host: authority(targetHost, targetPort) }
     if (upstreamHeaders.origin === origin) upstreamHeaders.origin = 'http://' + upstreamHeaders.host
-    if (req.method === 'GET' && String(req.headers.accept ?? '').toLowerCase().includes('text/html')) upstreamHeaders['accept-encoding'] = 'identity'
+    if (req.method === 'GET' && (req.headers['service-worker'] === 'script' || String(req.headers.accept ?? '').toLowerCase().includes('text/html'))) upstreamHeaders['accept-encoding'] = 'identity'
     const proxyReq = httpRequest({ hostname: targetHost, port: targetPort, path: req.url, method: req.method, headers: upstreamHeaders }, proxyRes => {
       const resHeaders = { ...proxyRes.headers }
       if (canvas) canvasFrameHeaders(resHeaders)
       proxyRes.on('error', () => res.destroy())
       res.on('close', () => proxyRes.destroy())
       if (resHeaders.location) resHeaders.location = rewriteLocation(resHeaders.location, targetHost, targetPort, origin)
+      if (req.method === 'GET' && req.headers['service-worker'] === 'script' && proxyRes.statusCode === 200) return prependWorker(proxyRes, res, resHeaders)
       const isHtml = req.method === 'GET' && String(resHeaders['content-type'] ?? '').toLowerCase().includes('text/html')
       if (!isHtml) { res.writeHead(proxyRes.statusCode ?? 502, resHeaders); proxyRes.pipe(res); return }
       if (isBlockedByCsp(resHeaders['content-security-policy'], origin)) {
@@ -105,7 +126,7 @@ export function createPassThrough({ targetHost, targetPort, stats, canvas }) {
       proxyRes.on('end', () => {
         const raw = Buffer.concat(chunks)
         let decoded = raw
-        try { if (Object.hasOwn(DECODERS, enc)) decoded = DECODERS[enc](raw) } catch {
+        try { decoded = decodeBody(raw, enc) } catch {
           resHeaders['x-inspector-proxy-injection'] = 'decode-failed'
           res.writeHead(proxyRes.statusCode ?? 200, resHeaders).end(raw); return
         }
@@ -118,6 +139,26 @@ export function createPassThrough({ targetHost, targetPort, stats, canvas }) {
     proxyReq.on('error', () => { if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' }).end('Upstream unavailable'); else res.destroy() })
     req.on('aborted', () => proxyReq.destroy())
     req.pipe(proxyReq)
+  }
+
+  function prependWorker(proxyRes, res, resHeaders) {
+    const enc = String(resHeaders['content-encoding'] ?? '').trim().toLowerCase()
+    const chunks = []
+    proxyRes.on('data', chunk => chunks.push(chunk))
+    proxyRes.on('end', () => {
+      let script
+      try { script = decodeBody(Buffer.concat(chunks), enc === 'identity' ? '' : enc) } catch { script = null }
+      if (!script || (enc && enc !== 'identity' && !Object.hasOwn(DECODERS, enc))) {
+        // An undecodable worker cannot carry the bypass. Refuse it rather than let it intercept Inspector requests.
+        res.writeHead(502, { 'content-type': 'text/plain' }).end('Service worker script could not be prepared')
+        return
+      }
+      const body = Buffer.concat([Buffer.from(SERVICE_WORKER_BYPASS), script])
+      delete resHeaders.etag; delete resHeaders['content-encoding']; delete resHeaders['transfer-encoding']
+      resHeaders['content-length'] = String(body.length)
+      stats.workerBypasses = (stats.workerBypasses ?? 0) + 1
+      res.writeHead(200, resHeaders).end(body)
+    })
   }
 
   function upgrade(req, clientSocket, head, publicHost, origin) {

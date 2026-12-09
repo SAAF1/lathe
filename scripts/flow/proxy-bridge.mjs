@@ -6,7 +6,7 @@ const LONG_TIMEOUT_OPS = new Set(['applyToSource', 'undoSourceSnapshot', 'applyC
 
 async function requestProxyApi(message) {
   const timeoutMs = LONG_TIMEOUT_OPS.has(message?.type) ? 50_000 : 10_000
-  const response = await fetch(PROXY_API_ENDPOINT, {
+  const response = await (globalThis.__inspectorNativeFetch ?? fetch)(PROXY_API_ENDPOINT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(message),

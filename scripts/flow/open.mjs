@@ -11,6 +11,7 @@ import { probeCanvas, loopbackUrl } from './canvas-probe.mjs'
 import { validateMap } from './map-validate.mjs'
 import { enclosingProxyRepo, launchProxy, listenerRoot, proxyCommand, quote } from './open-proxy.mjs'
 import { loadRepoConfig } from './repo-config.mjs'
+import { prepareStreamingCanvas, spawnStreamingMap } from './stream-canvas.mjs'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
 const hash = path => createHash('sha256').update(path).digest('hex')
@@ -95,13 +96,17 @@ function installCommand(entry) {
 async function run() {
   const { positionals, values } = parseArgs({ allowPositionals: true, options: {
     url: { type: 'string' }, upstream: { type: 'string' }, start: { type: 'string' },
-    storybook: { type: 'string', multiple: true }, build: { type: 'string' }, api: { type: 'string' },
-    'approve-commands': { type: 'boolean' }, 'allow-direct-write': { type: 'boolean' },
+    storybook: { type: 'string', multiple: true }, build: { type: 'string' }, api: { type: 'string' }, data: { type: 'string' },
+    'approve-commands': { type: 'boolean' }, 'allow-direct-write': { type: 'boolean' }, stream: { type: 'boolean' },
+    'bootstrap-url': { type: 'string' },
     app: { type: 'string' }, repo: { type: 'string' }, canvas: { type: 'string' }, port: { type: 'string' }, 'allow-ai': { type: 'boolean' },
   } })
-  if (positionals.length !== 1) throw Error('Usage: open <app-dir | url> [--app <dir>] [--repo <dir>] [--canvas <dir>] [--port <port>] [--allow-ai]')
+  if (positionals.length !== 1) throw Error('Usage: open <app-dir | url> [--app <dir>] [--repo <dir>] [--canvas <dir>] [--port <port>] [--stream] [--allow-ai]')
   if (values.build) values.build = JSON.parse(values.build)
   if (/^\s*[\[{]/.test(values.api ?? '')) values.api = JSON.parse(values.api)
+  // --data synthetic is an explicit override; child servers and captures inherit it.
+  if (values.data !== undefined && values.data !== 'synthetic') throw Error("Expected --data synthetic")
+  if (values.data) process.env.INSPECTOR_DATA = values.data
   const [target] = positionals
   if (/^\w+:\/\//.test(target)) return openUrl(target, values)
   const root = await realpath(target)
@@ -123,9 +128,17 @@ async function run() {
   const { linkedCanvas } = await import('./canvas.mjs')
   const project = await realpath(entry.appRoot)
   let canvas = values.canvas ?? (project === join(repo, 'designs/shadcn-admin') ? join(repo, 'designs/canvas') : await linkedCanvas(project))
+  let streamIntoExisting = false
   if (canvas) {
-    canvas = await realpath(canvas)
-    validateMap(JSON.parse(await readFile(join(canvas, 'map.json'), 'utf8')))
+    if (values.stream && !existsSync(join(canvas, 'map.json'))) {
+      await mkdir(canvas, { recursive: true })
+      canvas = await realpath(canvas)
+      await prepareStreamingCanvas(project, origin, canvas)
+      streamIntoExisting = true
+    } else {
+      canvas = await realpath(canvas)
+      validateMap(JSON.parse(await readFile(join(canvas, 'map.json'), 'utf8')))
+    }
   }
   const noAi = disableAi(values)
   const existing = await probeCanvas(origin).catch(error => {
@@ -137,17 +150,23 @@ async function run() {
       throw Error('Port ' + port + ' is serving a different project or canvas. Choose another --port.')
     return ready(existing, canvas ?? null, true)
   }
-  let temporary, child, closed, stopping = false
-  const stop = () => { stopping = true; child?.kill('SIGTERM') }
+  let temporary, child, mapper, closed, mapperClosed, stopping = false
+  let streaming = streamIntoExisting
+  const stop = () => { stopping = true; mapper?.kill('SIGTERM'); child?.kill('SIGTERM') }
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, stop)
   try {
     if (!canvas) {
       temporary = await mkdtemp(join(tmpdir(), 'inspector-open-'))
       canvas = await realpath(temporary)
-      await mkdir(join(canvas, 'variants'))
-      await writeFile(join(canvas, 'canvas-project.json'), '{"version":1}')
-      await writeFile(join(canvas, 'map.json'), JSON.stringify({ projectName: basename(project), origin,
-        viewport: { width: 1440, height: 900 }, frames: [], connections: [], gaps: [] }))
+      if (values.stream) {
+        await prepareStreamingCanvas(project, origin, canvas)
+        streaming = true
+      } else {
+        await mkdir(join(canvas, 'variants'))
+        await writeFile(join(canvas, 'canvas-project.json'), '{"version":1}')
+        await writeFile(join(canvas, 'map.json'), JSON.stringify({ projectName: basename(project), origin,
+          viewport: { width: 1440, height: 900 }, frames: [], connections: [], gaps: [] }))
+      }
     }
     if (stopping) return
     child = spawn(process.execPath, [join(repo, 'scripts/flow/serve.mjs'), '--source', project, String(port), canvas], {
@@ -160,6 +179,10 @@ async function run() {
     while (!stopping && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
       const host = await probeCanvas(origin).catch(() => null)
       if (host?.project === hash(project) && host.canvasId === hash(canvas)) {
+        if (streaming) {
+          mapper = spawnStreamingMap(project, origin, canvas, { data: values.data, bootstrapUrl: values['bootstrap-url'] })
+          mapperClosed = new Promise(done => { mapper.once('error', done); mapper.once('close', done) })
+        }
         ready(host, canvas, false)
         const code = await closed
         if (!stopping && code !== 0) throw Error('Canvas server exited unexpectedly')
@@ -170,6 +193,7 @@ async function run() {
     if (!stopping) throw Error('Canvas did not become ready on port ' + port)
   } finally {
     stop()
+    if (mapperClosed) await mapperClosed
     if (closed) await closed
     if (temporary) await rm(temporary, { recursive: true, force: true })
     for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, stop)

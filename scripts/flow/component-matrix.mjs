@@ -5,8 +5,12 @@ import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright'
 import { discoverComponentCatalog } from '../../component-catalog.mjs'
-import { captureContext, encodeThumb } from './capture-previews.mjs'
+import { captureContext, captureGuard } from './capture-context.mjs'
+import { withoutViteProxy } from './proxy-paths.mjs'
+import { captureDataSettings } from './repo-config.mjs'
+import { encodeThumb } from './capture-previews.mjs'
 import { createAuditCapture, writeAudit } from './capture-variables.mjs'
+import { claimFrameId, frameKey } from './frame-id.mjs'
 import { componentPreviewSites } from './component-preview-sites.mjs'
 import { SPECIMEN_ENTRY, SPECIMEN_PATH, specimenEntryCode, specimenRuntime } from './component-specimen.mjs'
 import { discoverProjectSetup } from './setup.mjs'
@@ -228,11 +232,12 @@ export async function captureComponentMatrix(repoRoot, canvasDir, options = {}) 
   await mkdir(output, { recursive: true })
   const appRoot = await realpath(spec.appRoot)
   const createServer = await resolveViteCreateServer(appRoot)
+  const synthetic = (await captureDataSettings(appRoot, options.data ? { data: options.data } : {})).data === 'synthetic'
   const prevCwd = process.cwd()
   process.chdir(appRoot)
   const server = await createServer({
     root: appRoot,
-    plugins: [componentMatrixPlugin(spec), componentPreviewSites(appRoot)],
+    plugins: [componentMatrixPlugin(spec), componentPreviewSites(appRoot), ...(synthetic ? [withoutViteProxy()] : [])],
     server: { host: '127.0.0.1', port: 0, open: false },
     logLevel: 'silent',
   })
@@ -242,7 +247,8 @@ export async function captureComponentMatrix(repoRoot, canvasDir, options = {}) 
     const port = server.httpServer.address().port
     const origin = `http://127.0.0.1:${port}`
     browser = await chromium.launch({ headless: true })
-    const context = await captureContext(browser, origin, viewport, 1, { allowSameOriginWebSocket: true })
+    const guard = synthetic ? await captureGuard(appRoot, origin, options.data ? { data: options.data } : {}) : null
+    const context = await captureContext(browser, origin, viewport, 1, { allowSameOriginWebSocket: true, guard })
     const audit = await createAuditCapture(context, appRoot)
     const page = await context.newPage()
 
@@ -251,7 +257,7 @@ export async function captureComponentMatrix(repoRoot, canvasDir, options = {}) 
     if (!map) {
       map = { projectName: spec.projectName, origin, viewport, frames: [], connections: [], gaps: [], coverage: {} }
     }
-    let maxId = map.frames.reduce((max, f) => Math.max(max, Number(/^frame-(\d+)$/.exec(f.id)?.[1] ?? 0)), 0)
+    const takenIds = new Set(map.frames.map(f => f.id))
     const targets = perGroup
       ? spec.groups.flatMap(g => themes.map(theme => ({ theme, route: `${MATRIX_PATH}?group=${encodeURIComponent(g.id)}&theme=${theme}`, label: `Component · ${g.id}${theme === 'dark' ? ' (Dark)' : ''}` })))
       : themes.map(theme => ({ theme, route: `${MATRIX_PATH}?theme=${theme}`, label: `Components (${spec.groups.length})${theme === 'dark' ? ' · Dark' : ''}` }))
@@ -261,14 +267,18 @@ export async function captureComponentMatrix(repoRoot, canvasDir, options = {}) 
     for (const target of targets) {
       await page.goto(new URL(target.route, origin).href, { waitUntil: 'domcontentloaded', timeout: 25000 })
       const ready = await page.waitForFunction(() => window.__liComponentMatrixReady, undefined, { timeout: 25000 }).then(h => h.jsonValue())
-      const id = 'frame-' + (++maxId)
+      // A re-run replaces the same matrix screen instead of appending a duplicate.
+      const key = frameKey({ scenario: 'component-matrix', route: target.route, theme: target.theme })
+      const previous = map.frames.findIndex(item => item.frameKey === key)
+      const id = previous >= 0 ? map.frames[previous].id : claimFrameId(key, takenIds)
       const image = id + '.png'
       const thumb = id + '-thumb.webp'
       const png = await page.screenshot({ animations: 'disabled', timeout: 10000 })
       await writeFile(join(output, image), png)
       await encodeThumb(encoder, png, join(output, thumb))
-      const frame = { id, route: target.route, label: target.label, steps: [], checkpoint: [], heading: target.label, image, thumb, theme: target.theme, kind: 'component-matrix' }
-      map.frames.push(frame)
+      const frame = { id, frameKey: key, route: target.route, label: target.label, steps: [], checkpoint: [], heading: target.label, image, thumb, theme: target.theme, kind: 'component-matrix' }
+      if (previous >= 0) map.frames[previous] = frame
+      else map.frames.push(frame)
       const scan = await audit(page, frame, origin).catch(() => null)
       if (scan) existingAudit.scans.push(scan)
       results.push({ id, ...target, ...ready })

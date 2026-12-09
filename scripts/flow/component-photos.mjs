@@ -1,18 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inspectPhotoRoots } from './component-photo-roots.mjs'
+import { atomicWrite, mergeJsonFile } from './json-merge.mjs'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
-
-async function atomicWrite(path, bytes) {
-  const tmp = path + '.' + randomUUID() + '.tmp'
-  try {
-    await writeFile(tmp, bytes, { flag: 'wx' })
-    await rename(tmp, path)
-  } finally { await rm(tmp, { force: true }) }
-}
+const photoKey = photo => JSON.stringify([photo.source, photo.componentName])
 
 export async function createPhotoCapture(output, frames) {
   const root = await realpath(output)
@@ -82,5 +76,12 @@ export async function createPhotoCapture(output, frames) {
       }
     } finally { await inspection.dispose() }
   }
-  return { capture, publish: () => atomicWrite(join(root, 'component-previews.json'), JSON.stringify([...photos.values()])) }
+  // Merge under the shared lock: this run's photos replace the same components and
+  // photos of other components from earlier runs or recaptures are kept.
+  const publish = () => mergeJsonFile(join(root, 'component-previews.json'), existing => {
+    const merged = new Map((Array.isArray(existing) ? existing : []).map(photo => [photoKey(photo), photo]))
+    for (const photo of photos.values()) merged.set(photoKey(photo), photo)
+    return [...merged.values()]
+  }, { fallback: [] })
+  return { capture, publish }
 }

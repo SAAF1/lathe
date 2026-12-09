@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process'
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { e2eJourney, importJourney, journeyId, passedE2eResult, readE2eReport } from './journey-import.mjs'
+import { mergeJsonFile } from './json-merge.mjs'
 
 async function discover() {
   const runner = resolve('node_modules/.bin/e2e')
@@ -30,7 +30,6 @@ export async function importSuite(pairs, reports, destination) {
   }
 
   const rows = []
-  const totals = {}
   for (const pair of pairs) {
     const record = results.get(pair.id)
     const row = { id: pair.id, title: pair.titlePath.join(' › '), file: pair.file, target: pair.target,
@@ -61,18 +60,26 @@ export async function importSuite(pairs, reports, destination) {
       }
     }
     rows.push(row)
-    totals[row.status] = (totals[row.status] ?? 0) + 1
   }
+  return mergeSuiteRows(destination, rows, { unmatched: unmatched.size, replaceE2e: true })
+}
 
-  const suite = { version: 1, runner: 'e2e', rows, totals, unmatched: unmatched.size }
+// Merge under the shared lock: a later run or a walkthrough replaces only its
+// own rows (by id) and never erases rows other runs imported.
+export async function mergeSuiteRows(destination, rows, { replaceE2e = false, ...extra } = {}) {
+  let suite
   await mkdir(destination, { recursive: true })
-  const stage = join(destination, '.suite-' + randomUUID())
-  try {
-    await writeFile(stage, JSON.stringify(suite, null, 2) + '\n')
-    await rename(stage, join(destination, 'suite.json'))
-  } finally {
-    await rm(stage, { force: true })
-  }
+  await mergeJsonFile(join(destination, 'suite.json'), previous => {
+    const prior = previous?.version === 1 && Array.isArray(previous.rows) ? previous.rows : []
+    const kept = replaceE2e ? prior.filter(row => typeof row.id === 'string' && row.id.startsWith('walkthrough:')) : prior
+    const merged = new Map(kept.map(row => [row.id, row]))
+    for (const row of rows) merged.set(row.id, row)
+    const all = [...merged.values()]
+    const totals = {}
+    for (const row of all) totals[row.status] = (totals[row.status] ?? 0) + 1
+    suite = { version: 1, runner: previous?.runner ?? 'e2e', rows: all, totals, unmatched: previous?.unmatched ?? 0, ...extra }
+    return suite
+  })
   return suite
 }
 

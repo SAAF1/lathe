@@ -50,6 +50,7 @@ async function initCanvas(directory, map, project) {
   const root = await realpath(map)
   const parsed = await json(join(root, 'map.json'))
   if (!Array.isArray(parsed.frames)) throw Error('Expected a captured canvas map')
+  if (parsed.capturing) throw Error('Wait for capture to finish before creating a saved canvas')
   parsed.frames = parsed.frames.map(frame => ({ steps: [], checkpoint: [], ...frame }))
   validateMap(parsed, { strict: true })
   await mkdir(dirname(target), { recursive: true })
@@ -268,6 +269,12 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     execFileSync('python3', [fileURLToPath(new URL('./canvas-archive.py', import.meta.url)), command, ...args], { stdio: 'inherit' })
   }
   else if (command === 'init' && (args.length === 2 || args.length === 3)) await initCanvas(...args)
+  else if (command === 'refresh' && args.length === 2) {
+    if (!(await canvasProject(args[0]))) throw Error('Expected an initialized canvas')
+    const { refreshCanvas } = await import('./canvas-refresh.mjs')
+    console.log(JSON.stringify(await refreshCanvas(...args), null, 2))
+    invalidateCanvasCatalog(args[0])
+  }
   else if (command === 'bind' && args.length === 2) await bindCanvas(...args)
   else if (command === 'attach-source' && args.length === 3) await attachSource(...args)
   else if (command === 'add-flow' && args[3] === '--from-source') {
@@ -300,5 +307,5 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       : undefined
     await add(...args.slice(0, 6), args[6], options.get('--section'), options.get('--note'), undefined, context)
   }
-  else throw Error('Usage: canvas.mjs activity CANVAS_OR_APP | respond CANVAS_OR_APP ID [ID ...] | context|section|marks <subcommand> CANVAS_OR_APP ... | components PROJECT (--used-in SOURCE_FILE | --find COMPONENT_NAME) | export CANVAS ZIP BUILT_ORIGINAL [PORTABLE_INSPECTOR_STATE_JSON] | import ZIP NEW_CANVAS | init CANVAS MAP [APP_DIRECTORY] | bind CANVAS APP_DIRECTORY | attach-source CANVAS ID EDITABLE_SOURCE | add-flow CANVAS ID ANCHOR BUILT_PREVIEW MANIFEST_JSON [EDITABLE_SOURCE] | add CANVAS ID ANCHOR LABEL BUILT_PREVIEW ROUTE [EDITABLE_SOURCE] [--section NAME] [--note TEXT] [--context FILE] [--derived-from ID]')
+  else throw Error('Usage: canvas.mjs activity CANVAS_OR_APP | respond CANVAS_OR_APP ID [ID ...] | context|section|marks <subcommand> CANVAS_OR_APP ... | components PROJECT (--used-in SOURCE_FILE | --find COMPONENT_NAME) | export CANVAS ZIP BUILT_ORIGINAL [PORTABLE_INSPECTOR_STATE_JSON] | import ZIP NEW_CANVAS | init CANVAS MAP [APP_DIRECTORY] | refresh CANVAS NEW_MAP | bind CANVAS APP_DIRECTORY | attach-source CANVAS ID EDITABLE_SOURCE | add-flow CANVAS ID ANCHOR BUILT_PREVIEW MANIFEST_JSON [EDITABLE_SOURCE] | add CANVAS ID ANCHOR LABEL BUILT_PREVIEW ROUTE [EDITABLE_SOURCE] [--section NAME] [--note TEXT] [--context FILE] [--derived-from ID]')
 }

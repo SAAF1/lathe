@@ -35,6 +35,14 @@ export function createCanvasScreenMarks({
 
   let currentTool = null
   let activeDragCleanup = null
+  // Mark tags counter-scale with zoom. Only mark hosts carry --map-scale, so a zoom
+  // frame restyles a few overlays instead of every card on a 2,000-screen board.
+  let scale = 1
+  function setScale(next) {
+    if (!(next > 0) || next === scale) return
+    scale = next
+    for (const { host } of overlays.values()) host.style.setProperty('--map-scale', String(scale))
+  }
 
   function syncBadge(wrapper, variantId) {
     const count = countPageComments(store.variant(variantId))
@@ -60,6 +68,8 @@ export function createCanvasScreenMarks({
       overlays.delete(variantId)
     }
     const host = ui.element('div', 'canvas-mark-host')
+    // Seed the current zoom so a new pin renders at the right size before the next zoom.
+    host.style.setProperty('--map-scale', String(scale))
     wrapper.append(host)
     const overlay = createMarkOverlay(host, variantId, {
       editable,
@@ -190,6 +200,7 @@ export function createCanvasScreenMarks({
 
   return {
     syncFrames,
+    setScale,
     handleToolPointerDown,
     renderAll() { for (const id of mounted.keys()) renderVariant(id) },
     renderVariant,

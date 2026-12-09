@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url'
 import { launchBrowser } from './browser-launch.mjs'
 import { discoverComponentCatalog } from '../../component-catalog.mjs'
 import { standaloneAuditCatalog } from '../../token-policy.mjs'
-import { captureContext, verifyCaptureState } from './capture-previews.mjs'
+import { captureContext, captureGuard } from './capture-context.mjs'
+import { verifyCaptureState } from './capture-previews.mjs'
 
 const modules = ['ui/authored-styles', 'ui/text-style-values', 'ui/color-bindings', 'ui/solid-color-picker', 'ui/spacing-gap', 'variables-audit']
 
@@ -68,7 +69,7 @@ async function backfill(repo, output) {
   if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(map.origin)) throw Error('Expected a localhost map')
   const browser = await launchBrowser()
   try {
-    const context = await captureContext(browser, map.origin, map.viewport)
+    const context = await captureContext(browser, map.origin, map.viewport, 1, { guard: await captureGuard(repo, map.origin) })
     const scan = await createAuditCapture(context, repo)
     const page = await context.newPage()
     const pages = new Map(map.frames.filter(frame => !frame.steps.length).map(frame => [frame.route, frame]))

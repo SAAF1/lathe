@@ -40,10 +40,12 @@ const notice = document.querySelector('#notice')
 const dock = document.querySelector('#localhost-inspector-dock')
 const background = connectCanvasBackground(dock, viewport)
 const sketchesPromise = document.body.hasAttribute('data-canvas-editor') ? fetch('./sketches.json') : null
-const [data, previewIndex] = await Promise.all([
+const [data, savedPreviews] = await Promise.all([
   fetch('./map.json', { headers: { 'X-Inspector-Preview-Origins': 'on-demand' } }).then(response => response.json()),
   fetch('./previews.json').then(response => response.ok ? response.json() : null).catch(() => null),
 ])
+// A map that is still capturing receives its responsive previews while open.
+const previewIndex = savedPreviews ?? (data.capturing ? {} : null)
 if (data.origin !== location.origin) throw Error('This flow map belongs to a different app origin')
 const presets = framePresets(data.viewport)
 let device = 'desktop'
@@ -86,7 +88,7 @@ let disclosureRequest
 let disclosureVersion = 0
 let focusedSection
 let focusedRoots = new Set()
-const { cards, headings, layout: layoutFrames, updateVisible: updateFlowWindow, ensureMounted: ensureFlowMounted, boardArea } = renderFrames(map, canvasData, groups, activate, viewOf, previewIndex,
+const { cards, headings, layout: layoutFrames, updateVisible: updateFlowWindow, ensureMounted: ensureFlowMounted, updateFrames, boardArea } = renderFrames(map, canvasData, groups, activate, viewOf, previewIndex,
   anchor => changeView({ preset: 'desktop', anchor }), { windowing: true })
 function layout() {
   const extras = linkedFrame ? [linkedFrame, ...variantFrames.values()] : [...variantFrames.values()]
@@ -540,7 +542,7 @@ function syncZoomPreset(scale) {
 
 function drawCamera(view, fromWheel = false) {
   Object.assign(displayedCamera, view)
-  map.style.setProperty('--map-scale', String(view.scale))
+  canvasMarks?.setScale(view.scale)
   updateMapLayer(view.scale)
   projectCamera(view, !fromWheel)
   sketches?.project(view)
@@ -2782,6 +2784,22 @@ if (data.proposalEvents && comparison?.role !== 'proposal') {
     refreshVariants()
   }, data.previewOrigins === 'on-demand', data.activityVersion)
 }
+if (data.capturing) {
+  // Streamed capture: flip "Capturing…" cards to pictures in place, no reload or board rebuild.
+  const { watchFrameStream } = await import('./frame-stream.mjs')
+  const unknown = new Set()
+  watchFrameStream(update => {
+    const result = updateFrames(update)
+    if (result.needsLayout) layout()
+    if (result.updated) schedulePreviewUpdate()
+    const before = unknown.size
+    for (const id of result.unknown) unknown.add(id)
+    if (unknown.size > before) {
+      message(unknown.size + (unknown.size === 1 ? ' new screen was' : ' new screens were') + ' captured.',
+        { label: 'Reload to show', onClick: () => location.reload() })
+    }
+  })
+}
 const entry = new URLSearchParams(location.search).get('page')
 async function openContext(link, variantId) {
   contextTransitions++
@@ -2877,7 +2895,10 @@ window.addEventListener('hashchange', () => {
 })
 document.body.setAttribute('data-workspace-ready', '')
 toggle.disabled = false
-if (!reloadView && !comparisonEntry) openRequestedFlow()
+if (!reloadView && !comparisonEntry) {
+  openRequestedFlow()
+  if (data.capturing && !expanded) toggleView()
+}
 if (initialSketch && sketches && !reloadView) {
   void sketches.ready.then(() => {
     if (!expanded) toggleView()

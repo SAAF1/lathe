@@ -3,32 +3,16 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { launchBrowser } from './browser-launch.mjs'
+import { captureContext } from './capture-context.mjs'
 import { createPhotoCapture } from './component-photos.mjs'
 import { locateTrigger } from './discover.mjs'
 import { contentOverflow, framePresets, growToContents } from './frame-view.mjs'
 import { flowRoute, observePage } from './page-state.mjs'
+import { mergeJsonFile } from './json-merge.mjs'
 import { settleVisuals } from './settle-visuals.mjs'
 
-export async function captureContext(browser, origin, viewport, deviceScaleFactor = 1, options = {}) {
-  const { storageState, allowSameOriginWebSocket = false, colorScheme = 'light' } = options
-  const context = await browser.newContext({ viewport, deviceScaleFactor, colorScheme, reducedMotion: 'reduce',
-    serviceWorkers: 'block', acceptDownloads: false, ...(storageState ? { storageState } : {}) })
-  await context.route('**/*', async entry => {
-    const request = entry.request()
-    const allow = new URL(request.url()).origin === origin && ['GET', 'HEAD'].includes(request.method())
-    await (allow ? entry.continue() : entry.abort()).catch(() => {})
-  })
-  if (!allowSameOriginWebSocket) {
-    await context.routeWebSocket('**/*', socket => socket.close())
-  } else {
-    const wsOrigin = origin.replace(/^http/, 'ws')
-    await context.routeWebSocket('**/*', socket => {
-      if (new URL(socket.url()).origin !== wsOrigin) socket.close()
-      else socket.connectToServer()
-    })
-  }
-  return context
-}
+// Older callers import the context factory from here.
+export { captureContext }
 
 export async function verifyCaptureState(page, frame, origin) {
   const url = new URL(page.url())
@@ -38,21 +22,28 @@ export async function verifyCaptureState(page, frame, origin) {
     surfaces.some(surface => surface.role === check.role && surface.label === check.label))
 }
 
-export async function encodeThumb(encoder, png, path, maxWidth = 640) {
-  const encoded = await encoder.evaluate(async ({ base64, maxWidth }) => {
+// Encode one screenshot into several WebP widths in a single page round trip.
+export async function encodeWebpSizes(encoder, png, sizes) {
+  return encoder.evaluate(async ({ base64, sizes }) => {
     const image = new Image()
     image.src = 'data:image/png;base64,' + base64
     await image.decode()
-    const width = Math.min(maxWidth, image.naturalWidth || maxWidth)
-    const height = Math.max(1, Math.round((image.naturalHeight || width) * width / Math.max(1, image.naturalWidth || width)))
     const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
     const ctx = canvas.getContext('2d')
-    ctx.imageSmoothingQuality = 'high'
-    ctx.drawImage(image, 0, 0, width, height)
-    return canvas.toDataURL('image/webp', .84).split(',')[1]
-  }, { base64: png.toString('base64'), maxWidth })
+    return sizes.map(({ maxWidth, quality }) => {
+      const width = Math.min(maxWidth, image.naturalWidth || maxWidth)
+      const height = Math.max(1, Math.round((image.naturalHeight || width) * width / Math.max(1, image.naturalWidth || width)))
+      canvas.width = width
+      canvas.height = height
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(image, 0, 0, width, height)
+      return canvas.toDataURL('image/webp', quality).split(',')[1]
+    })
+  }, { base64: png.toString('base64'), sizes })
+}
+
+export async function encodeThumb(encoder, png, path, maxWidth = 640) {
+  const [encoded] = await encodeWebpSizes(encoder, png, [{ maxWidth, quality: .84 }])
   await writeFile(path + '.tmp', Buffer.from(encoded, 'base64'))
   await rename(path + '.tmp', path)
 }
@@ -92,7 +83,7 @@ export async function capture(page, encoder, output, file, overviewWidth, thumbF
 export async function capturePreviews(browser, output, map, contextOptions = {}) {
   const { origin, viewport, frames } = map
   if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin)) throw Error('Expected a localhost map')
-  const { presets: wantedPresets, concurrency = 2, ...ctxOpts } = contextOptions
+  const { presets: wantedPresets, concurrency = 2, priorityFrames, ...ctxOpts } = contextOptions
   const allPresets = Object.entries(framePresets(viewport))
   const chosenPresets = wantedPresets?.length
     ? allPresets.filter(([name]) => wantedPresets.includes(name))
@@ -100,13 +91,35 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
   const context = await captureContext(browser, origin, viewport, 2, ctxOpts)
   const previews = {}
   const gaps = []
+  // Merge this run's views into previews.json as they land, under the shared lock,
+  // so an open canvas can upgrade in place and a concurrent recapture keeps its entries.
+  const file = join(output, 'previews.json')
+  const dirty = new Set()
+  let flushing = Promise.resolve()
+  let lastFlush = 0
+  const flush = (final = false) => {
+    flushing = flushing.catch(() => {}).then(async () => {
+      if (!dirty.size && !final) return
+      const ids = [...dirty]
+      dirty.clear()
+      lastFlush = Date.now()
+      await mergeJsonFile(file, existing => {
+        const next = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {}
+        for (const id of ids) next[id] = { ...next[id], ...previews[id] }
+        return next
+      }, { fallback: {} })
+    })
+    return flushing
+  }
   try {
     const photos = chosenPresets.some(([name]) => name === 'desktop') && await createPhotoCapture(output, frames).catch(() => null)
     const work = []
     const isScreenshotOnly = frame => frame.reopenable === false || Boolean(frame.theme && frame.theme !== 'light') || Boolean(frame.edgeState)
+    const priority = new Set(priorityFrames ?? [])
+    const ordered = [...frames.filter(frame => priority.has(frame.id)), ...frames.filter(frame => !priority.has(frame.id))]
     for (const [preset, size] of chosenPresets) {
-      for (const frame of frames) {
-        if (isScreenshotOnly(frame)) continue
+      for (const frame of ordered) {
+        if (isScreenshotOnly(frame) || (frame.status && frame.status !== 'captured')) continue
         const url = new URL(frame.route, origin)
         if (/^frame-\d+$/.test(frame.id) && url.origin === origin) work.push({ preset, size, frame, url })
       }
@@ -114,14 +127,21 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
     const workers = Math.max(1, Math.min(concurrency, work.length || 1))
     let next = 0
     async function runWorker() {
-      const page = await context.newPage()
+      const sharedPage = await context.newPage()
       const encoder = await context.newPage()
       try {
         while (next < work.length) {
           const { preset, size: { width, height }, frame, url } = work[next++]
           let stage = 'goto'
+          let isolatedContext = null
+          let page = sharedPage
           try {
-            await page.setViewportSize({ width, height })
+            if (ctxOpts.guard?.synthetic && frame.steps?.length) {
+              isolatedContext = await captureContext(browser, origin, { width, height }, 2, ctxOpts)
+              page = await isolatedContext.newPage()
+            } else {
+              await page.setViewportSize({ width, height })
+            }
             const response = await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 12000 })
             if (!response?.ok()) throw Error('HTTP ' + (response?.status() ?? 'unavailable'))
             stage = 'body-text'
@@ -186,16 +206,19 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
                 detail: error?.message?.split('\n')[0]?.slice(0, 140),
               })
             }
+          } finally {
+            await isolatedContext?.close().catch(() => {})
           }
+          if (previews[frame.id]) dirty.add(frame.id)
+          if (Date.now() - lastFlush > 400) void flush().catch(() => {})
         }
       } finally {
-        await Promise.all([page.close(), encoder.close()])
+        await Promise.all([sharedPage.close(), encoder.close()])
       }
     }
     await Promise.all(Array.from({ length: workers }, () => runWorker()))
-    const file = join(output, 'previews.json')
-    await writeFile(file + '.tmp', JSON.stringify(previews))
-    await rename(file + '.tmp', file)
+    for (const id of Object.keys(previews)) dirty.add(id)
+    await flush(true)
     if (photos) await photos.publish().catch(error => console.warn('Component photo index unavailable:', error.message))
     console.log('Responsive previews:', Object.values(previews).reduce((count, variants) => count + Object.values(variants).filter(view => view.fixed).length, 0),
       'of', work.length, 'states', gaps.length ? JSON.stringify(gaps) : '')

@@ -7,7 +7,7 @@ import { sketchAssetStore, sketchStore } from './sketch-store.mjs'
 import { queueVariantCapture } from './variant-capture-queue.mjs'
 import { createServer } from 'node:http'
 import { readFile, realpath } from 'node:fs/promises'
-import { extname, join, resolve } from 'node:path'
+import { extname, join, resolve, sep } from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { serveWorkspaceAsset, servePreviewAsset } from './workspace-assets.mjs'
@@ -17,6 +17,10 @@ import { flowPath } from '../../extension/flow-attachment.js'
 import { handleVariantInspector, variantJournal } from './variant-journal.mjs'
 import { validateMap } from './map-validate.mjs'
 import { recaptureFrame } from './recapture-frame.mjs'
+import { streamFrameEvents } from './frame-events.mjs'
+import { SERVICE_WORKER_BYPASS } from './http-passthrough.mjs'
+import { withoutViteProxy } from './proxy-paths.mjs'
+import { captureDataSettings } from './repo-config.mjs'
 import { canvasActivity, activityFile } from './canvas-activity.mjs'
 import { canvasHelper } from './canvas-helper.mjs'
 import { variantCatalogs } from './variant-catalogs.mjs'
@@ -303,7 +307,7 @@ async function serve(request, response) {
     for await (const chunk of request) body += chunk
     try {
       const { frameId, route } = JSON.parse(body || '{}')
-      const frameIds = await recaptureFrame({ origin, mapRoot, frameId, route })
+      const frameIds = await recaptureFrame({ origin, mapRoot, frameId, route, appRoot: recordedMode ? null : appRoot, data: process.env.INSPECTOR_DATA || undefined })
       response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
         .end(JSON.stringify({ ok: true, frameIds }))
     } catch {
@@ -338,6 +342,11 @@ async function serve(request, response) {
       if (!preview) { response.writeHead(404).end(); return }
       response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
         .end(JSON.stringify({ id, origin: preview }))
+      return
+    }
+    if (mapRoot && relative === 'frame-events' && comparison?.role !== 'proposal') {
+      if (!sameOriginGet(request, origin)) return response.writeHead(403).end()
+      streamFrameEvents(mapRoot, response)
       return
     }
     if (mapRoot && relative === 'proposal-events' && comparison?.role !== 'proposal') {
@@ -476,19 +485,30 @@ if (sourceMode) {
     name: 'localhost-inspector-workspace',
     enforce: 'pre',
     transformIndexHtml() {
-      return [{ tag: 'script', attrs: { type: 'module', src: flowPath + 'preview-wheel.mjs' }, injectTo: 'head' }]
+      return [{ tag: 'script', attrs: { src: flowPath + 'native-fetch.js' }, injectTo: 'head-prepend' },
+        { tag: 'script', attrs: { type: 'module', src: flowPath + 'preview-wheel.mjs' }, injectTo: 'head' }]
     },
     configureServer(server) {
+      // A public-folder service worker (such as MSW) gets the Inspector bypass first, as in Proxy-Canvas.
+      server.middlewares.use((request, response, next) => {
+        if (request.method !== 'GET' || request.headers['service-worker'] !== 'script') return next()
+        const file = resolve(server.config.publicDir, '.' + decodeURIComponent(request.url.split('?')[0]))
+        if (!server.config.publicDir || !file.startsWith(resolve(server.config.publicDir) + sep)) return next()
+        readFile(file).then(script => response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' })
+          .end(Buffer.concat([Buffer.from(SERVICE_WORKER_BYPASS), script])), () => next())
+      })
       server.middlewares.use((request, response, next) => {
         if (request.url?.split('?')[0].startsWith(flowPath)) handleRequest(request, response)
         else next()
       })
     },
   }
+  // Only a private synthetic-data attestation stops the project's dev proxy from reaching real backends.
+  const { data } = await captureDataSettings(appRoot, { data: process.env.INSPECTOR_DATA || undefined })
   const server = await createViteServer({
     root: appRoot,
     ...(comparison?.role === 'proposal' ? { cacheDir: resolve(appRoot, '../vite-cache') } : {}),
-    plugins: [workspace, inspectorSourceTaggerPlugin({ root: appRoot }), ...(matrixSpec?.groups.length ? [componentMatrixPlugin(matrixSpec)] : []), componentPreviewSites(appRoot), tableRenderSites(appRoot)],
+    plugins: [workspace, ...(data === 'synthetic' ? [withoutViteProxy()] : []), inspectorSourceTaggerPlugin({ root: appRoot }), ...(matrixSpec?.groups.length ? [componentMatrixPlugin(matrixSpec)] : []), componentPreviewSites(appRoot), tableRenderSites(appRoot)],
     server: { host: '127.0.0.1', port: Number(port), strictPort: true, open: false },
   })
   await server.listen()

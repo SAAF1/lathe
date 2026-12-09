@@ -1,6 +1,6 @@
 export async function requestInspector(endpoint, message, signal) {
   const timeout = AbortSignal.timeout(message?.type === 'undoSourceSnapshot' ? 50_000 : 5000)
-  const response = await fetch(endpoint, {
+  const response = await (globalThis.__inspectorNativeFetch ?? fetch)(endpoint, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(message), signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
   })

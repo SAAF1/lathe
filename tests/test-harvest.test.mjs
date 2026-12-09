@@ -89,7 +89,10 @@ test('createTestHarvester deduplicates identical DOM structures and merges clean
   assert.equal(again.totalFrames, 3)
 
   const finalMap = JSON.parse(await readFile(join(canvasDir, 'map.json'), 'utf8'))
+  // Harvested states get stable digits-only IDs instead of max+1 numbering.
+  const harvested = finalMap.frames.filter(frame => frame.kind === 'test-harvest')
+  assert.ok(harvested.every(frame => /^frame-\d{12}$/.test(frame.id) && frame.image === frame.id + '.png'))
   assert.equal(finalMap.connections.length, 1)
-  assert.equal(finalMap.connections[0].from, 'frame-2')
-  assert.equal(finalMap.connections[0].to, 'frame-3')
+  assert.equal(finalMap.connections[0].from, harvested[0].id)
+  assert.equal(finalMap.connections[0].to, harvested[1].id)
 })

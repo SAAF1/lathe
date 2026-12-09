@@ -15,8 +15,8 @@ function usage() {
   return `Usage: node scripts/bench/canvas-bench.mjs [options]
 
 Options:
-  --profile S|M|L|XL   Profile(s) to run (comma-separated, default: M)
-  --all                Run all profiles (S, M, L, XL)
+  --profile S|M|L|XL|MAP2K  Profile(s) to run (comma-separated, default: M; MAP2K = 2,000 mapped screens)
+  --all                Run all profiles (S, M, L, XL, MAP2K)
   --dpr 1|2            Browser deviceScaleFactor (default: 2)
   --identical          Reuse one WebP scene across all variants (shows dedup distortion)
   --no-notes           Set notesRatio=0 (A/B test WindowedVariant note opt-out)

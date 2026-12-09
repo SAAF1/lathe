@@ -21,11 +21,11 @@ export async function fixture(t) {
   const upstream = await freePort(), port = await freePort()
   const origin = 'http://localhost:' + port
   const target = 'http://127.0.0.1:' + upstream
-  async function create(name) {
+  async function create(name, { appFile = './proxy-app.mjs' } = {}) {
     const repo = join(root, name)
     const app = join(repo, 'client')
     await mkdir(join(app, 'src'), { recursive: true })
-    await copyFile(new URL('./proxy-app.mjs', import.meta.url), join(app, 'app.mjs'))
+    await copyFile(new URL(appFile, import.meta.url), join(app, 'app.mjs'))
     await writeFile(join(app, 'index.html'), '')
     await mkdir(join(app, 'src/components/ui'), { recursive: true })
     await writeFile(join(app, 'src/components/ui/button.tsx'), 'export const Button = props => <button {...props} />')

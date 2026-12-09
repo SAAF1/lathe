@@ -4,6 +4,7 @@ import { copyFile, mkdir, opendir, readFile, stat, writeFile } from 'node:fs/pro
 import { basename, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { writeAudit } from './capture-variables.mjs'
+import { claimFrameId, frameKey } from './frame-id.mjs'
 import { resolveWebAppRoot } from './setup.mjs'
 
 const ignoredDirs = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '.next', '.git', 'vendor'])
@@ -148,7 +149,7 @@ export async function mergeHarvestedStates(canvasDir, records, { projectName, or
   if (!map) {
     map = { projectName: projectName || basename(output), origin, viewport, frames: [], connections: [], gaps: [], coverage: {} }
   }
-  let maxId = map.frames.reduce((max, f) => Math.max(max, Number(/^frame-(\d+)$/.exec(f.id)?.[1] ?? 0)), 0)
+  const takenIds = new Set(map.frames.map(f => f.id))
   const existingFingerprints = new Set(map.frames.map(f => f.harvestFingerprint).filter(Boolean))
   const groupAnchor = new Map()
   const added = []
@@ -157,11 +158,13 @@ export async function mergeHarvestedStates(canvasDir, records, { projectName, or
     const dedupeKey = `${rec.group}:${rec.fingerprint}`
     if (existingFingerprints.has(dedupeKey)) continue
     existingFingerprints.add(dedupeKey)
-    const id = 'frame-' + (++maxId)
+    const key = frameKey({ scenario: 'test-harvest', route: rec.route, state: dedupeKey })
+    const id = claimFrameId(key, takenIds)
     const image = id + '.png'
     await copyFile(rec.imagePath, join(output, image))
     const frame = {
       id,
+      frameKey: key,
       route: rec.route,
       label: rec.label,
       steps: [],

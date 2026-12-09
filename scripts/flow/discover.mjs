@@ -6,6 +6,10 @@ const pageFile = /^page\.[jt]sx?$/
 const codeFile = /\.[cm]?[jt]sx?$/
 const testFile = /(?:\.d|\.stories|\.test|\.spec|\.browser\.test)\.[jt]sx?$/
 const surfacePattern = /<((?:Alert)?Dialog|Modal|Sheet|Drawer|Popover|DropdownMenu|ContextMenu|CommandDialog|Tabs)\b|<dialog\b|\bpopover=/g
+const edgePatterns = {
+  empty: /<(?:\w*Empty\w*|NoResults|NoData)\b|\bisEmpty\b|\bNo [a-z]+ (?:yet|found)\b|\bNothing (?:here|to show)\b/,
+  error: /<(?:\w*Error(?:State|Message|Boundary|Alert|Fallback)\w*)\b|\bisError\b|\bcomponentDidCatch\b|\b(?:Something went wrong|Failed to load|Could not load)\b/i,
+}
 const staticLinkPattern = /\b(?:to|href)\s*=\s*['"`](\/[^'"`$?#\s]*)/g
 
 async function exists(path) {
@@ -123,6 +127,7 @@ export async function routeTopology(root) {
   const files = await walkFiles(root, srcDir, name => codeFile.test(name) && !testFile.test(name))
   const links = new Set()
   const surfaces = []
+  const edgeStates = []
   for (const file of files) {
     const info = await stat(file).catch(() => null)
     if (!info || info.size > 512 * 1024) continue
@@ -136,6 +141,8 @@ export async function routeTopology(root) {
       kinds.add(match[1] ?? (match[0].startsWith('<dialog') ? 'dialog' : 'popover'))
     }
     if (kinds.size) surfaces.push({ source: relative(root, file), kinds: [...kinds].sort() })
+    const edges = Object.keys(edgePatterns).filter(kind => edgePatterns[kind].test(text))
+    if (edges.length) edgeStates.push({ source: relative(root, file), kinds: edges })
   }
   return {
     router,
@@ -144,6 +151,7 @@ export async function routeTopology(root) {
     dynamicRoutes,
     linkedRoutes: [...links].sort(),
     surfaces: surfaces.sort((a, b) => a.source.localeCompare(b.source)),
+    edgeStates: edgeStates.sort((a, b) => a.source.localeCompare(b.source)),
   }
 }
 

@@ -1,7 +1,7 @@
 import { execFile, fork, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, realpath } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 export { enclosingProxyRepo } from './repo-config.mjs'
 import { privateRepoState } from './repo-config.mjs'
 import { validateMap } from './map-validate.mjs'
+import { prepareStreamingCanvas, spawnStreamingMap } from './stream-canvas.mjs'
 
 const exec = promisify(execFile)
 const helper = fileURLToPath(new URL('../../local-helper.mjs', import.meta.url))
@@ -42,10 +43,24 @@ export async function launchProxy(url, { entry, state, config, values, port, noA
   if ((await listenerPids(port)).length) throw Error('Port ' + port + ' is already in use. Choose another --port.')
   const { canvasProject, linkedCanvas } = await import('./canvas.mjs')
   let canvas = values.canvas ?? await linkedCanvas(appRoot)
+  let temporaryCanvas = null
+  let streaming = false
   if (canvas) {
-    canvas = await realpath(canvas)
-    if (!await canvasProject(canvas)) throw Error('Proxy-Canvas requires an initialized canvas')
-    validateMap(JSON.parse(await readFile(join(canvas, 'map.json'), 'utf8')))
+    if (values.stream && !existsSync(join(canvas, 'map.json'))) {
+      await mkdir(canvas, { recursive: true })
+      canvas = await realpath(canvas)
+      await prepareStreamingCanvas(appRoot, publicUrl.origin, canvas)
+      streaming = true
+    } else {
+      canvas = await realpath(canvas)
+      if (!await canvasProject(canvas)) throw Error('Proxy-Canvas requires an initialized canvas')
+      validateMap(JSON.parse(await readFile(join(canvas, 'map.json'), 'utf8')))
+    }
+  } else if (values.stream) {
+    temporaryCanvas = await mkdtemp(join(tmpdir(), 'inspector-proxy-canvas-'))
+    canvas = await realpath(temporaryCanvas)
+    await prepareStreamingCanvas(appRoot, publicUrl.origin, canvas)
+    streaming = true
   }
   await mkdir(state, { recursive: true, mode: 0o700 })
   const flags = noAi ? ['--no-ai'] : []
@@ -70,12 +85,13 @@ export async function launchProxy(url, { entry, state, config, values, port, noA
   }
   const children = new Map()
   const controller = new AbortController()
-  let appProcess, appClosed
+  let appProcess, appClosed, mapper, mapperClosed
   let failure
   const stopped = new Promise(done => controller.signal.addEventListener('abort', done, { once: true }))
   function stop() {
     if (controller.signal.aborted) return
     controller.abort()
+    mapper?.kill('SIGTERM')
     if (appProcess?.pid) {
       appProcess.stderr?.destroy()
       try { process.kill(-appProcess.pid, 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH') throw error }
@@ -148,6 +164,10 @@ export async function launchProxy(url, { entry, state, config, values, port, noA
         INSPECTOR_SKIP_CAPTURE: '1', INSPECTOR_STORYBOOK_URLS: JSON.stringify(config.storybook ?? null) })
       : await start(proxy, ['--target', target, '--state', state, '--helper-port', helperPort,
         '--listen', String(port), '--listen-host', publicUrl.hostname, ...(allowDirectWrite ? ['--allow-direct-write'] : []), noAi ? '--no-ai' : '--allow-ai'])
+    if (streaming) {
+      mapper = spawnStreamingMap(appRoot, url.origin, canvas, { data: values.data, bootstrapUrl: values['bootstrap-url'] })
+      mapperClosed = new Promise(done => { mapper.once('error', done); mapper.once('close', done) })
+    }
     console.log(JSON.stringify({ ok: true, mode: canvas ? 'proxy-canvas' : 'proxy',
       url: canvas ? host.origin + '/__inspector-flow/' : host.origin, ...(canvas && { canvas }), port, targetUrl: url.origin, appRoot,
       reused: false, editingPosture: { aiFallback: noAi ? 'disabled' : 'allowed', directSourceWrite: allowDirectWrite ? 'allowed' : 'disabled' } }))
@@ -156,8 +176,9 @@ export async function launchProxy(url, { entry, state, config, values, port, noA
     if (!controller.signal.aborted) throw error
   } finally {
     stop()
-    await Promise.all([...children.values(), appClosed])
+    await Promise.all([...children.values(), appClosed, mapperClosed])
     lock.close()
+    if (temporaryCanvas) await rm(temporaryCanvas, { recursive: true, force: true })
     for (const signal of ['SIGINT', 'SIGTERM']) process.off(signal, stop)
   }
   if (failure) throw failure

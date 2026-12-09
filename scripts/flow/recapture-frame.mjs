@@ -2,13 +2,29 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { launchBrowser } from './browser-launch.mjs'
-import { captureContext } from './capture-previews.mjs'
+import { captureContext, captureGuard } from './capture-context.mjs'
+import { mergeJsonFile } from './json-merge.mjs'
 import { locateTrigger } from './discover.mjs'
 import { flowRoute, observePage } from './page-state.mjs'
 import { isAuthRoute, routesEquivalent } from './replay.mjs'
 import { settleVisuals } from './settle-visuals.mjs'
 
 let queue = Promise.resolve()
+
+// Output names come from the frame ID, never from rewriting frame.image. New maps
+// point frame.image at the 1x desktop WebP; legacy maps keep their PNG current.
+export function recaptureFiles(frame) {
+  const id = frame?.id
+  if (typeof id !== 'string' || !/^frame-\d+$/.test(id)) return null
+  const legacyPng = frame.image === id + '.png'
+  if (!legacyPng && frame.image !== id + '-desktop.webp') return null
+  return {
+    png: legacyPng ? frame.image : null,
+    fixed: id + '-desktop.webp',
+    sharp: id + '-desktop-2x.webp',
+    thumb: frame.thumb === id + '-thumb.webp' ? frame.thumb : null,
+  }
+}
 
 async function applyRecaptureTheme(page, theme) {
   await page.emulateMedia({ colorScheme: theme })
@@ -72,13 +88,14 @@ async function encodeStagedImages(encoder, png, width, height, sharp, includeThu
   }, { base64: png.toString('base64'), width, height, sharp, includeThumb })
 }
 
-async function captureNow({ origin, mapRoot, route, frameId }) {
+async function captureNow({ origin, mapRoot, route, frameId, appRoot, data }) {
   const map = JSON.parse(await readFile(join(mapRoot, 'map.json'), 'utf8'))
   const frames = (map.frames ?? []).filter(frame =>
     (frameId && frame.id === frameId) || (!frameId && route && frame.route === route),
   )
   if (!frames.length) return []
   const viewport = map.viewport ?? { width: 1280, height: 800 }
+  const guard = await captureGuard(appRoot, origin, data ? { data } : {})
   const browser = await launchBrowser()
   const updated = []
   const updatedPreviews = new Map()
@@ -87,12 +104,13 @@ async function captureNow({ origin, mapRoot, route, frameId }) {
     const encoder = await encoderContext.newPage()
     const byTheme = Map.groupBy(frames, frame => (frame.theme === 'dark' ? 'dark' : 'light'))
     for (const [theme, themedFrames] of byTheme) {
-      const context = await captureContext(browser, origin, viewport, 2, { colorScheme: theme })
+      const context = await captureContext(browser, origin, viewport, 2, { colorScheme: theme, guard })
       const page = await context.newPage()
       try {
         for (const frame of themedFrames) {
-          if (!frame.image || !/^frame-\d+\.png$/.test(frame.image)) continue
-          if (frame.kind === 'component-matrix' || frame.edgeState) continue
+          const files = recaptureFiles(frame)
+          if (!files || (frame.status && frame.status !== 'captured')) continue
+          if (frame.kind === 'component-matrix' || frame.edgeState || frame.scenario) continue
           const staged = []
           try {
             const targetUrl = new URL(frame.route || '/', origin).href
@@ -121,17 +139,12 @@ async function captureNow({ origin, mapRoot, route, frameId }) {
             const { width, height } = page.viewportSize()
             const sharp = width * height * 4 <= 8_000_000
             const png = await page.screenshot({ type: 'png', animations: 'disabled', scale: sharp ? 'device' : 'css', timeout: 5000 })
-            const validThumb = typeof frame.thumb === 'string' && /^frame-\d+-thumb\.webp$/.test(frame.thumb) ? frame.thumb : null
-            const encoded = await encodeStagedImages(encoder, png, width, height, sharp, Boolean(validThumb))
-            const base = frame.image.replace(/\.png$/, '')
-            const fixedFile = `${base}-desktop.webp`
-            const sharpFile = `${base}-desktop-2x.webp`
-            const writes = [
-              [join(mapRoot, frame.image), png],
-              [join(mapRoot, fixedFile), Buffer.from(encoded.fixed, 'base64')],
-            ]
+            const encoded = await encodeStagedImages(encoder, png, width, height, sharp, Boolean(files.thumb))
+            const { fixed: fixedFile, sharp: sharpFile } = files
+            const writes = [[join(mapRoot, fixedFile), Buffer.from(encoded.fixed, 'base64')]]
+            if (files.png) writes.push([join(mapRoot, files.png), png])
             if (encoded.sharp) writes.push([join(mapRoot, sharpFile), Buffer.from(encoded.sharp, 'base64')])
-            if (validThumb && encoded.thumb) writes.push([join(mapRoot, validThumb), Buffer.from(encoded.thumb, 'base64')])
+            if (files.thumb && encoded.thumb) writes.push([join(mapRoot, files.thumb), Buffer.from(encoded.thumb, 'base64')])
             // Stage every asset to .tmp first, then publish all together so a partial write never corrupts disk.
             for (const [targetPath, bytes] of writes) {
               const tmp = targetPath + '.tmp'
@@ -154,9 +167,9 @@ async function captureNow({ origin, mapRoot, route, frameId }) {
     }
     await encoderContext.close()
     if (updatedPreviews.size) {
-      const previewsPath = join(mapRoot, 'previews.json')
-      const existing = await readFile(previewsPath, 'utf8').then(JSON.parse).catch(() => null)
-      if (existing && typeof existing === 'object') {
+      // Same lock as background Pass 2, so neither writer drops the other's entries.
+      await mergeJsonFile(join(mapRoot, 'previews.json'), existing => {
+        if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return undefined
         for (const [id, desktop] of updatedPreviews) {
           const previous = existing[id] && typeof existing[id] === 'object' ? existing[id] : {}
           const fixedView = previous.desktop && typeof previous.desktop === 'object' ? previous.desktop : {}
@@ -165,10 +178,8 @@ async function captureNow({ origin, mapRoot, route, frameId }) {
           const { sharp: _sharp, unavailable: _unavailable, ...retained } = fixedView
           existing[id] = { ...previous, desktop: { ...retained, ...desktop } }
         }
-        const tmp = previewsPath + '.tmp'
-        await writeFile(tmp, JSON.stringify(existing))
-        await rename(tmp, previewsPath)
-      }
+        return existing
+      })
     }
   } finally {
     await browser.close()
