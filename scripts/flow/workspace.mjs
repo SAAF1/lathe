@@ -1847,6 +1847,7 @@ function toggleView() {
     cancelCandidate()
     message('')
     preview.removeAttribute('style')
+    if (!active && !preview.getAttribute('src') && data.frames[0]?.route) preview.src = data.frames[0].route
     dock.inert = dock.hasAttribute('data-attachment-status')
     dock.removeAttribute('data-canvas-page')
   }
@@ -2850,6 +2851,8 @@ async function openContext(link, variantId) {
     if (link.unavailable) {
       if (data.frames.length && (link.expanded || !link.isComparison)) {
         if (!expanded) toggleView()
+        if (!active) preview.style.visibility = 'hidden'
+        fitCards([...cards.values()], viewport.clientWidth - dock.offsetWidth, viewport.clientHeight)
         if (location.hash) history.replaceState(null, '', location.pathname + location.search + '#context=1&view=canvas')
         message('The screen in this URL is no longer in this map — showing the canvas instead.')
       } else {

@@ -134,10 +134,31 @@ test('pages that render only inside open shadow roots capture promptly and reope
   const notice = page.locator('#notice')
   assert.ok(await notice.isHidden() || !/Could not reopen/.test(await notice.innerText()), 'the live screen reopened without an error')
 
-  // Reloading a tab whose URL still points at a removed frame ID opens the Canvas instead of a blank screen.
+  // Fresh load of a tab whose URL still points at a removed frame ID opens the Canvas visibly fitted, not a blank iframe.
+  await page.goto('about:blank')
   await page.goto(origin + '/__inspector-flow/#context=1&frame=stale-removed-frame&view=canvas')
   await page.locator('body[data-workspace-ready][data-expanded]').waitFor({ timeout: 8000 })
   assert.equal(await page.locator('.flow-frame').count(), bases.length)
   assert.match(await notice.innerText(), /no longer in this map/)
   assert.ok(!page.url().includes('stale-removed-frame'), 'stale frame ID is cleaned from the URL hash')
+  const visibleCanvas = await page.evaluate(() => {
+    const preview = document.querySelector('#app-preview')
+    const card = document.querySelector('.flow-frame')
+    const rect = card.getBoundingClientRect()
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+    return {
+      previewVisibility: getComputedStyle(preview).visibility,
+      zoomText: document.querySelector('#zoom')?.value || '',
+      inViewport: rect.width > 20 && rect.height > 20 && rect.right > 0 && rect.left < innerWidth && rect.bottom > 0 && rect.top < innerHeight,
+      hitInsideCard: Boolean(hit && card.contains(hit)),
+    }
+  })
+  assert.equal(visibleCanvas.previewVisibility, 'hidden')
+  assert.match(visibleCanvas.zoomText, /^\d+%$/)
+  assert.equal(visibleCanvas.inViewport, true)
+  assert.equal(visibleCanvas.hitInsideCard, true, 'blank preview iframe must not cover the fitted canvas cards')
+  // Collapsing back to single-screen view from that fallback loads the first mapped route instead of about:blank.
+  await page.locator('#flow-toggle').click()
+  await page.waitForFunction(() => document.querySelector('#app-preview').contentDocument
+    ?.querySelector('shadow-app')?.shadowRoot?.querySelector('h1'), null, { timeout: 8000 })
 })
