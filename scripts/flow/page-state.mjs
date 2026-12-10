@@ -32,6 +32,9 @@ export function observePage(doc = document, mode = 'page', find) {
   const heading = () => (main?.querySelector('h1, h2') || doc.querySelector('h1'))?.innerText.trim() || doc.title
   if (mode === 'heading') return heading()
   const role = node => node.getAttribute('role') || 'button'
+  // A value picker (custom select) opens a list of options rather than a new screen.
+  // The mapper probes these last and caps them per route; menus, dialogs and tabs are not pickers.
+  const valuePicker = node => node.getAttribute('role') === 'combobox' || node.getAttribute('aria-haspopup') === 'listbox'
   const surfaceSelectors = [
     'dialog[open]',
     '[role="dialog"]',
@@ -78,6 +81,7 @@ export function observePage(doc = document, mode = 'page', find) {
           label: text,
           inMain: Boolean(main && main.contains(node)),
           popup: node.hasAttribute('aria-haspopup') || node.hasAttribute('popovertarget'),
+          picker: valuePicker(node),
         })
       }
     }
@@ -138,6 +142,7 @@ export function observePage(doc = document, mode = 'page', find) {
       label: label(node),
       inMain: Boolean(main && main.contains(node)),
       popup: node.hasAttribute('aria-haspopup') || node.hasAttribute('popovertarget'),
+      picker: valuePicker(node),
     }))
     .filter(item => item.label && !destructive.test(item.label))
   return { links, triggers, surfaces, heading: heading() }

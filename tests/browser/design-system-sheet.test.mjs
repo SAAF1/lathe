@@ -782,3 +782,33 @@ test('live specimen frames mount only near the view, stay under the cap, and kee
     }, null, { timeout: 5000 })
   } finally { await h.close() }
 })
+
+test('swatch hex reads exact RGB for low-alpha colors and keeps transparent, color-mix and invalid values honest', async () => {
+  const { chromium } = await import('playwright')
+  const browser = await chromium.launch({ headless: true, ...(process.env.INSPECTOR_BROWSER ? { executablePath: process.env.INSPECTOR_BROWSER } : {}) })
+  try {
+    const page = await browser.newPage()
+    const { readFile } = await import('node:fs/promises')
+    await page.route('http://sheet.test/**', async route => {
+      const name = new URL(route.request().url()).pathname.slice(1)
+      if (name === '') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><script>window.LocalhostInspector = {}</script>' })
+      route.fulfill({ contentType: 'text/javascript', body: await readFile(join(project, 'scripts/flow', name), 'utf8') })
+    })
+    await page.goto('http://sheet.test/')
+    const hexes = await page.evaluate(async values => {
+      const { hexOf } = await import('/design-system-colors.mjs')
+      return values.map(hexOf)
+    }, ['oklch(0.7 0.15 250)', 'oklch(0.7 0.15 250 / 0.1)', 'rgb(17 34 51 / 0.05)', 'transparent',
+      'color-mix(in srgb, #112233 50%, transparent)', 'not-a-color', 'var(--missing)'])
+    const [opaque, faint, rgba, transparent, mixed, invalid, unresolved] = hexes
+    assert.match(opaque, /^#[0-9a-f]{6}$/)
+    assert.equal(faint, opaque + ' / 10%', 'low alpha keeps the opaque RGB instead of premultiplied rounding')
+    assert.equal(rgba, '#112233 / 5%')
+    assert.equal(transparent, '#000000 / 0%')
+    assert.equal(mixed, '#112233 / 50%')
+    assert.equal(invalid, null)
+    assert.equal(unresolved, null)
+  } finally {
+    await browser.close()
+  }
+})

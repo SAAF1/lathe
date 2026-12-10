@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -131,7 +132,7 @@ test('synthetic map: mocked writes stay in their route, in-page Empty and Error 
   assert.deepEqual(coverageLedger.unmockedApis, stillMissing.unmockedApis)
 })
 
-test('the Vite canvas keeps server.proxy in normal mode and removes it only under synthetic data', { timeout: 60000 }, async t => {
+test('the Vite canvas keeps server.proxy in normal mode, removes it under synthetic data, and keeps only attested loopback syntheticApi entries', { timeout: 90000 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'inspector-vite-proxy-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const hits = []
@@ -144,9 +145,15 @@ test('the Vite canvas keeps server.proxy in normal mode and removes it only unde
   await writeFile(join(app, 'index.html'), '<!doctype html><html><head><title>App</title></head><body><h1>App</h1></body></html>')
   await writeFile(join(app, 'vite.config.js'), "export default { server: { proxy: { '/api': '" + backendUrl + "' } } }")
   await symlink(join(project, 'node_modules'), join(app, 'node_modules'))
-  for (const synthetic of [false, true]) {
+  for (const mode of ['normal', 'synthetic', 'attested']) {
     const port = await freePort()
-    const env = { ...process.env, INSPECTOR_STATE_DIR: join(root, 'state'), ...(synthetic ? { INSPECTOR_DATA: 'synthetic' } : {}) }
+    const env = { ...process.env, INSPECTOR_STATE_DIR: join(root, 'state'), ...(mode === 'synthetic' ? { INSPECTOR_DATA: 'synthetic' } : {}) }
+    if (mode === 'attested') {
+      // A private attestation that /api reaches a local fake-data backend keeps that one entry.
+      const state = join(root, 'state', 'projects', createHash('sha256').update(await realpath(app)).digest('hex').slice(0, 16))
+      await mkdir(state, { recursive: true })
+      await writeFile(join(state, 'config.json'), JSON.stringify({ data: 'synthetic', syntheticApi: ['/api'] }))
+    }
     const child = spawn(process.execPath, [join(project, 'scripts/flow/serve.mjs'), '--source', app, String(port)], { env, stdio: ['ignore', 'pipe', 'pipe'] })
     const exited = once(child, 'exit')
     try {
@@ -156,8 +163,8 @@ test('the Vite canvas keeps server.proxy in normal mode and removes it only unde
         child.stderr.on('data', chunk => { output += chunk })
         exited.then(([code]) => reject(Error('serve.mjs exited ' + code + ': ' + output)))
       })
-      const response = await fetch('http://127.0.0.1:' + port + '/api/check-' + synthetic)
-      assert.equal(await response.text() === 'real', !synthetic)
+      const response = await fetch('http://127.0.0.1:' + port + '/api/check-' + mode)
+      assert.equal(await response.text() === 'real', mode !== 'synthetic', mode)
       const page = await (await fetch('http://127.0.0.1:' + port + '/')).text()
       assert.match(page, /<head>\s*<script src="\/__inspector-flow\/native-fetch\.js"><\/script>/, 'native fetch loads first in the Vite canvas')
     } finally {
@@ -165,5 +172,5 @@ test('the Vite canvas keeps server.proxy in normal mode and removes it only unde
       await exited
     }
   }
-  assert.deepEqual(hits, ['/api/check-false'])
+  assert.deepEqual(hits, ['/api/check-normal', '/api/check-attested'])
 })

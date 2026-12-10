@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { promisify } from 'node:util'
+import { startupFailure } from '../../scripts/flow/open.mjs'
 
 const exec = promisify(execFile)
 const cli = (name, ...args) => exec(process.execPath, ['scripts/flow/' + name + '.mjs', ...args], { timeout: 60000 })
@@ -67,4 +68,42 @@ test('open serves a disposable live Vite app, verifies reuse, doctor selects, an
   await assert.rejects(access(ready.canvas), { code: 'ENOENT' })
   await assert.rejects(access(join(root, 'bindings')), { code: 'ENOENT' })
   await assert.rejects(fetch(ready.url))
+})
+
+test('startup failure separates a crashed canvas server from a timeout and points at Proxy Canvas', () => {
+  const crashed = startupFailure({ port: 5485, code: 1, appRoot: '/work/app', repoRoot: '/work/app' })
+  assert.match(crashed, /exited during startup \(exit code 1\)/)
+  assert.doesNotMatch(crashed, /timed out/)
+  assert.match(startupFailure({ port: 5485, signal: 'SIGKILL', appRoot: '/work/app' }), /exited during startup \(signal SIGKILL\)/)
+  const slow = startupFailure({ port: 5485, appRoot: '/work/apps/web', repoRoot: '/work' })
+  assert.match(slow, /timed out after 45 seconds without becoming ready on port 5485/)
+  assert.doesNotMatch(slow, /exited/)
+  for (const message of [crashed, slow]) {
+    assert.match(message, /Proxy Canvas: start your app the way you normally do/)
+    assert.match(message, /npm run open -- http:\/\/localhost:<port> --app /)
+  }
+  assert.match(slow, /--app '\/work\/apps\/web' --repo '\/work'/)
+})
+
+test('open reports a canvas server that crashes during startup with the Proxy Canvas fallback', { timeout: 60000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'inspector-crash-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'node_modules'))
+  await symlink(resolve('node_modules/vite'), join(root, 'node_modules/vite'))
+  await writeFile(join(root, 'package.json'), '{"name":"crash","type":"module","dependencies":{"react-dom":"*"},"devDependencies":{"vite":"*"}}')
+  await writeFile(join(root, 'vite.config.mjs'), "throw new Error('synthetic config failure')")
+  await writeFile(join(root, 'index.html'), '<!doctype html><main>Never served</main>')
+  const socket = createServer().listen(0, '127.0.0.1')
+  await once(socket, 'listening')
+  const port = String(socket.address().port)
+  await new Promise(done => socket.close(done))
+  const error = await exec(process.execPath, ['scripts/flow/open.mjs', root, '--port', port], {
+    timeout: 50000, env: { ...process.env, INSPECTOR_CANVAS_HOME: join(root, 'bindings') },
+  }).then(() => null, failure => failure)
+  assert.ok(error, 'open should fail')
+  assert.equal(error.code, 1)
+  assert.match(error.stderr, /exited during startup \(exit code \d+\)/)
+  assert.doesNotMatch(error.stderr, /timed out after/)
+  assert.match(error.stderr, /Proxy Canvas/)
+  assert.match(error.stderr, /--app /)
 })

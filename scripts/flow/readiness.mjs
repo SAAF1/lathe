@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { KITCHEN_SINK_PATH, readKitchenSink } from './kitchen-sink.mjs'
-import { proxyConfigs } from './proxy-paths.mjs'
+import { forwardedPaths, proxyConfigs } from './proxy-paths.mjs'
 import { repoSettings } from './repo-config.mjs'
 import { detectProjectEntry } from './setup.mjs'
 
@@ -74,7 +74,14 @@ async function dataRow(settings, appRoot) {
   const apiNote = proxies.code.length && !api ? proxies.code.join(', ') + ' forwards backend calls in code. List those paths: ' +
     configCli + ` <repo> set api '["/api"]'` : null
   if ((data || signIn) && apiNote) return row('data', 'Fake data', 'Needed', data?.value ?? null, 'fake-data capture is refused until then: ' + apiNote)
-  if (data) return row('data', 'Fake data', 'Set', data.value, sourceNote[data.source] + (signIn ? '; saved sign-in is used for capture' : ''))
+  const syntheticApi = settings.pick('syntheticApi')
+  if (data && syntheticApi && appRoot) {
+    // The same proxy-target check every synthetic run makes before it starts.
+    const refused = await forwardedPaths(appRoot, { api: api?.value, syntheticApi: syntheticApi.value }).then(() => null, error => error.message)
+    if (refused) return row('data', 'Fake data', 'Needed', data.value, refused)
+  }
+  if (data) return row('data', 'Fake data', 'Set', data.value, sourceNote[data.source] + (signIn ? '; saved sign-in is used for capture' : '') +
+    (syntheticApi ? '; ' + syntheticApi.value.join(', ') + ' may reach your local fake-data backend' : ''))
   if (signIn) return row('data', 'Fake data', 'Needed', null, 'a saved sign-in is used only with fake data. If this app shows only fake data: ' + configCli + ' <repo> set data synthetic')
   const worker = appRoot && mockWorker(appRoot)
   const enable = 'Turn it on once you know the data is fake: ' + configCli + ' <repo> set data synthetic'

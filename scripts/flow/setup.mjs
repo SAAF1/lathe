@@ -27,7 +27,7 @@ async function expandWorkspacePatterns(repoRoot) {
   const ws = Array.isArray(pkg?.workspaces) ? pkg.workspaces : pkg?.workspaces?.packages
   if (Array.isArray(ws)) for (const item of ws) patterns.add(item)
   const pnpmWs = await readFile(join(repoRoot, 'pnpm-workspace.yaml'), 'utf8').catch(() => '')
-  for (const match of pnpmWs.matchAll(/^\s*-\s*['"]?([^'"#\n]+?)['"]?\s*$/gm)) patterns.add(match[1].trim())
+  for (const item of pnpmPackagePatterns(pnpmWs)) patterns.add(item)
   const dirs = new Set()
   for (const raw of patterns) {
     if (!raw || raw.startsWith('!')) continue
@@ -43,7 +43,32 @@ async function expandWorkspacePatterns(repoRoot) {
       if ((await stat(full).catch(() => null))?.isDirectory()) dirs.add(full)
     }
   }
+  // A workspace entry for the repo itself ('.') is the root app, which is always scored separately.
+  dirs.delete(repoRoot)
   return [...dirs].sort()
+}
+
+const unquote = item => item.trim().replace(/^(['"])(.*)\1$/, '$2').trim()
+
+// Only the list under the top-level `packages:` key names workspaces; other lists such as
+// onlyBuiltDependencies hold package names. Accepts block items or an inline [..] list.
+function pnpmPackagePatterns(yaml) {
+  const patterns = []
+  let inPackages = false
+  for (const line of yaml.split(/\r?\n/)) {
+    const text = line.replace(/\s+#.*$|^#.*$/, '')
+    if (!text.trim()) continue
+    const key = /^(['"]?)([\w-]+)\1\s*:\s*(.*)$/.exec(text)
+    if (key) {
+      inPackages = key[2] === 'packages'
+      const inline = inPackages && /^\[(.*)\]$/.exec(key[3].trim())
+      if (inline) patterns.push(...inline[1].split(',').map(unquote).filter(Boolean))
+      continue
+    }
+    const item = inPackages && /^\s*-\s*(.+)$/.exec(text)
+    if (item) patterns.push(unquote(item[1]))
+  }
+  return patterns
 }
 
 async function scoreWebCandidate(dir, repoRoot) {

@@ -1,5 +1,7 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: The mapper owns one crawl: warm tabs, base pass, probe pass, streaming writes and deferred previews.
+import { execFile } from 'node:child_process'
 import { mkdir, readFile, readdir } from 'node:fs/promises'
+import { constants as osConstants, getPriority, setPriority } from 'node:os'
 import { basename, resolve, join } from 'node:path'
 import { launchBrowser } from './browser-launch.mjs'
 import { locateTrigger, observePage, routeTopology } from './discover.mjs'
@@ -19,12 +21,22 @@ import { createRouteQueue } from './route-queue.mjs'
 import { resolveWebAppRoot } from './setup.mjs'
 import { isPendingScaffold, settleInterruptedCapture } from './stream-canvas.mjs'
 
+// A whole number at least `min`; `uncapped` also accepts Infinity or "all". Anything else is refused.
+function countOption(name, value, { min, uncapped = false }) {
+  const text = String(value).trim()
+  const number = uncapped && /^(?:all|infinity)$/i.test(text) ? Infinity : Number(text)
+  if (text && ((uncapped && number === Infinity) || (Number.isInteger(number) && number >= min))) return number
+  throw Error(name + ' expects a whole number of at least ' + min + (uncapped ? ', Infinity, or all' : '') + ' (got "' + value + '")')
+}
+
 function parseArgs(argv) {
   const positional = [], seeds = []
   let routeLimit = Number(process.env.INSPECTOR_ROUTE_LIMIT ?? 80)
   let triggerLimit = Number(process.env.INSPECTOR_TRIGGER_LIMIT ?? 24)
   let concurrency = Number(process.env.INSPECTOR_CONCURRENCY ?? 4)
   let maxDepth = Number(process.env.INSPECTOR_MAX_DEPTH ?? 2)
+  let pickerLimit = process.env.INSPECTOR_PICKER_LIMIT || '2'
+  let previewConcurrency = process.env.INSPECTOR_PREVIEW_CONCURRENCY || null
   let bootstrapUrl = null
   let storageStatePath = null
   let presets = null
@@ -44,6 +56,8 @@ function parseArgs(argv) {
     else if (arg === '--trigger-limit' && argv[i + 1]) triggerLimit = Number(argv[++i])
     else if (arg === '--concurrency' && argv[i + 1]) concurrency = Number(argv[++i])
     else if (arg === '--max-depth' && argv[i + 1]) maxDepth = Number(argv[++i])
+    else if (arg === '--picker-limit' && argv[i + 1]) pickerLimit = argv[++i]
+    else if (arg === '--preview-concurrency' && argv[i + 1]) previewConcurrency = argv[++i]
     else if (arg === '--bootstrap-url' && argv[i + 1]) bootstrapUrl = argv[++i]
     else if (arg === '--storage-state' && argv[i + 1]) storageStatePath = argv[++i]
     else if (arg === '--presets' && argv[i + 1]) presets = list()
@@ -65,14 +79,19 @@ function parseArgs(argv) {
     triggerLimit: Math.max(1, Number.isFinite(triggerLimit) ? triggerLimit : 24),
     concurrency: Math.max(1, Math.min(8, Number.isFinite(concurrency) ? concurrency : 4)),
     maxDepth: Math.max(1, Math.min(2, Number.isFinite(maxDepth) ? maxDepth : 2)),
+    // Custom value pickers (role=combobox, aria-haspopup=listbox) opened per route; 0 skips them all.
+    pickerLimit: countOption('--picker-limit', pickerLimit, { min: 0, uncapped: true }),
+    // Pass 2 renders 2x pages in fresh contexts; a background stream keeps one at a time.
+    previewConcurrency: previewConcurrency === null ? (stream ? 1 : 2)
+      : Math.min(8, countOption('--preview-concurrency', previewConcurrency, { min: 1 })),
   }
 }
 
 const options = parseArgs(process.argv.slice(2))
-const { positional, seeds, bootstrapUrl, storageStatePath, presets, themes, onlyRoutes, edgeStates, stream, intoCanvas, pass1Only, routeLimit, triggerLimit, concurrency, maxDepth } = options
+const { positional, seeds, bootstrapUrl, storageStatePath, presets, themes, onlyRoutes, edgeStates, stream, intoCanvas, pass1Only, routeLimit, triggerLimit, concurrency, maxDepth, pickerLimit, previewConcurrency } = options
 const [repo, url, destination, stateRoute, stateLabel] = positional
 if (!repo || !url || !destination || Boolean(stateRoute) !== Boolean(stateLabel)) {
-  throw Error('Usage: node scripts/flow/map.mjs REPO DISPOSABLE_LOCALHOST_URL OUTPUT_DIRECTORY [STATE_ROUTE STATE_LABEL] [--stream] [--pass1-only] [--concurrency N] [--priority-routes /a,/b] [--data synthetic]')
+  throw Error('Usage: node scripts/flow/map.mjs REPO DISPOSABLE_LOCALHOST_URL OUTPUT_DIRECTORY [STATE_ROUTE STATE_LABEL] [--stream] [--pass1-only] [--concurrency N] [--preview-concurrency N (default 2, 1 with --stream)] [--trigger-limit N] [--picker-limit N|Infinity (default 2)] [--priority-routes /a,/b] [--data synthetic]')
 }
 const start = new URL(url)
 if (start.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(start.hostname) ||
@@ -151,6 +170,33 @@ function settlePlaceholder(route, reason) {
   if (reason) Object.assign(placeholder, { status: 'gap', gapReason: reason })
   else placeholders.delete(route)
   writeMapSoon()
+}
+
+// A background stream's Pass 2 yields the CPU to the person's own work: this process,
+// the Chromium it launched and Chromium's children (zygote, GPU, network), so renderers
+// started for each fresh preview context inherit the priority. Best effort everywhere.
+async function lowerPriority() {
+  const target = osConstants.priority.PRIORITY_BELOW_NORMAL
+  const pids = new Set([process.pid])
+  if (process.platform !== 'win32') {
+    const table = await new Promise(done => execFile('ps', ['-A', '-o', 'pid=,ppid='], { timeout: 2000 }, (error, stdout) => done(error ? '' : stdout)))
+    const rows = table.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number))
+    for (let grew = true; grew;) {
+      grew = false
+      for (const [pid, ppid] of rows) if (pids.has(ppid) && !pids.has(pid)) { pids.add(pid); grew = true }
+    }
+  }
+  let selfLowered = false, childrenLowered = 0
+  for (const pid of pids) {
+    try {
+      // Never raise a process someone already set lower. On Linux, setPriority adjusts a process's
+      // main thread; newly spawned Chromium renderers still inherit the lowered priority cleanly.
+      if (getPriority(pid) < target) setPriority(pid, target)
+      if (pid === process.pid) selfLowered = true
+      else childrenLowered++
+    } catch { /* Exited, unsupported or not permitted. */ }
+  }
+  return childrenLowered > 0 ? 'all' : selfLowered ? 'self' : false
 }
 
 const timings = { session: 0, open: 0, probe: 0, sweep: 0, screenshot: 0, audit: 0, previews: 0 }
@@ -237,7 +283,26 @@ async function waitSurfaceDelta(page, route, baseSurfaces, baseId, actionLabel) 
   return { additions: [] }
 }
 
-async function observeInteraction(page, { route, steps, parentId, seenStates, depth, baseline, routeSurfaces, reuseCurrent = false, startStep = 0 }) {
+// Value pickers are tracked by object, never as a field: steps (and so frame IDs,
+// which hash each step's role and label) stay exactly as they were.
+const valuePickers = new WeakSet()
+const isPicker = trigger => valuePickers.has(trigger)
+function adoptTriggers(items) {
+  return items.map(({ picker, ...trigger }) => {
+    if (picker) valuePickers.add(trigger)
+    return trigger
+  })
+}
+// Pickers last, so dialogs, tabs, menus and drawers get every budget first.
+const pickersLast = triggers => [...triggers.filter(t => !isPicker(t)), ...triggers.filter(isPicker)]
+// One per-route allowance, shared by base controls and follow-ups inside opened surfaces.
+function takePicker(pickers) {
+  if (pickers.used >= pickerLimit) { pickers.skipped++; return false }
+  pickers.used++
+  return true
+}
+
+async function observeInteraction(page, { route, steps, parentId, seenStates, depth, baseline, routeSurfaces, pickers, reuseCurrent = false, startStep = 0 }) {
   if (!reuseCurrent && baseline?.storage) {
     await page.evaluate(snapshot => {
       try {
@@ -295,9 +360,11 @@ async function observeInteraction(page, { route, steps, parentId, seenStates, de
         connections.push({ from: parentId, to: capturedFrame.id, action: trigger.label, observed: true })
         surfacesAfterCapture = currentSurfaces
         if (depth < maxDepth) {
-          const next = await page.evaluate(observePage, 'surface-triggers')
+          const next = adoptTriggers(await page.evaluate(observePage, 'surface-triggers'))
           const uniqueNext = new Map(next.map(item => [item.role + ':' + item.label, item]))
-          followups = [...uniqueNext.values()].slice(0, 4)
+          const sortedNext = pickersLast([...uniqueNext.values()])
+          pickers.skipped += sortedNext.slice(4).filter(isPicker).length
+          followups = sortedNext.slice(0, 4).filter(item => !isPicker(item) || takePicker(pickers))
         }
       }
     }
@@ -311,7 +378,7 @@ async function observeInteraction(page, { route, steps, parentId, seenStates, de
       const canReuseOpen = f === 0 && surfacesAfterCapture && flowRoute(new URL(page.url())) === route
       try {
         await observeInteraction(page, { route, steps: nextSteps, parentId: capturedFrame.id, seenStates, depth: depth + 1,
-          baseline: canReuseOpen ? { surfaces: surfacesAfterCapture } : baseline, routeSurfaces,
+          baseline: canReuseOpen ? { surfaces: surfacesAfterCapture } : baseline, routeSurfaces, pickers,
           reuseCurrent: canReuseOpen, startStep: canReuseOpen ? nextSteps.length - 1 : 0 })
       } catch { /* Skip secondary triggers that fail to reopen cleanly. */ }
     }
@@ -519,31 +586,44 @@ try {
       const path = schedule(link.href)
       if (path && path !== targetRoute && link.label) pendingLinks.push({ from: base.id, route: path, action: link.label })
     }
-    const distinct = new Map(observed.triggers.map(trigger => [trigger.role + ':' + trigger.label, trigger]))
-    if (distinct.size > triggerLimit) gaps.push({ route: targetRoute, reason: 'Control budget reached', skipped: distinct.size - triggerLimit })
+    const distinct = new Map(adoptTriggers(observed.triggers).map(trigger => [trigger.role + ':' + trigger.label, trigger]))
     // <main> only orders controls before the budget cut; shell controls still get probed when they fit.
-    const ordered = [...distinct.values()].sort((a, b) => Number(b.inMain) - Number(a.inMain))
-    probeTargets.push({ route: targetRoute, base, baseline, triggers: ordered.slice(0, triggerLimit) })
+    const byMain = (a, b) => Number(b.inMain) - Number(a.inMain)
+    const pickers = [...distinct.values()].filter(isPicker).sort(byMain)
+    // Pickers past the per-route cap never take a control-budget slot; probeRoute reports them.
+    const ordered = [...[...distinct.values()].filter(t => !isPicker(t)).sort(byMain), ...pickers.slice(0, pickerLimit)]
+    if (ordered.length > triggerLimit) gaps.push({ route: targetRoute, reason: 'Control budget reached', skipped: ordered.length - triggerLimit })
+    probeTargets.push({ route: targetRoute, base, baseline, triggers: ordered.slice(0, triggerLimit),
+      pickersSkipped: Math.max(0, pickers.length - pickerLimit) })
   }
 
   // Probing runs after every known base screen is on disk, so later screens never wait behind Screen 1's clicks.
-  async function probeRoute(tab, { route, base, baseline, triggers }) {
+  async function probeRoute(tab, { route, base, baseline, triggers, pickersSkipped }) {
     const { page } = tab
     await resetStorage(page)
     try {
       await openVerified(page, route)
       const seenStates = new Set()
+      // Fresh on each attempt, so a tab-crash retry counts the route once.
+      const pickers = { used: 0, skipped: pickersSkipped }
       let atBaseline = await matchesBaseline(page, route, baseline)
       for (const trigger of triggers) {
+        if (isPicker(trigger) && !takePicker(pickers)) continue
         try {
           const result = await timed('probe', () => observeInteraction(page, { route, steps: [trigger], parentId: base.id, seenStates, depth: 1,
-            baseline, routeSurfaces: baseline.surfaces, reuseCurrent: atBaseline }))
+            baseline, routeSurfaces: baseline.surfaces, pickers, reuseCurrent: atBaseline }))
           atBaseline = result?.opened ? await tryResetWithEscape(page, route, baseline) : false
         } catch (error) {
           if (brokenTab(error)) throw error
           atBaseline = false
           gaps.push({ route, action: trigger.label, reason: 'Could not reopen the control' })
         }
+      }
+      if (pickers.skipped) {
+        const existing = gaps.findIndex(gap => gap.route === route && gap.reason === 'Value pickers not captured')
+        const row = { route, reason: 'Value pickers not captured', skipped: pickers.skipped }
+        if (existing >= 0) gaps[existing] = row
+        else gaps.push(row)
       }
     } finally {
       // Probed clicks can set cookies, storage, IndexedDB or in-memory mock writes.
@@ -694,8 +774,10 @@ try {
   await encoderContext.close()
   if (!pass1Only) {
     // Pass 2: 2x desktop, hug, component photos, then authentic tablet and phone loads.
-    // 2x pages are heavier than warm 1x tabs; keep the earlier default of 2 unless asked.
-    const previewConcurrency = process.argv.includes('--concurrency') || process.env.INSPECTOR_CONCURRENCY ? concurrency : 2
+    // 2x pages are heavier than warm 1x tabs, so Pass 2 has its own --preview-concurrency.
+    const lowered = stream && await lowerPriority()
+    const priorityNote = lowered === 'all' ? ', below-normal CPU priority' : lowered === 'self' ? ', mapper process at below-normal priority' : ''
+    console.log('Pass 2 previews: ' + previewConcurrency + ' at a time' + priorityNote)
     await timed('previews', () => capturePreviews(browser, output, map, { ...contextOptions, presets, concurrency: previewConcurrency, priorityFrames: options.priorityFrames }))
     // Pass 2 re-encodes the 1x desktop picture and thumb from its 2x shot; keep the content hashes true.
     for (let i = 0; i < frames.length; i += 16) {

@@ -35,8 +35,16 @@ export function groupColors(items, knownModes = []) {
 // Resolved CSS colors (hex, oklch, rgb with alpha) as "#rrggbb" or "#rrggbb / 10%", read back from a 1px canvas.
 // CSS.supports accepts any var() and a canvas silently keeps its previous fill for values it cannot parse, so an
 // unresolved token would otherwise inherit the last painted swatch. Such values return null and stay unresolved.
+// Canvas readback premultiplies RGB by alpha, so a translucent color is repainted opaque with relative color
+// syntax to read its exact RGB; the alpha still comes from the first paint.
 const hexes = new Map()
-let paint
+let paint, relativeColor
+const readPixel = value => {
+  paint.clearRect(0, 0, 1, 1)
+  paint.fillStyle = value
+  paint.fillRect(0, 0, 1, 1)
+  return paint.getImageData(0, 0, 1, 1).data
+}
 const canvasAccepts = value => ['#010203', '#040506'].some(sentinel => {
   paint.fillStyle = sentinel
   paint.fillStyle = value
@@ -49,9 +57,13 @@ export function hexOf(value) {
   if (!/var\(|--alpha\(/.test(value) && globalThis.CSS?.supports('color', value)) {
     paint ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true })
     if (canvasAccepts(value)) {
-      paint.clearRect(0, 0, 1, 1)
-      paint.fillRect(0, 0, 1, 1)
-      const [r, g, b, a] = paint.getImageData(0, 0, 1, 1).data
+      let [r, g, b, a] = readPixel(value)
+      relativeColor ??= Boolean(globalThis.CSS.supports('color', 'rgb(from red r g b / 1)'))
+      const opaque = 'rgb(from ' + value + ' r g b / 1)'
+      if (a < 255 && relativeColor && canvasAccepts(opaque)) {
+        const exact = readPixel(opaque)
+        if (exact[3] === 255) [r, g, b] = exact
+      }
       hex = '#' + [r, g, b].map(n => n.toString(16).padStart(2, '0')).join('') + (a < 255 ? ' / ' + Math.round(a / 2.55) + '%' : '')
     }
   }

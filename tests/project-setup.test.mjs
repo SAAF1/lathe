@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { discoverRouterRoutes, routeTopology } from '../scripts/flow/discover.mjs'
-import { discoverProjectSetup } from '../scripts/flow/setup.mjs'
+import { discoverProjectSetup, resolveWebAppRoot } from '../scripts/flow/setup.mjs'
 
 test('setup auto-detects monorepo web app, traces @import official styles, and separates primitives', async t => {
   const root = await mkdtemp(join(tmpdir(), 'setup-monorepo-'))
@@ -108,4 +108,57 @@ test('a non-Next React app keeping screens in src/pages is not read as Next.js f
   await writeFile(join(workspace, 'web/package.json'), JSON.stringify({ dependencies: { 'react-dom': '19.0.0' } }))
   await writeFile(join(workspace, 'web/src/pages/Home.tsx'), 'export const Home = () => null')
   assert.equal((await discoverRouterRoutes(join(workspace, 'web'))).router, 'unknown')
+})
+
+test("a single root app listed as pnpm workspace '.' is one app, not a monorepo collision", async t => {
+  const root = await mkdtemp(join(tmpdir(), 'setup-root-workspace-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, 'pnpm-workspace.yaml'),
+    "packages:\n  - '.'\n\nonlyBuiltDependencies:\n  - esbuild\n  - src\nignoredBuiltDependencies: ['sharp']\n")
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'dashboard', dependencies: { next: '15.0.0', react: '19.0.0', 'react-dom': '19.0.0' } }))
+  await mkdir(join(root, 'src/app'), { recursive: true })
+  await writeFile(join(root, 'src/app/page.tsx'), 'export default function Home() { return <main /> }')
+
+  const entry = await resolveWebAppRoot(root)
+  assert.equal(entry.isMonorepo, false)
+  assert.equal(entry.appRelative, '.')
+  assert.deepEqual(entry.candidates.map(candidate => candidate.path), ['.'])
+  const setup = await discoverProjectSetup(root)
+  assert.equal(setup.isMonorepo, false)
+  assert.equal(setup.appRelative, '.')
+})
+
+test('a pnpm monorepo still picks its web app when other YAML lists and a root entry are present', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'setup-pnpm-lists-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, 'pnpm-workspace.yaml'),
+    "packages: ['.', 'apps/*'] # root tooling plus apps\nonlyBuiltDependencies:\n  - tools\n")
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'acme-mono' }))
+  await mkdir(join(root, 'tools'))
+  await writeFile(join(root, 'tools/package.json'), JSON.stringify({ name: 'tools', dependencies: { 'react-dom': '19.0.0' } }))
+  await mkdir(join(root, 'apps/web'), { recursive: true })
+  await mkdir(join(root, 'apps/docs'), { recursive: true })
+  await writeFile(join(root, 'apps/web/package.json'), JSON.stringify({ name: 'web', dependencies: { 'react-dom': '19.0.0' }, devDependencies: { vite: '6.0.0' } }))
+  await writeFile(join(root, 'apps/web/index.html'), '<!doctype html>')
+  await writeFile(join(root, 'apps/docs/package.json'), JSON.stringify({ name: 'docs', dependencies: { 'react-dom': '19.0.0' } }))
+
+  const entry = await resolveWebAppRoot(root)
+  assert.equal(entry.isMonorepo, true)
+  assert.equal(entry.appRelative, 'apps/web')
+  assert.deepEqual(entry.candidates.map(candidate => candidate.path), ['apps/web', 'apps/docs'])
+})
+
+test('a pnpm workspace file with unindented list items under packages: still finds apps', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'setup-pnpm-unindented-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, 'pnpm-workspace.yaml'), "packages:\n- 'apps/*'\nonlyBuiltDependencies:\n- esbuild\n")
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'acme-unindented' }))
+  await mkdir(join(root, 'apps/web'), { recursive: true })
+  await writeFile(join(root, 'apps/web/package.json'), JSON.stringify({ name: 'web', dependencies: { 'react-dom': '19.0.0' }, devDependencies: { vite: '6.0.0' } }))
+  await writeFile(join(root, 'apps/web/index.html'), '<!doctype html>')
+
+  const entry = await resolveWebAppRoot(root)
+  assert.equal(entry.isMonorepo, true)
+  assert.equal(entry.appRelative, 'apps/web')
+  assert.deepEqual(entry.candidates.map(candidate => candidate.path), ['apps/web'])
 })

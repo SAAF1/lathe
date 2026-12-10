@@ -17,7 +17,7 @@ export async function captureGuard(appRoot, origin, cli = {}) {
   if (!appRoot) return null
   const settings = await captureDataSettings(appRoot, cli)
   if (settings.data !== 'synthetic') return null
-  const { rules } = await forwardedPaths(appRoot, { api: settings.api })
+  const { rules } = await forwardedPaths(appRoot, { api: settings.api, syntheticApi: settings.syntheticApi })
   const mockWorker = await hasMockServiceWorker(origin)
   return { synthetic: true, mockWorker, serviceWorkers: mockWorker ? 'allow' : 'block', rules, scenarios: settings.scenarios, unmocked: new Map() }
 }
@@ -31,14 +31,51 @@ function recordUnmocked(guard, method, path, source) {
   guard.unmocked.set(key, entry)
 }
 
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]'])
+const effectivePort = url => url.port || (url.protocol === 'https:' || url.protocol === 'wss:' ? '443' : '80')
+function sameServer(target, origin, expectedProtocol) {
+  const base = new URL(origin)
+  if (target.protocol !== (expectedProtocol ?? base.protocol)) return false
+  if (target.origin === (expectedProtocol ? origin.replace(/^http/, 'ws') : origin)) return true
+  return loopbackHosts.has(target.hostname) && loopbackHosts.has(base.hostname) && effectivePort(target) === effectivePort(base)
+}
+
 // Under synthetic data, a request still reaching the network on a path the dev
 // server forwards to a backend was not mocked: block it and record it.
 export function blocksForwarded(guard, request, origin) {
   const url = new URL(request.url())
-  if (!guard?.synthetic || url.origin !== origin) return false
+  if (!guard?.synthetic || !sameServer(url, origin)) return false
   const rule = forwardedRule(guard.rules, url.pathname, request.resourceType())
   if (rule) recordUnmocked(guard, request.method(), url.pathname, rule.source)
   return Boolean(rule)
+}
+
+// A same-origin socket on a forwarded path would reach the backend behind the dev
+// proxy just like a request, so synthetic data blocks it unless syntheticApi allows it.
+export function blocksForwardedSocket(guard, url, origin) {
+  const target = new URL(url)
+  const wsProtocol = origin.startsWith('https:') ? 'wss:' : 'ws:'
+  if (!guard?.synthetic || !sameServer(target, origin, wsProtocol)) return false
+  const rule = forwardedRule(guard.rules, target.pathname, 'websocket')
+  if (rule) recordUnmocked(guard, 'WEBSOCKET', target.pathname, rule.source)
+  return Boolean(rule)
+}
+
+// Sign-in and bootstrap browsers pass other sockets through; capture keeps only same-origin ones.
+export async function guardWebSockets(context, guard, origin, { sameOriginOnly = true, onBlocked = null } = {}) {
+  const wsOrigin = origin.replace(/^http/, 'ws')
+  // A socket left unconnected is answered by nothing: no upgrade packet leaves the browser.
+  await context.routeWebSocket('**/*', socket => {
+    if (blocksForwardedSocket(guard, socket.url(), origin)) {
+      if (onBlocked) {
+        const { pathname } = new URL(socket.url())
+        const rule = forwardedRule(guard.rules, pathname, 'websocket')
+        onBlocked(pathname, rule)
+      }
+      return
+    }
+    if (!sameOriginOnly || new URL(socket.url()).origin === wsOrigin) socket.connectToServer()
+  })
 }
 
 // Same-origin GET/HEAD only, minus unmocked forwarded paths.
@@ -64,10 +101,7 @@ export async function captureContext(browser, origin, viewport, deviceScaleFacto
   if (!allowSameOriginWebSocket) {
     await context.routeWebSocket('**/*', () => {})
   } else {
-    const wsOrigin = origin.replace(/^http/, 'ws')
-    await context.routeWebSocket('**/*', socket => {
-      if (new URL(socket.url()).origin === wsOrigin) socket.connectToServer()
-    })
+    await guardWebSockets(context, guard, origin)
   }
   return context
 }

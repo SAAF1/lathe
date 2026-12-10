@@ -170,3 +170,18 @@ test('ignores ancestor node_modules outside the workspace and rewrites decimal -
   assert.equal(inv.tokens.find(tk => tk.name === '--color-danger')?.values?.light, 'var(--color-red-500)')
   assert.equal(inv.tokens.find(tk => tk.name === '--color-veil')?.values?.light, 'color-mix(in oklab, #fff 5%, transparent)')
 })
+
+test('a color-mix() token computes every mode its inner variables define', t => {
+  const root = fixture(t, {
+    'package.json': '{"dependencies":{"tailwindcss":"^4.1.0"}}',
+    'src/index.css': `@import "tailwindcss";
+@theme inline { --color-hover: var(--hover); --color-ring: color-mix(in oklab, var(--brand) 50%, transparent); }
+:root { --brand: #112233; --hover: color-mix(in srgb, var(--brand) 80%, black); }
+.dark { --brand: #ddeeff; }`,
+  })
+  const colors = colorTokens(root)
+  assert.deepEqual({ ...colors.get('--color-hover').values }, {
+    light: 'color-mix(in srgb, #112233 80%, black)', dark: 'color-mix(in srgb, #ddeeff 80%, black)' })
+  assert.deepEqual({ ...colors.get('--color-ring').values }, {
+    light: 'color-mix(in oklab, #112233 50%, transparent)', dark: 'color-mix(in oklab, #ddeeff 50%, transparent)' })
+})

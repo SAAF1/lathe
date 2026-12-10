@@ -81,6 +81,19 @@ function openProxy(url, loaded, values) {
   return launchProxy(url, { ...loaded, values, port, noAi: disableAi(values) })
 }
 
+const startupTimeoutMs = 45000
+
+// Separates a canvas server that crashed from one that never answered, and points at Proxy Canvas,
+// which attaches to the app started the usual way instead of running it inside the Inspector's Vite host.
+export function startupFailure({ port, code = null, signal = null, appRoot, repoRoot }) {
+  const exited = code !== null || signal !== null
+  const problem = exited
+    ? 'The canvas server exited during startup (' + (signal ? 'signal ' + signal : 'exit code ' + code) + '). Its error output is above.'
+    : 'The canvas server timed out after ' + startupTimeoutMs / 1000 + ' seconds without becoming ready on port ' + port + '.'
+  return problem + '\nYou can still use Proxy Canvas: start your app the way you normally do, then attach to it with\n  ' +
+    proxyCommand('http://localhost:<port>', appRoot, repoRoot)
+}
+
 function listenPort(values) {
   const port = Number(values.port ?? 5485)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Supply a port between 1 and 65535')
@@ -194,7 +207,7 @@ async function run() {
         INSPECTOR_COMPONENTS_URL: config.componentsUrl ?? '' },
     })
     closed = new Promise((done, fail) => { child.once('error', fail); child.once('close', done) })
-    const deadline = Date.now() + 45000
+    const deadline = Date.now() + startupTimeoutMs
     while (!stopping && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
       const host = await probeCanvas(origin).catch(() => null)
       if (host?.project === hash(project) && host.canvasId === hash(canvas)) {
@@ -209,7 +222,7 @@ async function run() {
       }
       await Promise.race([delay(160), closed])
     }
-    if (!stopping) throw Error('Canvas did not become ready on port ' + port)
+    if (!stopping) throw Error(startupFailure({ port, code: child.exitCode, signal: child.signalCode, appRoot: project, repoRoot: entry.repoRoot }))
   } finally {
     stop()
     if (mapperClosed) await mapperClosed

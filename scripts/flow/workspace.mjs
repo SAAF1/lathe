@@ -1420,6 +1420,24 @@ async function trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation
   }
 }
 
+// Proxy-Canvas under synthetic data can share the saved fake-data sign-in with
+// this browser. It is tried at most once per Canvas load, and only after an app
+// frame was redirected to sign-in, so a working session is never replaced.
+let savedSignIn = 'untried'
+async function applySavedSignIn() {
+  savedSignIn = 'unavailable'
+  try {
+    const response = await fetch('./saved-sign-in', { method: 'POST', credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' }, body: '{}' })
+    if (!response.ok) return false
+    const body = await response.json()
+    // App frames share this origin, so their storage is this page's storage.
+    for (const entry of body.localStorage ?? []) localStorage.setItem(entry.name, entry.value)
+    savedSignIn = 'applied'
+    return true
+  } catch { return false }
+}
+
 async function activate(frame, expectedState, hoverOnly = false, clickEvent = null) {
   if (resizing) return
   if (frame.recorded) return !hoverOnly && selectFrameSurface(frame.id)
@@ -1467,6 +1485,7 @@ async function activate(frame, expectedState, hoverOnly = false, clickEvent = nu
     return reused
   }
   const { next, current, ready } = prepare(frame)
+  let retryWithSavedSignIn = false
   if (!hoverOnly && document.body.hasAttribute('data-canvas-editor')) next.inspectorStartup ??= prepareWorkspaceInspector()
   setPending(cards.get(frame.id).button, expanded && !hoverOnly ? frame : null)
   message('')
@@ -1517,10 +1536,14 @@ async function activate(frame, expectedState, hoverOnly = false, clickEvent = nu
     }
     return true
   } catch (error) {
-    if (current()) {
+    const authRedirect = error?.stage === 'redirect' && isAuthRoute(error.actualRoute)
+    if (current() && authRedirect && !hoverOnly && savedSignIn === 'untried' && await applySavedSignIn()) {
+      retryWithSavedSignIn = true
+    } else if (current()) {
       pendingInspectPoint = null
-      const authRedirect = error?.stage === 'redirect' && isAuthRoute(error.actualRoute)
-      const suffix = authRedirect
+      const suffix = authRedirect && savedSignIn === 'applied'
+        ? ` (redirected to ${error.actualRoute}). Saved sign-in expired — rerun --sign-in`
+        : authRedirect
         ? ` (redirected to ${error.actualRoute} — sign in in App view to inspect live)`
         : error?.stage === 'redirect' && error.actualRoute
           ? ` (redirected to ${error.actualRoute})`
@@ -1553,6 +1576,7 @@ async function activate(frame, expectedState, hoverOnly = false, clickEvent = nu
       setPending(null)
     }
   }
+  if (retryWithSavedSignIn && current()) return activate(frame, expectedState, hoverOnly, clickEvent)
 }
 
 // Measure newly mounted text together, after placement. Retain those exact

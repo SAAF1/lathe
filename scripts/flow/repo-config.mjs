@@ -6,10 +6,11 @@ import { dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path'
 import { loopbackUrl } from './canvas-probe.mjs'
 import { detectProjectEntry, resolveWebAppRoot } from './setup.mjs'
 
-export const slots = ['app', 'url', 'upstream', 'start', 'storybook', 'componentsUrl', 'build', 'api', 'data', 'scenarios', 'signIn']
+export const slots = ['app', 'url', 'upstream', 'start', 'storybook', 'componentsUrl', 'build', 'api', 'data', 'scenarios', 'signIn', 'syntheticApi']
 // Only the person running the capture can attest that the app serves synthetic
 // data. Backend paths and saved sign-in sessions describe one machine's setup.
-export const privateSlots = ['data', 'scenarios', 'api', 'signIn']
+// syntheticApi attests that some forwarded paths reach a local fake-data backend.
+export const privateSlots = ['data', 'scenarios', 'api', 'signIn', 'syntheticApi']
 const secretKey = /(?:secret|password|passwd|token|credential|authorization|cookie|api[-_]?key|private[-_]?key|pairing[-_]?key)/i
 // Bearer headers, JWTs, and long opaque strings are credentials, not settings.
 const secretValue = /^(?:bearer|basic)\s+\S|^eyJ[\w-]{8,}\.[\w-]{8,}\.|^(?:sk|pk|ghp|gho|xox[abp])[-_][\w-]{12,}|^(?=\S*\d)(?=\S*[a-z])[\w+=-]{40,}$/i
@@ -64,7 +65,7 @@ function checkCommandLiterals(command) {
 function validate(config, committed = false) {
   if (!object(config) || Object.keys(config).some(key => !slots.includes(key))) throw Error('Expected only supported repo config slots')
   if (committed && privateSlots.some(key => key in config))
-    throw Error('data and scenarios are private attestations, and api and signIn are private settings. Set them with node scripts/flow/config-cli.mjs <repo> set, or with --data, never in inspector.config.json')
+    throw Error('data and scenarios are private attestations (as is syntheticApi), and api and signIn are private settings. Set them with node scripts/flow/config-cli.mjs <repo> set, or with --data, never in inspector.config.json')
   if (committed) {
     const { start, build, ...data } = config
     inspectCommitted(data)
@@ -96,6 +97,18 @@ function validate(config, committed = false) {
     Object.values(scenario).some(values => !object(values) || Object.values(values).some(value => typeof value !== 'string')))))
     throw Error('Expected scenarios { name: { query?, localStorage? } } with string values')
   if ('scenarios' in config && config.data !== 'synthetic') throw Error("scenarios require data: 'synthetic'")
+  if ('syntheticApi' in config) validateSyntheticApi(config)
+}
+
+// Path prefixes such as /api that the dev proxy sends to a local backend seeded
+// only with fake data. Proxy targets are checked separately, before each run.
+function validateSyntheticApi(config) {
+  const prefixes = config.syntheticApi
+  // Whitespace, control characters, traversal, fragments, encoded chars and pattern syntax are never part of a plain path prefix.
+  if (!Array.isArray(prefixes) || !prefixes.length || prefixes.some(prefix => typeof prefix !== 'string' ||
+      !/^\/[^\s\p{Cc}*?^$\\#%]+$/u.test(prefix) || prefix.includes('//') || prefix.split('/').includes('..')))
+    throw Error('Expected syntheticApi as a non-empty array of path prefixes such as ["/api"]')
+  if (config.data !== 'synthetic') throw Error("syntheticApi requires data: 'synthetic'. Set data first: node scripts/flow/config-cli.mjs <repo> set data synthetic")
 }
 
 // A saved session file stays inside the private project folder; a bootstrap
@@ -169,7 +182,7 @@ export async function captureDataSettings(directory, cli = {}) {
   validate(merged)
   const signIn = merged.signIn && { ...merged.signIn,
     ...(merged.signIn.storageState ? { storageStatePath: join(privateRepoState(root), merged.signIn.storageState) } : {}) }
-  return { root, data: merged.data ?? null, scenarios: merged.scenarios ?? {}, api: merged.api, signIn: signIn ?? null }
+  return { root, data: merged.data ?? null, scenarios: merged.scenarios ?? {}, api: merged.api, syntheticApi: merged.syntheticApi ?? [], signIn: signIn ?? null }
 }
 
 export function privateRepoState(root) {

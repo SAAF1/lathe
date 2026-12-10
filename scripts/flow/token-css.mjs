@@ -71,6 +71,7 @@ export function variableValues(variables, name) {
     let complete = true
     const resolved = alphaToColorMix(value).replace(/var\(\s*(--[\w-]+)\s*\)/g, (match, target) => {
       if (seen.has(target) || !variables.has(target)) { complete = false; return match }
+      for (const other of variables.get(target).keys()) modes.add(other)
       const inner = valueFor(target, mode, new Set([...seen, target]))
       if (!inner || inner.includes('var(') || inner.includes('--alpha(')) { complete = false; return match }
       return inner

@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { blocksForwarded } from './capture-context.mjs'
+import { blocksForwarded, guardWebSockets } from './capture-context.mjs'
 import { captureDataSettings } from './repo-config.mjs'
 import { waitForSignedIn } from './sign-in.mjs'
 
@@ -41,7 +41,10 @@ export async function resolveSessionOptions(browser, start, viewport, { bootstra
   if (!bootstrapUrl) return { guard }
   const bootContext = await browser.newContext({ viewport, reducedMotion: 'reduce', serviceWorkers: guard?.serviceWorkers ?? 'block' })
   // Sign-in may post to its own pages; synthetic capture still blocks unmocked backend paths.
-  if (guard) await bootContext.route('**/*', entry => (blocksForwarded(guard, entry.request(), start.origin) ? entry.abort() : entry.fallback()).catch(() => {}))
+  if (guard) {
+    await bootContext.route('**/*', entry => (blocksForwarded(guard, entry.request(), start.origin) ? entry.abort() : entry.fallback()).catch(() => {}))
+    await guardWebSockets(bootContext, guard, start.origin, { sameOriginOnly: false })
+  }
   try {
     const bootPage = await bootContext.newPage()
     await bootPage.goto(bootstrapUrl, { waitUntil: 'domcontentloaded', timeout: 15000 })

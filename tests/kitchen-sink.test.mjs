@@ -254,3 +254,34 @@ test('prefers dedicated ui/ folder over app feature components, and loads real l
   assert.deepEqual(items[0].iconSvg, [['path', { d: 'm12 19-7-7 7-7' }], ['path', { d: 'M19 12H5' }]])
   assert.equal(items[1].iconSvg, undefined)
 })
+
+test('lucide-react glyphs follow one sibling re-export or the package barrel, never outside icons/', async t => {
+  const triangle = 'const __iconNode = [["path", { d: "m21.73 18-8-14", key: "a" }], ["path", { d: "M12 9v4", key: "b" }]];\nexport default __iconNode;\n'
+  const triangleShapes = [['path', { d: 'm21.73 18-8-14' }], ['path', { d: 'M12 9v4' }]]
+  const esm = 'node_modules/lucide-react/dist/esm/'
+  const dir = await makeRepo(t, {
+    'package.json': '{"name":"icons","type":"module"}',
+    'node_modules/lucide-react/package.json': '{"name":"lucide-react","version":"1.8.0"}',
+    [esm + 'icons/triangle-alert.js']: triangle,
+    [esm + 'icons/alert-triangle.js']: "export { default, __iconNode } from './triangle-alert.js';\n",
+    [esm + 'icons/hop-one.js']: "export { default } from './alert-triangle.js';\n",
+    [esm + 'icons/escape.js']: "export { default } from '../outside.js';\n",
+    [esm + 'icons/escape-dot.js']: "export { default } from './../outside.js';\n",
+    [esm + 'outside.js']: triangle,
+    [esm + 'lucide-react.js']: [
+      "export { default as Fingerprint, default as FingerprintPattern } from './icons/triangle-alert.js';",
+      "export { default as Sneaky } from './icons/../outside.js';",
+    ].join('\n'),
+  })
+  const names = ['TriangleAlert', 'AlertTriangleIcon', 'HopOne', 'Fingerprint', 'Escape', 'EscapeDot', 'Sneaky']
+  const items = names.map(name => ({ source: 'lucide-react', name }))
+  await attachIconGlyphs(items, dir)
+  const glyphs = Object.fromEntries(items.map(item => [item.name, item.iconSvg ?? null]))
+  assert.deepEqual(glyphs.TriangleAlert, triangleShapes, 'direct icon file')
+  assert.deepEqual(glyphs.AlertTriangleIcon, triangleShapes, 'one-hop alias inside icons/')
+  assert.equal(glyphs.HopOne, null, 'follows at most one re-export hop')
+  assert.deepEqual(glyphs.Fingerprint, triangleShapes, 'barrel-mapped name with no file of its own')
+  assert.equal(glyphs.Escape, null, 'rejects ../ re-export')
+  assert.equal(glyphs.EscapeDot, null, 'rejects ./../ re-export')
+  assert.equal(glyphs.Sneaky, null, 'rejects a barrel path outside icons/')
+})

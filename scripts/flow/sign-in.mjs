@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { launchBrowser } from './browser-launch.mjs'
 import { loopbackUrl } from './canvas-probe.mjs'
-import { blocksForwarded, captureGuard } from './capture-context.mjs'
+import { blocksForwarded, captureGuard, guardWebSockets } from './capture-context.mjs'
+import { forwardedRule } from './proxy-paths.mjs'
 import { isAuthRoute } from './replay.mjs'
 import { captureDataSettings, privateRepoState, repoSettings, updatePrivateConfig, writePrivateFile } from './repo-config.mjs'
 
@@ -30,11 +31,11 @@ async function pageSignInSnapshot(page) {
 // Signed in means the page left the sign-in URL for an ordinary app route, or
 // (for in-place sign-in on the same URL) stored new cookies/storage AND left
 // the sign-in screen (no password input and visible page text changed).
-export async function waitForSignedIn(page, { origin, signInPath, baseline = 0, initialText = null, timeoutMs = 15000, quietMs = 400 }) {
+export async function waitForSignedIn(page, { origin, signInPath, baseline = 0, initialText = null, timeoutMs = 15000, quietMs = 400, signal }) {
   const startText = initialText ?? (await pageSignInSnapshot(page)).text
   const deadline = Date.now() + timeoutMs
   let candidate = null, since = 0
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !signal?.aborted) {
     const current = URL.parse(page.url())
     const onApp = current?.origin === origin && !isAuthRoute(current.pathname)
     let done = false
@@ -65,6 +66,45 @@ function scopeStorageState(state, target) {
   return { cookies, origins }
 }
 
+// Path segments that name a sign-in or session call. Blocking one means the
+// sign-in can never finish, so --sign-in stops at once instead of waiting.
+// Broad names (session, token, me) match only as the final segment, and telemetry/analytics paths never stop sign-in.
+const telemetrySegment = /^(?:telemetry|analytics|metrics|tracking|beacon|rum)$/i
+const strictAuthSegment = /^(?:auth|authenticate|login|log-in|signin|sign-in|oauth|oauth2|pair|sso)$/i
+const leafAuthSegment = /^(?:session|sessions|token|tokens|me|whoami)$/i
+export function looksLikeAuthPath(pathname) {
+  const segments = String(pathname).split('/').filter(Boolean).map(segment => segment.replace(/\.[a-z0-9]+$/i, ''))
+  if (!segments.length || segments.some(segment => telemetrySegment.test(segment))) return false
+  return segments.some(segment => strictAuthSegment.test(segment)) || leafAuthSegment.test(segments.at(-1))
+}
+
+const blockedLine = entry => entry.method + ' ' + entry.path + ' (' + entry.source + ')'
+
+// Report each blocked backend call once, and stop sign-in when the app's own
+// sign-in call is the one blocked. Only path names are logged, never bodies.
+export function signInBlockReporter({ log, onAuthBlocked }) {
+  const seen = new Map()
+  return {
+    seen: () => [...seen.values()],
+    report(method, pathname, source, prefix) {
+      const key = method + ' ' + pathname
+      if (seen.has(key)) return
+      const entry = { method, path: pathname, source, prefix }
+      seen.set(key, entry)
+      log('Blocked ' + blockedLine(entry) + ': synthetic data never lets an unmocked call reach the backend behind the dev proxy.')
+      if (looksLikeAuthPath(pathname)) onAuthBlocked(entry)
+    },
+  }
+}
+
+function authBlockedMessage(entry) {
+  const prefix = entry.prefix ?? '/' + (entry.path.split('/')[1] ?? '')
+  return 'Sign-in stopped: the app\'s sign-in call ' + entry.method + ' ' + entry.path + ' was blocked because ' + entry.source +
+    ' forwards it to a backend, and synthetic data never lets an unmocked call reach one. Mock this path in the app (for example with Mock Service Worker), ' +
+    'or, if ' + prefix + ' goes to a local backend seeded only with fake data, attest it: node scripts/flow/config-cli.mjs <repo> set syntheticApi \'["' + prefix + '"]\' ' +
+    '(its dev-proxy target must be a literal http://localhost:<port> address). Nothing was saved.'
+}
+
 export function refuseUnattestedSignIn(data) {
   if (data === 'synthetic') return
   throw Error('Sign-in refused: a saved session captures logged-in screens, so Inspector only signs in to apps that show fake (synthetic) data. ' +
@@ -79,16 +119,37 @@ export async function signInOnce(repo, address, { data, headless = false, timeou
   const { appRoot } = await repoSettings(root)
   // The same backend block as capture: unmocked forwarded paths never reach a real API.
   const guard = await captureGuard(appRoot ?? root, target.origin, data ? { data } : {})
+  const stop = new AbortController()
+  let authBlocked = null
+  const blocked = signInBlockReporter({ log, onAuthBlocked: entry => { authBlocked ??= entry; stop.abort() } })
   const browser = await launchBrowser({ headless })
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, serviceWorkers: guard.serviceWorkers })
-    await context.route('**/*', entry => (blocksForwarded(guard, entry.request(), target.origin) ? entry.abort() : entry.fallback()).catch(() => {}))
+    await context.route('**/*', entry => {
+      const request = entry.request()
+      if (!blocksForwarded(guard, request, target.origin)) return entry.fallback().catch(() => {})
+      const { pathname } = new URL(request.url())
+      const rule = forwardedRule(guard.rules, pathname, request.resourceType())
+      blocked.report(request.method(), pathname, rule?.source ?? 'dev proxy', rule?.prefix)
+      return entry.abort().catch(() => {})
+    })
+    await guardWebSockets(context, guard, target.origin, {
+      sameOriginOnly: false,
+      onBlocked: (pathname, rule) => blocked.report('WEBSOCKET', pathname, rule?.source ?? 'dev proxy', rule?.prefix),
+    })
     const page = await context.newPage()
-    await page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 30000 })
+    await page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(error => { if (!authBlocked) throw error })
+    if (authBlocked) throw Error(authBlockedMessage(authBlocked))
     const signInPath = new URL(page.url()).pathname
     if (!headless) log('Sign in to the fake-data app in the browser window. Inspector saves the session when you reach the app.')
-    const result = await waitForSignedIn(page, { origin: target.origin, signInPath, baseline: await authStateSize(page), timeoutMs, quietMs: 1000 })
-    if (!result.signedIn) throw Error('Sign-in did not finish within ' + Math.round(timeoutMs / 1000) + ' seconds. Nothing was saved.')
+    const result = await waitForSignedIn(page, { origin: target.origin, signInPath, baseline: await authStateSize(page), timeoutMs, quietMs: 1000, signal: stop.signal })
+    if (authBlocked) throw Error(authBlockedMessage(authBlocked))
+    if (!result.signedIn) {
+      const seen = blocked.seen()
+      throw Error('Sign-in did not finish within ' + Math.round(timeoutMs / 1000) + ' seconds. Nothing was saved.' +
+        (seen.length ? ' Blocked backend calls seen: ' + seen.map(blockedLine).join(', ') + '. If the app needs one of them to sign in, mock it in the app ' +
+          'or attest a local fake-data backend with node scripts/flow/config-cli.mjs <repo> set syntheticApi \'["/api"]\'.' : ''))
+    }
     const file = join(privateRepoState(settings.root), sessionFile)
     const scoped = scopeStorageState(await context.storageState(), target)
     await writePrivateFile(file, JSON.stringify(scoped, null, 2))

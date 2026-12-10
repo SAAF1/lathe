@@ -19,7 +19,8 @@ import { recaptureFrame } from './recapture-frame.mjs'
 import { streamFrameEvents } from './frame-events.mjs'
 import { SERVICE_WORKER_BYPASS } from './http-passthrough.mjs'
 import { forwardedPaths, withoutViteProxy } from './proxy-paths.mjs'
-import { captureDataSettings } from './repo-config.mjs'
+import { captureDataSettings, privateRepoState } from './repo-config.mjs'
+import { readSavedSignIn } from './saved-sign-in.mjs'
 import { canvasActivity, activityFile } from './canvas-activity.mjs'
 import { canvasHelper } from './canvas-helper.mjs'
 import { variantCatalogs } from './variant-catalogs.mjs'
@@ -233,6 +234,26 @@ function streamProposalLink(origin, response, deferOrigins, knownVersion) {
   void publish().then(() => publishActivity(true))
 }
 
+// Proxy-Canvas under synthetic data only (set at startup, the same gate as blockedApi).
+let proxySynthetic = false
+const jsonType = /^application\/json\s*(?:;.*)?$/i
+
+// The person's browser asks once, after an auth redirect, for the saved fake-data
+// sign-in. Strict same-origin checks keep other sites from planting the session.
+async function savedSignInRoute(request, response, origin) {
+  if (!proxyMode || !proxySynthetic || request.method !== 'POST') return response.writeHead(404).end()
+  if (request.headers.origin !== origin || request.headers['sec-fetch-site'] !== 'same-origin' ||
+      !jsonType.test(request.headers['content-type'] ?? '')) return response.writeHead(403, { 'cache-control': 'no-store' }).end()
+  await readJsonBody(request).catch(() => null)
+  const { root, data, signIn } = await captureDataSettings(appRoot, { data: process.env.INSPECTOR_DATA || undefined })
+  const saved = data === 'synthetic' && signIn?.storageStatePath &&
+    await readSavedSignIn(signIn.storageStatePath, privateRepoState(root), Date.now(), { preferredPort: upstreamPort })
+  if (!saved) return response.writeHead(404, { 'cache-control': 'no-store' }).end()
+  response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    ...(saved.cookies.length ? { 'set-cookie': saved.cookies } : {}) })
+    .end(JSON.stringify({ ok: true, cookiesApplied: saved.cookies.length, localStorage: saved.localStorage }))
+}
+
 function sameOriginGet(request, origin) {
   const site = request.headers['sec-fetch-site']
   const source = request.headers.origin
@@ -270,6 +291,7 @@ async function serve(request, response) {
   }
   const url = new URL(request.url, origin)
   const path = decodeURIComponent(url.pathname)
+  if (path === flowPath + 'saved-sign-in') return savedSignInRoute(request, response, origin)
   if (sketches && path === flowPath + 'sketches.json') return sketches(request, response, origin)
   if (sketchAssets && path === flowPath + 'sketch-assets') return sketchAssets(request, response, origin)
   if (sketchAssets && path.startsWith(flowPath + 'sketch-assets/')) return sketchAssets(request, response, origin, path.slice((flowPath + 'sketch-assets/').length))
@@ -498,12 +520,14 @@ if (sourceMode) {
       })
     },
   }
-  // Only a private synthetic-data attestation stops the project's dev proxy from reaching real backends.
-  const { data } = await captureDataSettings(appRoot, { data: process.env.INSPECTOR_DATA || undefined })
+  // Only a private synthetic-data attestation stops the project's dev proxy from reaching real backends;
+  // entries a private syntheticApi attests as local fake-data backends stay.
+  const { data, api, syntheticApi } = await captureDataSettings(appRoot, { data: process.env.INSPECTOR_DATA || undefined })
+  const keepViteKeys = data === 'synthetic' && syntheticApi.length ? (await forwardedPaths(appRoot, { api, syntheticApi })).keepViteKeys : []
   const server = await createViteServer({
     root: appRoot,
     ...(comparison?.role === 'proposal' ? { cacheDir: resolve(appRoot, '../vite-cache') } : {}),
-    plugins: [workspace, ...(data === 'synthetic' ? [withoutViteProxy()] : []), inspectorSourceTaggerPlugin({ root: appRoot }), ...(matrixSpec?.groups.length ? [componentMatrixPlugin(matrixSpec)] : []), componentPreviewSites(appRoot), tableRenderSites(appRoot)],
+    plugins: [workspace, ...(data === 'synthetic' ? [withoutViteProxy(keepViteKeys)] : []), inspectorSourceTaggerPlugin({ root: appRoot }), ...(matrixSpec?.groups.length ? [componentMatrixPlugin(matrixSpec)] : []), componentPreviewSites(appRoot), tableRenderSites(appRoot)],
     server: { host: '127.0.0.1', port: Number(port), strictPort: true, open: false },
   })
   await server.listen()
@@ -511,8 +535,9 @@ if (sourceMode) {
 } else if (proxyMode) {
   const { startProxyHost } = await import('./proxy-host.mjs')
   // Under a synthetic-data attestation, live backend paths stay closed, as during capture.
-  const { data, api } = await captureDataSettings(appRoot, { data: process.env.INSPECTOR_DATA || undefined })
-  const blockedApi = data === 'synthetic' ? (await forwardedPaths(appRoot, { api })).rules : []
+  const { data, api, syntheticApi } = await captureDataSettings(appRoot, { data: process.env.INSPECTOR_DATA || undefined })
+  const blockedApi = data === 'synthetic' ? (await forwardedPaths(appRoot, { api, syntheticApi })).rules : []
+  proxySynthetic = data === 'synthetic'
   const proxy = await startProxyHost({ listenHost: proxyOrigin.hostname, listenPort: Number(port),
     targetPort: upstreamPort, stateDir: process.env.INSPECTOR_CANVAS_HELPER_STATE,
     canvasRequest: handleRequest, blockedApi, ...helperOptions })

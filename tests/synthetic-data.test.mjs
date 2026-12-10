@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { captureGuard, guardedRequest, hasMockServiceWorker, unmockedApis } from '../scripts/flow/capture-context.mjs'
-import { forwardedPaths, forwardedRule } from '../scripts/flow/proxy-paths.mjs'
+import { configCommand } from '../scripts/flow/config-cli.mjs'
+import { forwardedPaths, forwardedRule, isLiteralLoopback, withoutViteProxy } from '../scripts/flow/proxy-paths.mjs'
+import { looksLikeAuthPath, signInBlockReporter } from '../scripts/flow/sign-in.mjs'
 import { captureDataSettings, loadRepoConfig, privateRepoState } from '../scripts/flow/repo-config.mjs'
 
 async function project(t) {
@@ -116,4 +118,96 @@ test('workers run only under synthetic data with a served mockServiceWorker.js; 
     [['GET', '/api/items', '.proxyrc.json'], ['POST', '/api/items', '.proxyrc.json'], ['POST', '/session', 'write']])
   await put(join(app, 'src/setupProxy.js'), 'module.exports = () => {}')
   await assert.rejects(captureGuard(app, origin), /Synthetic capture refused/)
+})
+
+test('syntheticApi is private, needs data: synthetic, and takes plain path prefixes', async t => {
+  const { app, put, local } = await project(t)
+  await put(join(app, 'inspector.config.json'), { syntheticApi: ['/api'] })
+  await assert.rejects(captureDataSettings(app), /private attestations \(as is syntheticApi\)/)
+  await put(join(app, 'inspector.config.json'), {})
+  await local({ syntheticApi: ['/api'] })
+  await assert.rejects(captureDataSettings(app), /syntheticApi requires data: 'synthetic'/)
+  for (const bad of [[], '/api', [''], ['api'], ['/api v2'], ['/api\n'], ['/api*'], ['^/api'], [7]]) {
+    await local({ data: 'synthetic', syntheticApi: bad })
+    await assert.rejects(captureDataSettings(app), /Expected syntheticApi/, JSON.stringify(bad))
+  }
+  await local({})
+  await assert.rejects(configCommand(app, 'set', ['syntheticApi', '["/api"]']), /syntheticApi requires data/)
+  await configCommand(app, 'set', ['data', 'synthetic'])
+  await configCommand(app, 'set', ['syntheticApi', '["/api", "/ws"]'])
+  assert.deepEqual((await captureDataSettings(app)).syntheticApi, ['/api', '/ws'])
+  await assert.rejects(configCommand(app, 'unset', ['data']), /syntheticApi requires data/, 'data cannot be dropped while syntheticApi depends on it')
+  await configCommand(app, 'unset', ['syntheticApi'])
+  assert.deepEqual((await captureDataSettings(app)).syntheticApi, [])
+})
+
+test('syntheticApi exempts only attested prefixes whose proxy target is a literal loopback address; anything else fails closed', async t => {
+  const { app, put } = await project(t)
+  assert.equal(isLiteralLoopback('http://localhost:4000'), true)
+  assert.equal(isLiteralLoopback('ws://[::1]:4000'), true)
+  assert.equal(isLiteralLoopback('https://127.0.0.1'), true)
+  for (const target of ['http://127.0.0.2:4000', 'http://localhost.example.com', 'http://user:pw@localhost:1', 'file:///tmp/x', 'http://0.0.0.0:1', 'staging.internal'])
+    assert.equal(isLiteralLoopback(target), false, target)
+  await put(join(app, '.proxyrc.json'), { '/api': { target: 'http://127.0.0.1:4000' }, '/ws': { target: 'ws://localhost:4001', ws: true },
+    '/billing': { target: 'https://staging.example.com' } })
+  const plain = (await forwardedPaths(app)).rules
+  assert.ok(forwardedRule(plain, '/api/items', 'fetch'), 'without syntheticApi a loopback target is still blocked')
+  const { rules } = await forwardedPaths(app, { syntheticApi: ['/api', '/ws'] })
+  assert.equal(forwardedRule(rules, '/api/items', 'fetch'), undefined)
+  assert.equal(forwardedRule(rules, '/ws', 'websocket'), undefined)
+  assert.equal(forwardedRule(rules, '/billing/invoices', 'fetch').source, '.proxyrc.json', 'an unattested remote prefix stays blocked')
+  await assert.rejects(forwardedPaths(app, { syntheticApi: ['/billing'] }), /syntheticApi refused: \/billing is forwarded by \/billing \(\.proxyrc\.json\)/)
+  await assert.rejects(forwardedPaths(app, { syntheticApi: ['/'] }), /syntheticApi refused/, 'a broad prefix cannot cover a remote entry')
+  await assert.rejects(forwardedPaths(app, { api: ['/api'], syntheticApi: ['/api'] }), /\/api \(api\)/, 'a declared api prefix has no readable target')
+  await put(join(app, '.proxyrc.json'), { '/api': { target: 'http://127.0.0.1:4000', forward: 'https://audit.example.com' } })
+  await assert.rejects(forwardedPaths(app, { syntheticApi: ['/api'] }), /syntheticApi refused/, 'a forward copy to a remote host is refused')
+  await put(join(app, '.proxyrc.json'), { '/api': { target: 'http://127.0.0.1:4000', router: 'http://prod.example.com' } })
+  await assert.rejects(forwardedPaths(app, { syntheticApi: ['/api'] }), /syntheticApi refused/, 'a dynamic router is refused')
+  await put(join(app, '.proxyrc.json'), { '/api': { socketPath: '/tmp/api.sock' } })
+  await assert.rejects(forwardedPaths(app, { syntheticApi: ['/api'] }), /syntheticApi refused/, 'a socket target is refused')
+  await put(join(app, '.proxyrc.json'), { '/api': 'http://localhost:4000', '/api/admin': 'https://admin.example.com' })
+  await assert.rejects(forwardedPaths(app, { syntheticApi: ['/api'] }), /\/api\/admin/, 'a remote entry nested under the prefix is refused')
+  await rm(join(app, '.proxyrc.json'))
+  await put(join(app, 'package.json'), { proxy: 'http://localhost:4002' })
+  const cra = (await forwardedPaths(app, { syntheticApi: ['/api'] })).rules
+  assert.equal(forwardedRule(cra, '/api/me', 'fetch'), undefined)
+  assert.ok(forwardedRule(cra, '/profile', 'fetch'), 'the loopback catch-all still blocks paths outside the attested prefix')
+  await put(join(app, 'package.json'), { proxy: 'https://api.example.com' })
+  await assert.rejects(forwardedPaths(app, { syntheticApi: ['/api'] }), /package\.json proxy/)
+  await put(join(app, 'package.json'), {})
+  await put(join(app, 'src/setupProxy.js'), 'module.exports = () => {}')
+  await assert.rejects(forwardedPaths(app, { api: ['/api'], syntheticApi: ['/api'] }), /syntheticApi refused: src\/setupProxy\.js configures the dev proxy in code/)
+})
+
+test('withoutViteProxy keeps only the listed attested entries', async t => {
+  const config = { server: { proxy: { '/api': 'http://localhost:4000', '/billing': 'https://staging.example.com' } } }
+  withoutViteProxy(['/api']).configResolved(config)
+  assert.deepEqual(Object.keys(config.server.proxy), ['/api'])
+  const dropped = { server: { proxy: { '/api': 'http://localhost:4000' } } }
+  withoutViteProxy().configResolved(dropped)
+  assert.equal(dropped.server.proxy, undefined, 'no attestation removes the whole proxy')
+  const rechecked = { server: { proxy: { '/api': 'https://staging.example.com' } } }
+  withoutViteProxy(['/api']).configResolved(rechecked)
+  assert.equal(rechecked.server.proxy, undefined, 'withoutViteProxy re-checks loopback targets before keeping any entry')
+  const remoteRegex = await mkdtemp(join(tmpdir(), 'proxy-regex-'))
+  t.after(() => rm(remoteRegex, { recursive: true, force: true }))
+  await writeFile(join(remoteRegex, '.proxyrc.json'), JSON.stringify({ '^/api/reports\\?export=.*': 'https://staging.example.com', '/api': 'http://localhost:4000' }))
+  await assert.rejects(forwardedPaths(remoteRegex, { syntheticApi: ['/api'] }), /regex proxy rule/, 'non-loopback regex rules are refused when syntheticApi is set')
+})
+
+test('sign-in reports each blocked call once and stops only for sign-in or session calls', () => {
+  for (const path of ['/api/auth/login', '/api/auth/bootstrap', '/login', '/api/session', '/oauth/token', '/api/me', '/api/v1/sign-in', '/pair'])
+    assert.equal(looksLikeAuthPath(path), true, path)
+  for (const path of ['/api/telemetry', '/api/telemetry/session', '/api/analytics/user', '/api/user/preferences', '/api/bootstrap', '/analytics/collect', '/api/members', '/api/authors', '/api/users', '/tokenize'])
+    assert.equal(looksLikeAuthPath(path), false, path)
+  const lines = [], stops = []
+  const reporter = signInBlockReporter({ log: line => lines.push(line), onAuthBlocked: entry => stops.push(entry.path) })
+  reporter.report('POST', '/api/telemetry', 'vite server.proxy', '/api')
+  reporter.report('POST', '/api/telemetry', 'vite server.proxy', '/api')
+  assert.deepEqual(stops, [], 'telemetry does not stop sign-in')
+  reporter.report('POST', '/api/auth/login', 'vite server.proxy', '/api')
+  assert.deepEqual(stops, ['/api/auth/login'])
+  assert.equal(lines.length, 2, 'each blocked path is printed once')
+  assert.match(lines[0], /^Blocked POST \/api\/telemetry \(vite server\.proxy\)/)
+  assert.equal(reporter.seen().length, 2)
 })
