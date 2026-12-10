@@ -52,7 +52,7 @@ const unquote = item => item.trim().replace(/^(['"])(.*)\1$/, '$2').trim()
 
 // Only the list under the top-level `packages:` key names workspaces; other lists such as
 // onlyBuiltDependencies hold package names. Accepts block items or an inline [..] list.
-function pnpmPackagePatterns(yaml) {
+export function pnpmPackagePatterns(yaml) {
   const patterns = []
   let inPackages = false
   for (const line of yaml.split(/\r?\n/)) {

@@ -1,10 +1,11 @@
 import { opendir, readFile, stat } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
+import { packageBoundary } from './package-boundary.mjs'
 
 const skippedDirs = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '.next', '.git', 'public'])
 const pageFile = /^page\.[jt]sx?$/
 const codeFile = /\.[cm]?[jt]sx?$/
-const testFile = /(?:\.d|\.stories|\.test|\.spec|\.browser\.test)\.[jt]sx?$/
+const testFile = /(?:\.d|\.stories|\.test|\.spec)\.[cm]?[jt]sx?$/
 const surfacePattern = /<((?:Alert)?Dialog|Modal|Sheet|Drawer|Popover|DropdownMenu|ContextMenu|CommandDialog|Tabs)\b|<dialog\b|\bpopover=/g
 const edgePatterns = {
   empty: /<(?:\w*Empty\w*|NoResults|NoData)\b|\bisEmpty\b|\bNo [a-z]+ (?:yet|found)\b|\bNothing (?:here|to show)\b/,
@@ -16,12 +17,16 @@ async function exists(path) {
   return Boolean(await stat(path).catch(() => null))
 }
 
-async function walkFiles(root, dir, predicate, out = []) {
+// Nested standalone packages (not workspace members of root) are skipped.
+async function walkFiles(root, dir, predicate, out = [], isForeignPackage = null) {
   if (!(await exists(dir))) return out
+  isForeignPackage ??= await packageBoundary(root)
   for await (const item of await opendir(dir)) {
     if (item.name.startsWith('.') || skippedDirs.has(item.name)) continue
     const full = join(dir, item.name)
-    if (item.isDirectory()) await walkFiles(root, full, predicate, out)
+    if (item.isDirectory()) {
+      if (!(await isForeignPackage(relative(root, full)))) await walkFiles(root, full, predicate, out, isForeignPackage)
+    }
     else if (item.isFile() && predicate(item.name, full)) out.push(full)
   }
   return out

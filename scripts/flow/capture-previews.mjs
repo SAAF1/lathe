@@ -7,7 +7,7 @@ import { captureContext } from './capture-context.mjs'
 import { createPhotoCapture } from './component-photos.mjs'
 import { locateTrigger } from './discover.mjs'
 import { contentOverflow, framePresets, growToContents } from './frame-view.mjs'
-import { flowRoute, observePage } from './page-state.mjs'
+import { flowRoute, observePage, renderedText } from './page-state.mjs'
 import { mergeJsonFile } from './json-merge.mjs'
 import { settleVisuals } from './settle-visuals.mjs'
 
@@ -173,7 +173,7 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
             const response = await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 12000 })
             if (!response?.ok()) throw Error('HTTP ' + (response?.status() ?? 'unavailable'))
             stage = 'body-text'
-            await page.waitForFunction(() => document.body.innerText.trim(), undefined, { timeout: 10000 })
+            await page.waitForFunction(renderedText, undefined, { timeout: 10000 })
             const landed = flowRoute(new URL(page.url()))
             if (landed !== frame.route) {
               stage = 'redirect'

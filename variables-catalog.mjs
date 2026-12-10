@@ -3,16 +3,19 @@ import { opendir, readFile, stat } from 'node:fs/promises'
 import { declaresVariable, variableName } from './journal-values.mjs'
 import { discoverComponentCatalog } from './component-catalog.mjs'
 import { extractCssTokens } from './css-tokens.mjs'
+import { packageBoundary } from './scripts/flow/package-boundary.mjs'
 import { join, relative } from 'node:path'
 
 const fields = ['font-family', 'font-weight', 'font-size', 'line-height', 'letter-spacing']
 const ignored = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'storybook-static'])
 
-export async function* styleSheets(root, directory = root) {
+// Walks stop at nested standalone packages that are not workspace members of root.
+export async function* styleSheets(root, directory = root, isForeignPackage = null) {
+  isForeignPackage ??= await packageBoundary(root)
   for await (const item of await opendir(directory)) {
     if (item.name.startsWith('.') || ignored.has(item.name)) continue
     const path = join(directory, item.name)
-    if (item.isDirectory()) yield* styleSheets(root, path)
+    if (item.isDirectory() && !(await isForeignPackage(relative(root, path)))) yield* styleSheets(root, path, isForeignPackage)
     if (item.isFile() && item.name.endsWith('.css') && (await stat(path)).size <= 1024 * 1024) {
       yield { source: relative(root, path), css: await readFile(path, 'utf8') }
     }

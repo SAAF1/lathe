@@ -1,22 +1,26 @@
 // Generic visual readiness, conservative Escape reset, and run-wide duplicate screen detection.
-import { flowRoute, observePage } from './page-state.mjs'
+import { flowRoute, observePage, renderedText } from './page-state.mjs'
+
+// Runs in the page with renderedText passed in, so text inside open shadow roots counts.
+function visualBusy(textOf) {
+  const visible = el => {
+    if (!el || el.closest('[hidden], [inert], [aria-hidden="true"]')) return false
+    const r = el.getBoundingClientRect()
+    return r.width > 16 && r.height > 8 && getComputedStyle(el).visibility === 'visible'
+  }
+  const root = document.querySelector('main, [role="main"]') || document.body
+  const busySel = '[aria-busy="true"], [role="progressbar"], [data-loading="true"], [data-state="loading"], [data-slot="skeleton"], .animate-pulse, [class*="skeleton" i]'
+  const hasBusy = [...root.querySelectorAll(busySel)].some(visible)
+  const mainEl = document.querySelector('main, [role="main"]')
+  const emptyMain = Boolean(mainEl && textOf(mainEl, 8).length < 8 && textOf(document, 21).length > 20)
+  return hasBusy || emptyMain
+}
 
 export async function waitForVisualReady(page, maxWaitMs = 1800) {
   const deadline = Date.now() + maxWaitMs
+  const probe = `(${visualBusy})(${renderedText})`
   while (Date.now() < deadline) {
-    const busy = await page.evaluate(() => {
-      const visible = el => {
-        if (!el || el.closest('[hidden], [inert], [aria-hidden="true"]')) return false
-        const r = el.getBoundingClientRect()
-        return r.width > 16 && r.height > 8 && getComputedStyle(el).visibility === 'visible'
-      }
-      const root = document.querySelector('main, [role="main"]') || document.body
-      const busySel = '[aria-busy="true"], [role="progressbar"], [data-loading="true"], [data-state="loading"], [data-slot="skeleton"], .animate-pulse, [class*="skeleton" i]'
-      const hasBusy = [...root.querySelectorAll(busySel)].some(visible)
-      const mainEl = document.querySelector('main, [role="main"]')
-      const emptyMain = Boolean(mainEl && mainEl.innerText.trim().length < 8 && document.body.innerText.trim().length > 20)
-      return hasBusy || emptyMain
-    }).catch(() => false)
+    const busy = await page.evaluate(probe).catch(() => false)
     if (!busy) break
     await new Promise(resolve => setTimeout(resolve, 100))
   }

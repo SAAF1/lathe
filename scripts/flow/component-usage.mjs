@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parse } from '@babel/parser'
 import { importResolver, packageRoot, repoPath } from './component-imports.mjs'
+import { packageBoundarySync } from './package-boundary.mjs'
 export { importResolver } from './component-imports.mjs'
 
 const skipDirs = new Set(['node_modules', 'dist', 'build', '.next', '.git', 'coverage'])
@@ -17,10 +18,11 @@ const variantProps = new Set(['variant', 'size', 'color', 'tone', 'intent', 'app
 const nativeControls = new Set(['button', 'input', 'select', 'table'])
 const primitiveFolder = /(^|\/)(components\/ui|src\/ui|packages\/ui)(\/|$)/
 const byName = (a, b) => a.name.localeCompare(b.name)
-function* jsxFiles(dir) {
+function* jsxFiles(dir, root = dir, isForeign = packageBoundarySync(root), rel = '') {
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort(byName)) {
     const path = join(dir, entry.name)
-    if (entry.isDirectory() && !skipDirs.has(entry.name)) yield* jsxFiles(path)
+    const nextRel = rel ? join(rel, entry.name) : entry.name
+    if (entry.isDirectory() && !skipDirs.has(entry.name) && !isForeign(nextRel)) yield* jsxFiles(path, root, isForeign, nextRel)
     if (entry.isFile() && /\.[jt]sx$/.test(entry.name) && !/\.(test|spec|stories)\./.test(entry.name)) yield path
   }
 }

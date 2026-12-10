@@ -3,11 +3,11 @@ import { createHash } from 'node:crypto'
 import { opendir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parse } from '@babel/parser'
+import { packageBoundary } from './scripts/flow/package-boundary.mjs'
 import { classifyComponentProps, createComponentTypeResolver, typeModule } from './component-types.mjs'
 export { createComponentTypeResolver } from './component-types.mjs'
 
-const caches = new Map()
-const skipped = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'storybook-static'])
+const caches = new Map(), skipped = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'storybook-static'])
 const isFunction = node => ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type)
 const key = node => node?.name ?? node?.value
 function walk(node, visit, parent) {
@@ -252,15 +252,15 @@ export function componentContracts(source, file, onContract, resolveImport, insp
 
 export async function discoverComponentCatalog(root, { includeMarkerOnly = false, includeVisualRoots = false, officialDirs = [] } = {}) {
   const previous = caches.get(root) ?? new Map(), next = new Map(), skippedFiles = []
-  const resolveType = createComponentTypeResolver(root)
+  const resolveType = createComponentTypeResolver(root), isForeignPackage = await packageBoundary(root)
   const prefixes = officialDirs.map(dir => dir.replace(/^\.\/|\/+$/g, '') + '/')
   const isOfficial = source => prefixes.some(prefix => source.startsWith(prefix))
   async function scan(dir) {
     for await (const item of await opendir(join(root, dir))) {
       if (item.name.startsWith('.') || skipped.has(item.name)) continue
       const file = join(dir, item.name)
-      if (item.isDirectory()) { await scan(file); continue }
-      if (!item.isFile() || !/\.[cm]?[jt]sx?$/.test(file) || /(?:\.d|\.stories|\.test|\.spec)\.[jt]sx?$/.test(file)) continue
+      if (item.isDirectory()) { if (!(await isForeignPackage(file))) await scan(file); continue }
+      if (!item.isFile() || !/\.[cm]?[jt]sx?$/.test(file) || /(?:\.d|\.stories|\.test|\.spec)\.[cm]?[jt]sx?$/.test(file)) continue
       const path = join(root, file)
       const info = await stat(path)
       if (info.size > 1024 * 1024) { skippedFiles.push(file); continue }

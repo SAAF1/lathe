@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseCssBlocks } from '../../css-tokens.mjs'
+import { packageBoundarySync } from './package-boundary.mjs'
 
 function json(file, boundary) {
   if (boundary && !localFile(boundary, file)) return {}
@@ -22,13 +23,14 @@ export function localFile(root, file) {
 
 const ignored = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'storybook-static'])
 
-export function* projectFiles(dir, pattern, skipPackages = false) {
+export function* projectFiles(dir, pattern, skipPackages = false, isForeign = skipPackages ? null : packageBoundarySync(dir), rel = '') {
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     if (entry.name.startsWith('.') || ignored.has(entry.name)) continue
     const path = join(dir, entry.name)
+    const nextRel = rel ? join(rel, entry.name) : entry.name
     if (entry.isFile() && pattern.test(entry.name)) yield path
-    if (entry.isDirectory() && !(skipPackages && existsSync(join(path, 'package.json')))) {
-      yield* projectFiles(path, pattern, skipPackages)
+    if (entry.isDirectory() && !(skipPackages ? existsSync(join(path, 'package.json')) : isForeign(nextRel))) {
+      yield* projectFiles(path, pattern, skipPackages, isForeign, nextRel)
     }
   }
 }

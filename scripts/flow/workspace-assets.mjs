@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { inspectorModules } from '../../extension/inspector-modules.js'
 import { flowPath } from '../../extension/flow-attachment.js'
 
-const assets = new Map([
+export const assets = new Map([
   ['', ['workspace.html', 'text/html']],
   ['recorded-journey.html', ['recorded-journey.html', 'text/html']],
   ['recorded-journey.css', ['recorded-journey.css', 'text/css']],

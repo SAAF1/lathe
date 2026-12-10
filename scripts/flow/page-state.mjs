@@ -18,6 +18,50 @@ export function withoutRedirectEcho(landed, requested) {
   return cleaned
 }
 
+// Visible text is the readiness signal. Light DOM is read first; only when it is empty are
+// open shadow roots walked (Web Components, Lit, Shoelace), within a node budget so large pages
+// stay fast. Images, SVG and iframe documents never count, so a logo-only loading shell waits.
+// Self-contained: Playwright serializes it into the page, and browser modules call it directly.
+export function renderedText(root = document, limit = 1) {
+  const start = root?.nodeType === 9 ? root.body : root
+  if (!start) return ''
+  // Without layout (a display:none iframe) innerText falls back to textContent, scripts included,
+  // so those documents are read through the walk below instead.
+  const laidOut = start.getClientRects().length > 0
+  const light = laidOut ? (start.innerText ?? '').trim() : ''
+  if (light) return light
+  const skipped = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'CANVAS', 'IFRAME', 'OBJECT', 'VIDEO', 'AUDIO'])
+  const scopes = start.shadowRoot ? [start, start.shadowRoot] : [start]
+  const parts = []
+  let length = 0
+  let budget = 20000
+  while (scopes.length && budget > 0) {
+    const scope = scopes.pop()
+    const inShadow = scope !== start
+    const walker = start.ownerDocument.createTreeWalker(scope, 5)
+    for (let node = walker.nextNode(); node && budget-- > 0; node = walker.nextNode()) {
+      if (node.nodeType === 1) {
+        if (node.shadowRoot) scopes.push(node.shadowRoot)
+        continue
+      }
+      // Rendered light text was already read through innerText.
+      if (laidOut && !inShadow) continue
+      const text = node.nodeValue.trim()
+      const parent = node.parentElement ?? node.parentNode?.host
+      if (!text || !parent || skipped.has(parent.tagName)) continue
+      if (laidOut && parent.checkVisibility?.({ visibilityProperty: true }) === false) continue
+      parts.push(text)
+      length += text.length
+      if (length >= limit) return parts.join(' ')
+    }
+  }
+  return parts.join(' ')
+}
+
+export function hasRenderedText(doc) {
+  return Boolean(doc && renderedText(doc))
+}
+
 export function observePage(doc = document, mode = 'page', find) {
   if (typeof doc === 'string') { mode = doc; doc = document; find = undefined }
   const visible = node => Boolean(node.getClientRects().length &&

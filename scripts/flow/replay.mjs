@@ -1,4 +1,4 @@
-import { flowRoute, observePage, observeSurfaces } from './page-state.mjs'
+import { flowRoute, hasRenderedText, observePage, observeSurfaces } from './page-state.mjs'
 
 let lastObservedLoadMs = 0
 const authRoutePattern = /(?:^|\/)(?:login|log-in|signin|sign-in|auth|pair|sso|oauth)(?:\/|$|\?|#)/i
@@ -58,18 +58,6 @@ export function waitFor(read, current, changedDocument, timeoutMs = 4500) {
 
 export function findControl(doc, step) {
   return observePage(doc, 'control', step)
-}
-
-export function hasRenderedText(doc) {
-  if (!doc?.body) return false
-  const walker = doc.createTreeWalker(doc.body, 4)
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!node.nodeValue || !node.nodeValue.trim()) continue
-    const tag = node.parentElement?.tagName
-    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue
-    return true
-  }
-  return false
 }
 
 export function resetScrollPositions(doc) {

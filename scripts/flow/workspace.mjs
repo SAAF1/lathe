@@ -12,8 +12,8 @@ import { mountVariantSections, sectionBounds, sectionColumns, variantSectionName
 import { addLinkedFrame, addVariantFrame, localPreviewUrl, proposalEntry, resolveProposalFrame, trackContext, variantPreviewUrl } from './proposal-view.mjs'
 import { connectSidebar } from './workspace-sidebar.mjs'
 import { canvasCamera, frameGap, flowHeadingSpace, groupFlowFrames, renderFrames } from './render-frames.mjs'
-import { flowRoute, observeSurfaces } from './page-state.mjs'
-import { hasRenderedText, isAuthRoute, matchesCheckpoint, replayFrame, replayStepsAndCheckpoint, resetScrollPositions, routesEquivalent, waitFor } from './replay.mjs'
+import { flowRoute, hasRenderedText, observeSurfaces } from './page-state.mjs'
+import { isAuthRoute, matchesCheckpoint, replayFrame, replayStepsAndCheckpoint, resetScrollPositions, routesEquivalent, waitFor } from './replay.mjs'
 import { contentOverflow, fitFrame, framePresets, sizeFrame } from './frame-view.mjs'
 import { applyFrameTheme } from './frame-theme.mjs'
 import { createSharpPreviews } from './sharp-previews.mjs'
@@ -40,13 +40,30 @@ const notice = document.querySelector('#notice')
 const dock = document.querySelector('#localhost-inspector-dock')
 const background = connectCanvasBackground(dock, viewport)
 const sketchesPromise = document.body.hasAttribute('data-canvas-editor') ? fetch('./sketches.json') : null
+// Startup failures are shown by the guard in workspace.html, so each message says what to do next.
+async function loadMapData() {
+  let response
+  try {
+    response = await fetch('./map.json', { headers: { 'X-Inspector-Preview-Origins': 'on-demand' } })
+  } catch {
+    throw Error('Could not reach the Lathe server. Restart it in your terminal, then reload this page.')
+  }
+  if (!response.ok) throw Error(`Could not load map.json (HTTP ${response.status}). Check the terminal where Lathe was started.`)
+  try {
+    const parsed = await response.json()
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('invalid')
+    return parsed
+  } catch {
+    throw Error('map.json could not be read. Map the app again, or check the terminal where Lathe was started.')
+  }
+}
 const [data, savedPreviews] = await Promise.all([
-  fetch('./map.json', { headers: { 'X-Inspector-Preview-Origins': 'on-demand' } }).then(response => response.json()),
+  loadMapData(),
   fetch('./previews.json').then(response => response.ok ? response.json() : null).catch(() => null),
 ])
 // A map that is still capturing receives its responsive previews while open.
 const previewIndex = savedPreviews ?? (data.capturing ? {} : null)
-if (data.origin !== location.origin) throw Error('This flow map belongs to a different app origin')
+if (data.origin !== location.origin) throw Error(`This canvas was mapped from ${data.origin}, but this page is open at ${location.origin}. Open the canvas from ${data.origin} instead.`)
 const presets = framePresets(data.viewport)
 let device = 'desktop'
 const heights = new Map()
@@ -994,7 +1011,7 @@ const isReopenableBase = (frame, theme = 'light') => !frame.steps.length && !isS
 function currentFrame() {
   const route = routeOf(preview)
   const doc = preview.contentDocument
-  if (!route || !doc?.body?.innerText.trim()) return
+  if (!route || !hasRenderedText(doc)) return
   const theme = liveThemeOf(doc)
   const onRoute = (framesByRoute.get(mappedRoute(route)) ?? []).filter(frame => !isScreenshotOnly(frame) && frameThemeOf(frame) === theme)
   if (!onRoute.length && route.includes('?')) {

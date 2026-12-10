@@ -12,7 +12,7 @@ import { claimFrameId, frameKey, sha256, stableFrameId } from './frame-id.mjs'
 import { atomicWrite } from './json-merge.mjs'
 import { validateMap, validateRoute } from './map-validate.mjs'
 import { isAuthRoute } from './replay.mjs'
-import { flowRoute, withoutRedirectEcho } from './page-state.mjs'
+import { flowRoute, renderedText, withoutRedirectEcho } from './page-state.mjs'
 import { createAuditCapture, prepareAuditCapture, writeAudit } from './capture-variables.mjs'
 import { captureEdgeStates, captureScenarios, captureThemeSweeps, resolveSessionOptions, signedInSession } from './map-sweeps.mjs'
 import { loginWallWarning } from './map-health.mjs'
@@ -250,7 +250,7 @@ async function open(page, route) {
     const response = await page.goto(target.href, { timeout: navTimeout, waitUntil: 'domcontentloaded' })
     if (response && !response.ok()) throw Error('HTTP ' + response.status())
     if (new URL(page.url()).origin !== start.origin) throw Error('Left the mapped app')
-    await page.waitForFunction(() => Boolean(document.body.innerText.trim()), undefined, { timeout: bodyTimeout })
+    await page.waitForFunction(renderedText, undefined, { timeout: bodyTimeout })
     warmed = true
     await waitForVisualReady(page)
     const initial = await page.evaluate(observePage, 'page-v2')
