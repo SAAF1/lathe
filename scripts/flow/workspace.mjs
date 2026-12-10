@@ -2848,7 +2848,13 @@ async function openContext(link, variantId) {
     setReview(false)
     clearFocusedSection()
     if (link.unavailable) {
-      message('This comparison page is outside the flow map.')
+      if (data.frames.length && (link.expanded || !link.isComparison)) {
+        if (!expanded) toggleView()
+        if (location.hash) history.replaceState(null, '', location.pathname + location.search + '#context=1&view=canvas')
+        message('The screen in this URL is no longer in this map — showing the canvas instead.')
+      } else {
+        message('This comparison page is outside the flow map.')
+      }
       return
     }
     const opened = await activate(link.frame)

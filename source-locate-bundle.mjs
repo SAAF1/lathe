@@ -100,7 +100,8 @@ export function createBundleReader({ origin, fetchImpl = fetch, cache, limits = 
     let payload
     try { payload = JSON.parse(json) } catch { throw locateError('unreadable-source-map') }
     if (!Array.isArray(payload?.sources) || typeof payload.mappings !== 'string') throw locateError('unreadable-source-map')
-    const map = { map: new SourceMap(payload), columnAccurate: mappingsHaveColumns(payload.mappings) }
+    const sourceRoot = typeof payload.sourceRoot === 'string' ? payload.sourceRoot : ''
+    const map = { map: new SourceMap(payload), columnAccurate: mappingsHaveColumns(payload.mappings), sourceRoot }
     remember(cache.maps, key, map, json.length)
     return map
   }
@@ -125,7 +126,10 @@ export function createBundleReader({ origin, fetchImpl = fetch, cache, limits = 
   function mapped(map, line, column, scriptPath) {
     const entry = map.map.findEntry(line - 1, column - 1)
     if (!entry?.originalSource || entry.generatedLine !== line - 1) return null
-    return { source: normalizeSource(entry.originalSource, scriptPath), line: entry.originalLine + 1,
+    const raw = map.sourceRoot && !entry.originalSource.startsWith('/') && !/^[a-z][a-z0-9+.-]*:/i.test(entry.originalSource)
+      ? map.sourceRoot.replace(/\/?$/, '/') + entry.originalSource
+      : entry.originalSource
+    return { source: normalizeSource(raw, scriptPath), line: entry.originalLine + 1,
       column: entry.originalColumn + 1, columnAccurate: map.columnAccurate }
   }
 

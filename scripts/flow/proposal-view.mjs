@@ -14,7 +14,7 @@ export function proposalEntry(data, query) {
   if (!data.comparison && !id) return null
   if (!id && !page) return null
   const frame = resolveProposalFrame(data.frames, id, page, location.origin)
-  if (!frame) return { unavailable: true }
+  if (!frame) return { unavailable: true, expanded: params.get('view') === 'canvas', isComparison: Boolean(data.comparison) }
   return { frame: { ...frame, route: page || frame.route }, expanded: params.get('view') === 'canvas' }
 }
 

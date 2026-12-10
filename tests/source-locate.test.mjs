@@ -283,3 +283,58 @@ test('P1-B: an inner host element inside a library component refuses instead of 
   const root = await locator.locate(binding, request([hostFiber, buttonCall]))
   assert.deepEqual([root.located, root.tag, root.hop], [true, 'AppButton', 1])
 })
+
+test('Parcel 2.13 React 19 bundles resolve /__parcel_source_root/ maps under a subpath and fall back to source maps above maxParseBytes', async t => {
+  const ws = await workspace({ 'src/Page.tsx': page, 'src/ui.tsx': 'export const Button = () => null\n' })
+  t.after(ws.cleanup)
+  const first = site('<AppButton variant="text"', 0)
+  const second = site('<AppButton variant="text"', 1)
+  // Shape emitted by Parcel 2.13 dev server: parcelRequire wrapper, inline relative fileName in jsxDEV,
+  // and an external source map with sourceRoot "/__parcel_source_root/".
+  const parcelBundle = `parcelRequire94c2({"lib":[function(require,module,exports){
+function Button(p) { return (0, _jsxDevRuntime.jsxDEV)("button", { children: p.children }, void 0, false, { fileName: "node_modules/ui-lib/index.js", lineNumber: 2, columnNumber: 10 }, this); }
+},{}],"app":[function(require,module,exports){
+function Page() {
+  return (0, _jsxDevRuntime.jsxDEV)("main", { children: [
+    /*#__PURE__*/ (0, _jsxDevRuntime.jsxDEV)((0, _ui.Button), { variant: "text", children: "Export" }, void 0, false, { fileName: "src/Page.tsx", lineNumber: ${first.line}, columnNumber: ${first.column} }, this),
+    /*#__PURE__*/ (0, _jsxDevRuntime.jsxDEV)((0, _ui.Button), { variant: "text", children: "Export" }, void 0, false, { fileName: "src/Page.tsx", lineNumber: ${second.line}, columnNumber: ${second.column} }, this)
+  ] }, void 0, true, { fileName: "src/Page.tsx", lineNumber: 3, columnNumber: 5 }, this);
+}
+},{}]},["app"],"app","parcelRequire94c2")
+//# sourceMappingURL=index.2d3ace14.js.map
+`
+  const libPos = position(parcelBundle, 'jsxDEV)("button"')
+  const secondPos = position(parcelBundle, 'jsxDEV)((0, _ui.Button)', 1)
+  const appMap = sourceMap('src/Page.tsx', [{ ...secondPos, sourceLine: second.line, sourceColumn: second.column }])
+  const libMap = sourceMap('node_modules/ui-lib/index.js', [{ ...libPos, sourceLine: 2, sourceColumn: 10 }])
+  const parcelMap = { ...appMap, sourceRoot: '/__parcel_source_root/' }
+  const vendorMap = { ...libMap, sourceRoot: '/__parcel_source_root/' }
+  const server = await bundleServer({
+    '/ui/index.2d3ace14.js': parcelBundle,
+    '/ui/index.2d3ace14.js.map': JSON.stringify(parcelMap),
+    '/ui/vendor.2d3ace14.js': parcelBundle.replace('index.2d3ace14.js.map', 'vendor.2d3ace14.js.map'),
+    '/ui/vendor.2d3ace14.js.map': JSON.stringify(vendorMap),
+  })
+  t.after(server.close)
+  const binding = { origin: server.origin, source: ws.root }
+  const fibers = [
+    { tag: 5, names: ['button'], props: {}, frame: { fn: 'Button', url: '/ui/vendor.2d3ace14.js', ...libPos } },
+    buttonFiber({ variant: 'text', children: 'Export' }, { fn: 'Page', url: '/ui/index.2d3ace14.js', ...secondPos }),
+  ]
+  const located = await createSourceLocator().locate(binding, request(fibers, ['/ui/index.2d3ace14.js']))
+  assert.deepEqual([located.located, located.sourcePath, located.line, located.column, located.mode, located.hop, located.ambiguous],
+    [true, 'src/Page.tsx', second.line, second.column, 'jsxdev-literal', 1, false])
+
+  // Above maxParseBytes (typical large MUI Parcel bundle), column-accurate Parcel source maps still pinpoint the exact call site.
+  const padded = '// ' + 'x'.repeat(bundleLimits.maxParseBytes + 1024) + '\n'
+  const tail = parcelBundle.lastIndexOf('\n//# sourceMappingURL=')
+  const bigServer = await bundleServer({
+    '/ui/big.js': parcelBundle.slice(0, tail) + '\n' + padded + parcelBundle.slice(tail).replace('index.2d3ace14.js.map', 'big.js.map'),
+    '/ui/big.js.map': JSON.stringify(parcelMap),
+  })
+  t.after(bigServer.close)
+  const big = await createSourceLocator().locate({ origin: bigServer.origin, source: ws.root },
+    request([buttonFiber({ variant: 'text', children: 'Export' }, { fn: 'Page', url: '/ui/big.js', ...secondPos })], ['/ui/big.js']))
+  assert.deepEqual([big.located, big.sourcePath, big.line, big.column, big.mode, big.ambiguous],
+    [true, 'src/Page.tsx', second.line, second.column, 'source-map', false])
+})

@@ -133,4 +133,11 @@ test('pages that render only inside open shadow roots capture promptly and reope
   assert.equal(await shadowHeading(), 'Home page')
   const notice = page.locator('#notice')
   assert.ok(await notice.isHidden() || !/Could not reopen/.test(await notice.innerText()), 'the live screen reopened without an error')
+
+  // Reloading a tab whose URL still points at a removed frame ID opens the Canvas instead of a blank screen.
+  await page.goto(origin + '/__inspector-flow/#context=1&frame=stale-removed-frame&view=canvas')
+  await page.locator('body[data-workspace-ready][data-expanded]').waitFor({ timeout: 8000 })
+  assert.equal(await page.locator('.flow-frame').count(), bases.length)
+  assert.match(await notice.innerText(), /no longer in this map/)
+  assert.ok(!page.url().includes('stale-removed-frame'), 'stale frame ID is cleaned from the URL hash')
 })
