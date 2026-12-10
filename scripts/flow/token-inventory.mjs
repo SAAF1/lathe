@@ -5,6 +5,7 @@ import { cssTokens, cssVariables } from './token-css.mjs'
 import { muiThemes } from './token-mui.mjs'
 import { inspectProject } from './token-project.mjs'
 import { configTokens } from './token-tailwind-config.mjs'
+import { addReferencedThemeColors, tailwindThemeColors, usesTailwindImport } from './token-tailwind-theme.mjs'
 import { themeReader } from './token-theme-ast.mjs'
 
 export function detectStyling(repoRoot) {
@@ -16,6 +17,8 @@ export function detectStyling(repoRoot) {
 export function scanTokens(repoRoot, { allowedList, readRoot } = {}) {
   const project = inspectProject(repoRoot, readRoot)
   const reader = themeReader(project), variables = cssVariables(project)
+  // `@import "tailwindcss"` brings the built-in palette; only the colors the app's tokens reference are added.
+  if (usesTailwindImport(project)) addReferencedThemeColors(variables, tailwindThemeColors(project.root, project.workspace))
   const mui = project.styling.mui ? muiThemes(project, reader) : { themes: [], ramps: [], tokens: [], modes: [] }
   const config = project.styling.tailwind?.major === 3 ? configTokens(project, reader, variables) : []
   const tokens = []

@@ -700,3 +700,85 @@ test('app feature components are hidden by default when a UI kit exists and appe
     assert.equal(await board('src/components').count(), 0)
   } finally { await h.close() }
 })
+
+test('live specimen frames mount only near the view, stay under the cap, and keep their size when unloaded', async t => {
+  const { dir, save } = await tempDir(t)
+  const names = Array.from({ length: 24 }, (_, index) => 'Part' + String(index).padStart(2, '0'))
+  for (const name of names) await save('app/src/components/ui/' + name.toLowerCase() + '.tsx', `export const ${name} = () => <span />`)
+  await save('app/pages/Home.tsx', names.map(name => `import { ${name} } from '../src/components/ui/${name.toLowerCase()}'`).join('\n') +
+    '\nexport const Home = () => <>' + names.map(name => `<${name} />`).join('') + '</>')
+  await save('canvas/canvas-project.json', '{"version":1}')
+  const api = createReviewApi(join(dir, 'canvas'), async () => [], join(dir, 'app'), {
+    attachPreviews: async sheet => {
+      for (const item of sheet.sections.flatMap(section => section.items)) {
+        if (item.type === 'component') item.preview = { source: 'vite', frames: [{ label: item.name + ' states', url: '/specimen' }] }
+      }
+      return sheet
+    },
+  })
+  const h = await createHarness({ canvas: true, dock: true, designSystemApi: api, flowPages: { '/specimen': { body: `<p>Specimen</p><script>
+    parent.postMessage({ type: 'inspector-specimen-size', frameKey: location.hash.split('li-frame=')[1], width: 300, height: 200 }, '*')</script>` } } })
+  try {
+    await h.page.setViewportSize({ width: 1500, height: 960 })
+    await h.open()
+    await h.page.locator('#workspace-sidebar').getByRole('button', { name: 'Variables', exact: true }).click()
+    const sheet = h.page.locator('#design-system-sheet')
+    await sheet.locator('.ds-board').first().waitFor()
+    await sheet.getByRole('button', { name: 'Grid view' }).click()
+    const stage = sheet.locator('.ds-stage')
+    const card = name => sheet.locator('.ds-frame', { has: h.page.getByRole('button', { name: 'Open feedback for ' + name, exact: true }) })
+    const settled = () => h.page.waitForFunction(() => {
+      const live = [...document.querySelector('#design-system-sheet').shadowRoot.querySelectorAll('.ds-preview-iframe')]
+      return live.length && live.every(frame => frame.dataset.measured)
+    })
+    const liveCount = () => sheet.locator('.ds-preview-iframe').count()
+    await card(names[0]).locator('.ds-preview-iframe[data-measured]').waitFor()
+    await settled()
+    const sizes = () => sheet.locator('.ds-frame').evaluateAll(nodes => nodes.map(node => {
+      const box = node.getBoundingClientRect()
+      return [box.width, box.height]
+    }))
+    const measured = await sizes()
+    assert.ok(await liveCount() <= 8, 'Only cards near the view load their live frame')
+    assert.ok(await sheet.locator('.ds-preview-frame[data-placeholder]').count() >= 8, 'Far cards hold a placeholder')
+
+    // Scrolling to the end loads the far cards and unloads earlier ones, which keep their measured size.
+    await stage.evaluate(node => { node.scrollTop = node.scrollHeight })
+    await card(names.at(-1)).locator('.ds-preview-iframe[data-measured]').waitFor()
+    await settled()
+    assert.ok(await liveCount() <= 8, 'The live frame count stays under the cap')
+    const unloaded = sheet.locator('.ds-frame:has(.ds-preview-frame[data-placeholder][style*="height: 200px"])').first()
+    assert.deepEqual(await unloaded.locator('.ds-preview-frame').evaluate(node => [node.style.width, node.style.height]), ['300px', '200px'])
+    const index = await unloaded.evaluate(node => [...node.getRootNode().querySelectorAll('.ds-frame')].indexOf(node))
+    assert.deepEqual((await sizes())[index], measured[index], 'An unloaded card keeps its size')
+
+    // Scrolling back reloads it in the same place.
+    const before = await unloaded.evaluate(node => [node.offsetTop, node.offsetLeft, node.offsetWidth, node.offsetHeight])
+    const name = await unloaded.locator('.ds-card-title').first().textContent()
+    await unloaded.evaluate(node => node.scrollIntoView({ block: 'center' }))
+    const reloaded = card(name)
+    await reloaded.locator('.ds-preview-iframe[data-measured]').waitFor()
+    assert.deepEqual(await reloaded.evaluate(node => [node.offsetTop, node.offsetLeft, node.offsetWidth, node.offsetHeight]), before)
+    assert.ok(await liveCount() <= 8)
+
+    // Canvas pan reaches frames through the camera transform too.
+    await sheet.getByRole('button', { name: 'Canvas view' }).click()
+    const far = await sheet.locator('.ds-frame:has(.ds-preview-frame[data-placeholder])').last().locator('.ds-card-title').first().textContent()
+    const target = card(far)
+    assert.equal(await target.locator('.ds-preview-iframe').count(), 0)
+    const box = await target.boundingBox(), view = await stage.boundingBox()
+    await h.page.mouse.move(view.x + view.width / 2, view.y + view.height / 2)
+    await h.page.mouse.wheel(box.x - view.x - 100, box.y - view.y - 100)
+    await target.locator('.ds-preview-iframe').waitFor()
+    // Past the cap, every loaded frame is one in (or within 250px of) the visible canvas.
+    await h.page.waitForFunction(() => {
+      const root = document.querySelector('#design-system-sheet').shadowRoot
+      const view = root.querySelector('.ds-stage').getBoundingClientRect()
+      const live = [...root.querySelectorAll('.ds-preview-iframe')]
+      return live.length <= 8 || live.every(frame => {
+        const box = frame.parentNode.getBoundingClientRect()
+        return box.bottom >= view.top - 250 && box.top <= view.bottom + 250 && box.right >= view.left - 250 && box.left <= view.right + 250
+      })
+    }, null, { timeout: 5000 })
+  } finally { await h.close() }
+})

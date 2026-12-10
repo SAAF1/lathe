@@ -627,10 +627,34 @@
   }
   function overlayFor(node) {
     const overlay = node?.closest('[role=menu], [role=dialog], [role=alertdialog], [role=listbox], dialog[open], :popover-open')
-    // The workspace panel sits outside the app document and its dialog focus trap.
-    return isCanvasExpanded && overlay?.matches('[role=dialog]')
+    // The workspace panel sits outside the app document, its dialog focus trap, and its menu's outside-press handling.
+    return isCanvasExpanded && overlay?.matches('[role=dialog], [role=alertdialog], [role=listbox], [role=menu]')
       ? null : overlay
   }
+  // Focusing the separate Canvas panel blurs the app frame, and menus close on that blur.
+  // Keep a visible menu open while its own item is selected when focus leaves the frame;
+  // ordinary clicks inside the app and Escape still dismiss even focus-only menus.
+  // Capture listeners on window precede document/root listeners used by React, Radix, and Base UI.
+  let appPointerDown = false, pinnedMenu = null
+  window.addEventListener('pointerdown', event => {
+    appPointerDown = !(event.metaKey || event.ctrlKey || host.contains(event.target))
+    if (appPointerDown && pinnedMenu && !pinnedMenu.contains(event.target)) {
+      const menu = pinnedMenu
+      pinnedMenu = null
+      if (menu.isConnected && !menu.contains(document.activeElement)) {
+        menu.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+      }
+    }
+  }, true)
+  for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { appPointerDown = false }, true)
+  function keepSelectedMenuOpen(event) {
+    if (appPointerDown || event.relatedTarget || host.ownerDocument === document || !isCanvasExpanded) return
+    const menu = selection.current?.isConnected && selection.current.closest('[role=listbox], [role=menu]')
+    if (!menu || !menu.getClientRects().length) return
+    pinnedMenu = menu
+    event.stopImmediatePropagation()
+  }
+  for (const type of ['blur', 'focusout']) window.addEventListener(type, keepSelectedMenuOpen, true)
   function renderActions() {
     const pageActionsUnavailable = busy || loadingRoute
     const writesUnavailable = pageActionsUnavailable || journalRevision === null

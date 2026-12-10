@@ -70,8 +70,26 @@
   ui.isSvgElement = (node, doc = document) => Boolean(
     node && node.nodeType === 1 && node.ownerDocument === doc && node.namespaceURI === 'http://www.w3.org/2000/svg',
   )
+  // Open menus often add an empty transparent full-viewport shield to catch outside presses.
+  // Command-click looks through only that bare shield while an overlay is open, never a layout wrapper or dialog.
+  const overlaySelector = 'dialog[open], [role=dialog], [role=alertdialog], [role=menu], [role=listbox], :popover-open'
+  const transparent = color => /^transparent$|^rgba\(.*,\s*0\)$|\/\s*0\)$/.test(color)
+  ui.isClickCatcher = (node, doc = document) => {
+    if (!ui.isHtmlElement(node, doc) || node === doc.body || node === doc.documentElement) return false
+    if (node.childElementCount > 0 || node.matches('dialog, [role=dialog], [role=alertdialog], [role=menu], [role=listbox]')) return false
+    if (!doc.querySelector(overlaySelector)) return false
+    const view = doc.defaultView
+    const box = node.getBoundingClientRect()
+    if (box.width < view.innerWidth * .8 || box.height < view.innerHeight * .8) return false
+    const style = view.getComputedStyle(node)
+    if (style.position !== 'fixed' && style.position !== 'absolute') return false
+    if (!transparent(style.backgroundColor) || style.backgroundImage !== 'none' || style.boxShadow !== 'none') return false
+    if (['Top', 'Right', 'Bottom', 'Left'].some(side => parseFloat(style['border' + side + 'Width']) > 0 &&
+      style['border' + side + 'Style'] !== 'none' && !transparent(style['border' + side + 'Color']))) return false
+    return style.opacity === '0' || ![...node.childNodes].some(child => child.nodeType === 3 && child.data.trim())
+  }
   ui.pointedElement = (doc, { x, y }, host) => {
-    let node = doc.elementFromPoint(x, y)
+    let node = doc.elementsFromPoint(x, y).find(candidate => candidate === host || !ui.isClickCatcher(candidate, doc)) ?? null
     if (node === host) return null
     while (node?.shadowRoot) {
       const inner = node.shadowRoot.elementFromPoint(x, y)

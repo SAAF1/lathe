@@ -146,7 +146,8 @@ function addDecl(map, name, value) {
 
 function isColorLiteral(value) {
   const v = value.trim()
-  return hexColor.test(v) || colorFunc.test(v) || namedColors.has(v.toLowerCase())
+  // Tailwind v4's --alpha(color / 10%) is a color expression, compiled to color-mix().
+  return hexColor.test(v) || colorFunc.test(v) || /^--alpha\(/.test(v) || namedColors.has(v.toLowerCase())
 }
 
 function parseVarRef(value) {
@@ -220,7 +221,7 @@ export function extractCssTokens(css) {
       if (scope === null && themeAtRule.test(prelude)) {
         record(themeDecls, block.declarations)
         walk(block.children, 'theme')
-      } else if (isRootSelector(prelude)) {
+      } else if (isRootSelector(prelude) || (scope === null && /^@variant\s+(?:light|dark)$/i.test(prelude))) {
         record(rootDecls, block.declarations)
         walk(block.children, 'root')
       } else if (wrapperAtRule.test(prelude)) {

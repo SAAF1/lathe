@@ -257,7 +257,7 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
     // New boards go in before the old ones leave, so live previews move without reloading.
     const old = [...boards.children]
     boards.append(...next)
-    placePreviews(boards, dock)
+    placePreviews(boards, dock, { scrollRoot: stage })
     for (const node of old) node.remove()
     // Shelf widths change only with the visible frames, never with a verdict or a selection.
     const signature = JSON.stringify(model.map(board => [board.id, board.subsections.map(sub => [sub.id, (sub.frames ?? sub.tokens).map(entry => entry.id)])]))

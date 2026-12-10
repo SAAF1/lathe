@@ -11,6 +11,15 @@ let activeDock = null
 // Same-origin pages that size themselves and accept Command-click inspection: Vite specimens and the
 // generated component sheet (#lathe-component=<Name>), which loads through Proxy-Canvas on this origin.
 const liveSources = new Set(['vite', 'components'])
+// Live frames mount only near the visible stage; above this total cap, off-screen frames unload back to sized placeholders.
+export const MAX_LIVE_IFRAMES = 8
+const nearMargin = '250px'
+const visibleKeys = new Set()
+const lastSeen = new Map()
+const slotByKey = new Map()
+let seenClock = 0
+let observer = null
+let observerRoot
 const frameUrl = (url, source, key) => source === 'vite' ? url + '#li-frame=' + key : source === 'components' ? url + '&li-frame=' + key : url
 
 export const provenance = { storybook: 'Storybook', components: 'Component sheet', vite: 'Vite live', capture: 'In-app photo', none: 'No preview' }
@@ -123,7 +132,8 @@ function previewFrame(slot, source) {
   if (frame) return frame
   frame = ui.element('iframe', 'ds-preview-iframe')
   frame.title = 'Preview of ' + slot.dataset.previewLabel
-  frame.loading = 'lazy'
+  // Live frames mount only near the view (placePreviews), so they load at once; Storybook frames stay browser-lazy.
+  if (!liveSources.has(source)) frame.loading = 'lazy'
   frame.referrerPolicy = 'no-referrer'
   frame.setAttribute('sandbox', 'allow-scripts allow-same-origin')
   frame.dataset.frameKey = String(++nextKey)
@@ -155,17 +165,90 @@ function previewFrame(slot, source) {
   return frame
 }
 
+function place(slot, frame) {
+  delete slot.dataset.placeholder
+  slot.style.width = slot.style.height = ''
+  if (frame.parentNode === slot) return
+  try {
+    if (frame.isConnected && typeof slot.moveBefore === 'function') { slot.moveBefore(frame, null); return }
+  } catch { /* Fall back to a plain insert. */ }
+  slot.append(frame)
+}
+
+// An unmounted live slot keeps the size its frame last had (or the default frame size), so the
+// card never shifts when a frame mounts or is unloaded.
+function holdPlace(slot, frame) {
+  slot.dataset.placeholder = 'true'
+  slot.style.width = frame?.style.width ?? ''
+  slot.style.height = frame?.style.height ?? ''
+}
+
+function unload(frame) {
+  const slot = frame.parentNode
+  if (slot) holdPlace(slot, frame)
+  if (slot && frame.offsetWidth) {
+    slot.style.width = frame.offsetWidth + 'px'
+    slot.style.height = frame.offsetHeight + 'px'
+  }
+  frame.remove()
+  delete frame.dataset.measured
+}
+
+// Unloads the least recently seen off-screen live frames past the cap. Visible frames and a frame
+// with an open specimen Inspector always stay.
+function enforceCap() {
+  const live = [...frames].filter(([, frame]) => frame.isConnected && liveSources.has(frame.dataset.previewSource))
+  const excess = live.length - MAX_LIVE_IFRAMES
+  if (excess <= 0) return
+  live.filter(([key, frame]) => !visibleKeys.has(key) && !frame._specimenHost && !frame._mountingInspector)
+    .sort(([a], [b]) => (lastSeen.get(a) ?? 0) - (lastSeen.get(b) ?? 0))
+    .slice(0, excess).forEach(([, frame]) => unload(frame))
+}
+
+function onIntersect(entries) {
+  for (const entry of entries) {
+    const slot = entry.target, key = slot.dataset.previewKey
+    if (slotByKey.get(key) !== slot) continue
+    lastSeen.set(key, ++seenClock)
+    if (!entry.isIntersecting) { visibleKeys.delete(key); continue }
+    visibleKeys.add(key)
+    place(slot, previewFrame(slot, slot.closest('[data-preview-source]')?.dataset.previewSource))
+  }
+  enforceCap()
+}
+
+// IntersectionObserver measures transformed rects, so Canvas pan and zoom count as well as Grid scrolling.
+function nearObserver(scrollRoot) {
+  if (observer && observerRoot === scrollRoot) return observer
+  observer?.disconnect()
+  observerRoot = scrollRoot
+  observer = new IntersectionObserver(onIntersect, { root: scrollRoot, rootMargin: nearMargin })
+  return observer
+}
+
 // Fills preview slots under root. While old and new boards are both attached, moveBefore keeps
-// each live iframe loaded; browsers without it reload the frame instead.
-export function placePreviews(root, dock) {
+// each live iframe loaded; browsers without it reload the frame instead. Storybook frames load at
+// once; live frames wait until their slot comes near scrollRoot's visible area.
+export function placePreviews(root, dock, { scrollRoot = null } = {}) {
   if (dock) activeDock = dock
+  const near = nearObserver(scrollRoot)
+  for (const [key, slot] of slotByKey) {
+    if (slot.isConnected) continue
+    near.unobserve(slot)
+    slotByKey.delete(key)
+    visibleKeys.delete(key)
+  }
   for (const slot of root.querySelectorAll('.ds-preview-frame')) {
-    const frame = previewFrame(slot, slot.closest('[data-preview-source]')?.dataset.previewSource)
-    if (frame.parentNode === slot) continue
-    try {
-      if (frame.isConnected && typeof slot.moveBefore === 'function') { slot.moveBefore(frame, null); continue }
-    } catch { /* Fall back to a plain insert. */ }
-    slot.append(frame)
+    const source = slot.closest('[data-preview-source]')?.dataset.previewSource
+    if (!liveSources.has(source)) { place(slot, previewFrame(slot, source)); continue }
+    const key = slot.dataset.previewKey
+    const old = slotByKey.get(key)
+    if (old && old !== slot) near.unobserve(old)
+    slotByKey.set(key, slot)
+    const frame = frames.get(key)
+    if (frame?.isConnected) place(slot, frame)
+    else holdPlace(slot, frame)
+    near.observe(slot)
   }
 }
 

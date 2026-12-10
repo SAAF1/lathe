@@ -202,6 +202,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .ds-preview-frame { width: fit-content; border-radius: 8px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--li-border); }
 .ds-preview-frame[hidden], .ds-preview[hidden] { display: none; }
 .ds-preview-iframe { display: block; height: 120px; border: 0; background: transparent; }
+/* An unloaded live frame keeps its last size (inline) or the default frame size until it comes into view. */
+.ds-preview-frame[data-placeholder] { width: 256px; height: 120px; background: var(--ds-sub); }
 /* On the canvas, drags and wheels over a preview pan the sheet; Grid view lets people use the preview. */
 .ds-stage[data-mode="canvas"] .ds-preview-iframe { pointer-events: none; }
 .ds-preview-caption { margin: 0; color: var(--li-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 256px; }

@@ -33,19 +33,27 @@ export function groupColors(items, knownModes = []) {
 }
 
 // Resolved CSS colors (hex, oklch, rgb with alpha) as "#rrggbb" or "#rrggbb / 10%", read back from a 1px canvas.
+// CSS.supports accepts any var() and a canvas silently keeps its previous fill for values it cannot parse, so an
+// unresolved token would otherwise inherit the last painted swatch. Such values return null and stay unresolved.
 const hexes = new Map()
 let paint
+const canvasAccepts = value => ['#010203', '#040506'].some(sentinel => {
+  paint.fillStyle = sentinel
+  paint.fillStyle = value
+  return paint.fillStyle !== sentinel
+})
 export function hexOf(value) {
   if (!value) return null
   if (hexes.has(value)) return hexes.get(value)
   let hex = null
-  if (globalThis.CSS?.supports('color', value)) {
+  if (!/var\(|--alpha\(/.test(value) && globalThis.CSS?.supports('color', value)) {
     paint ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true })
-    paint.clearRect(0, 0, 1, 1)
-    paint.fillStyle = value
-    paint.fillRect(0, 0, 1, 1)
-    const [r, g, b, a] = paint.getImageData(0, 0, 1, 1).data
-    hex = '#' + [r, g, b].map(n => n.toString(16).padStart(2, '0')).join('') + (a < 255 ? ' / ' + Math.round(a / 2.55) + '%' : '')
+    if (canvasAccepts(value)) {
+      paint.clearRect(0, 0, 1, 1)
+      paint.fillRect(0, 0, 1, 1)
+      const [r, g, b, a] = paint.getImageData(0, 0, 1, 1).data
+      hex = '#' + [r, g, b].map(n => n.toString(16).padStart(2, '0')).join('') + (a < 255 ? ' / ' + Math.round(a / 2.55) + '%' : '')
+    }
   }
   hexes.set(value, hex)
   return hex
@@ -141,8 +149,10 @@ function modeCard(mode, tokens, nameOf, ctx) {
     swatch.style.background = row.value
     const text = ui.element('span', 'ds-base-text')
     const raw = row.hex && row.value.trim().toLowerCase() !== row.hex ? row.value : null
+    // A value the sheet cannot compute (a var() to an unknown variable) keeps its own row, marked Unresolved.
+    if (!row.hex && !row.name) line.dataset.unresolved = ''
     text.append(ui.element('span', 'ds-base-name', row.name ?? row.hex ?? row.value),
-      ui.element('span', 'ds-base-value', row.name ? row.hex ?? row.value : raw ?? ''))
+      ui.element('span', 'ds-base-value', row.name ? row.hex ?? row.value : raw ?? (row.hex ? '' : 'Unresolved')))
     text.title = row.value
     base.append(swatch, text)
     const pills = ui.element('div', 'ds-semantic-pills')

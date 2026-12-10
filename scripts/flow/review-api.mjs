@@ -1,4 +1,6 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import { photoRoute, readPhotoFile } from './component-photo-files.mjs'
 import { createComponentPreviews } from './design-system-previews.mjs'
 import { lazyReviewContext } from './review-context-summary.mjs'
@@ -45,11 +47,47 @@ function sameOriginJson(request, origin) {
   return request.headers.origin === origin && request.headers['content-type']?.split(';')[0].trim() === 'application/json'
 }
 
+// Skips the same generated and dependency folders the component scan skips (component-usage.mjs).
+const unscannedDirs = new Set(['node_modules', 'dist', 'build', '.next', '.git', 'coverage'])
+
+// A cheap stat-only fingerprint of the app's sources: any added, removed, renamed or edited file
+// (or a changed node_modules folder after an install) changes it. No watcher, so nothing keeps Node alive.
+export function sourceFingerprint(appRoot) {
+  const hash = createHash('sha1')
+  const stamp = (path, stat) => hash.update(path + '\0' + stat.mtimeMs + '\0' + stat.size + '\n')
+  try { stamp('node_modules', statSync(join(appRoot, 'node_modules'))) } catch { /* No installed packages. */ }
+  const walk = dir => {
+    let entries
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) { if (!unscannedDirs.has(entry.name)) walk(path); continue }
+      try { stamp(path, statSync(path)) } catch { /* Removed while walking; the next read sees it. */ }
+    }
+  }
+  walk(appRoot)
+  return hash.digest('hex')
+}
+
 // attachPreviews (design-system-previews.mjs) adds live component previews to the sheet a client reads.
-export function createReviewApi(canvasDir, getRows = () => canvasVariants(canvasDir), appRoot, { attachPreviews = createComponentPreviews() } = {}) {
+// The source scan (buildSheet) is cached until the app's files change; verdicts and threads are re-read
+// from the canvas on every request, so a verdict or comment is never served stale.
+export function createReviewApi(canvasDir, getRows = () => canvasVariants(canvasDir), appRoot,
+  { attachPreviews = createComponentPreviews(), buildSheet = buildDesignSystemSheet } = {}) {
   const lazyContext = lazyReviewContext(canvasDir, getRows)
   const withPreviews = sheet => attachPreviews(sheet, canvasDir)
-  let cachedSheet = null
+  let scan = null // { fingerprint, sheet: Promise }
+  // Every request gets fresh copies of sections, items and families, so attachPreviews never edits the cached scan.
+  async function currentSheet() {
+    const fingerprint = sourceFingerprint(appRoot)
+    let current = scan
+    if (current?.fingerprint !== fingerprint) {
+      const next = current = scan = { fingerprint, sheet: Promise.resolve().then(() => buildSheet(canvasDir, appRoot)) }
+      next.sheet.catch(() => { if (scan === next) scan = null })
+    }
+    const sheet = refreshSheetVerdicts(canvasDir, await current.sheet)
+    return sheet.families ? { ...sheet, families: sheet.families.map(family => ({ ...family })) } : sheet
+  }
   return async function handleReviewApi(request, response, origin, route, url) {
     if (route.startsWith(photoRoute)) {
       if (request.method !== 'GET') return reply(response, 405, { ok: false, error: 'Method not allowed' })
@@ -66,24 +104,19 @@ export function createReviewApi(canvasDir, getRows = () => canvasVariants(canvas
       if (!appRoot) return reply(response, 404, { ok: false, error: 'No app directory for this canvas' })
       try {
         const payload = read ? null : await readJsonBody(request)
-        if (read) {
-          cachedSheet = await buildDesignSystemSheet(canvasDir, appRoot)
-          return reply(response, 200, { ok: true, value: await withPreviews(cachedSheet) })
-        }
-        const sheet = cachedSheet ?? (cachedSheet = await buildDesignSystemSheet(canvasDir, appRoot))
+        const sheet = await currentSheet()
+        if (read) return reply(response, 200, { ok: true, value: await withPreviews(sheet) })
         const section = sheet.sections.find(row => row.sourceGroup === payload?.targetId)
         const item = sheet.sections.some(row => row.items.some(i => i.id === payload?.targetId))
         if (route.endsWith('/comment')) {
           if (!item && !section) throw Error('Unknown feedback target')
           const thread = await addDesignSystemComment(canvasDir, payload)
-          cachedSheet = refreshSheetVerdicts(canvasDir, sheet)
           return reply(response, 200, { ok: true, value: thread })
         }
         if (payload?.targetType === 'section' ? !section : !item) throw Error('Unknown verdict target')
         if (section && payload.knownItems === undefined) payload.knownItems = section.items.map(i => i.id)
         await setDesignSystemVerdict(canvasDir, payload)
-        cachedSheet = refreshSheetVerdicts(canvasDir, sheet)
-        return reply(response, 200, { ok: true, value: await withPreviews(cachedSheet) })
+        return reply(response, 200, { ok: true, value: await withPreviews(refreshSheetVerdicts(canvasDir, sheet)) })
       } catch (error) {
         return reply(response, error.status ?? 400, { ok: false, error: error.message })
       }
