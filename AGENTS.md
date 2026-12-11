@@ -19,6 +19,8 @@ The UI uses classic scripts in Chrome's isolated world, ordered by worker.js. Mo
 
 Before committing to a new host or storage model, broad component integration, a live canvas lifecycle, or variation isolation, record the assumption, what reversing it would require, and the result of the smallest representative proof. Use the [stage checkpoints](docs/EVALUATION.md#architecture-checkpoints). Routine fixes and reversible prototypes can proceed directly.
 
+Before changing a default, refusal, or error path, grep docs/decisions/ for the file or reason code.
+
 ## Editing safety
 
 - Every property edit goes through the inspector's commit path. UI controls must never write styles directly to the inspected app.
