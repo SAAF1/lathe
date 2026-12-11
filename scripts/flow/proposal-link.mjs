@@ -1,5 +1,5 @@
 // EventSource sends the current link on every connection, including reconnects.
-export function watchProposalLink(updateComparison, updateOrigins, updateActivity, onDemand = false, knownVersion) {
+export function watchProposalLink(updateComparison, updateOrigins, updateActivity, onDemand = false, knownVersion, onReviewUpdate) {
   let stream
   function connect() {
     let path = './proposal-events'
@@ -16,6 +16,7 @@ export function watchProposalLink(updateComparison, updateOrigins, updateActivit
     })
     stream.addEventListener('preview-origins', event => updateOrigins(JSON.parse(event.data)))
     if (updateActivity) stream.addEventListener('activity', event => updateActivity(JSON.parse(event.data)))
+    if (onReviewUpdate) stream.addEventListener('review-updated', () => onReviewUpdate())
     stream.onmessage = event => updateComparison(JSON.parse(event.data))
   }
   connect()

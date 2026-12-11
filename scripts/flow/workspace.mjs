@@ -2765,6 +2765,7 @@ if (document.body.hasAttribute('data-canvas-editor')) {
     onHover: key => sidebar?.hoverSketch(key), sketchesPromise,
     onToggleAnnotations: () => review.toggleAnnotations(),
     onScreenToolPointerDown: (tool, event) => canvasMarks?.handleToolPointerDown(tool, event) ?? false,
+    onToolChange: tool => { if (tool) review.setActiveMark(null) },
     getActiveFilter: () => focusedSection?.key ?? null,
     getNextCallsign: () => review.store.nextCallsign(),
     onSelectionChange: has => {
@@ -2855,7 +2856,15 @@ if (data.proposalEvents && comparison?.role !== 'proposal') {
     data.variants = variants
     layoutVariantSections = undefined
     refreshVariants()
-  }, data.previewOrigins === 'on-demand', data.activityVersion)
+  }, data.previewOrigins === 'on-demand', data.activityVersion, refreshReviewWhenIdle)
+}
+// Voice notes arrive in the background; wait out an in-progress drag or text
+// draft so a refresh never tears it down.
+let reviewRefreshTimer
+function refreshReviewWhenIdle() {
+  clearTimeout(reviewRefreshTimer)
+  if (canvasMarks?.hasDraft() || review.hasDraft()) reviewRefreshTimer = setTimeout(refreshReviewWhenIdle, 1000)
+  else void review.refreshContext()
 }
 if (data.capturing) {
   // Streamed capture: flip "Capturing…" cards to pictures in place, no reload or board rebuild.

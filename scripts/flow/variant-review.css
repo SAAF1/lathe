@@ -148,6 +148,9 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 
 /* Pixel-exact image-bounds mark overlay */
 .variant-review[data-mark-mode] .variant-review-preview { cursor: crosshair; user-select: none; }
+:is(.variant-review[data-mark-mode], #viewport[data-sketch-tool]) :is(.variant-review-box, .variant-review-mark-tag, .vr-vector-mark, .vr-vector-hit, .vr-text-mark, .vr-reaction-strip) {
+  pointer-events: none;
+}
 .variant-review[data-mark-tool="text"] .variant-review-preview { cursor: text; }
 .variant-review-marks { position: absolute; pointer-events: none; z-index: 3; }
 

@@ -12,6 +12,7 @@ import * as catalog from '../scripts/flow/canvas.mjs'
 import { createReviewApi } from '../scripts/flow/review-api.mjs'
 import { MARKS_LIMITS } from '../scripts/flow/variant-marks-io.mjs'
 import { createReviewStore } from '../scripts/flow/variant-review-store.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'lean-canvas-'))

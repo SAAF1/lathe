@@ -35,7 +35,7 @@ async function makeThumbnail({ blob, width, height }) {
 
 export function connectSketch({
   viewport, dock, background, getCamera, selectCanvas, onOutline, onHover, sketchesPromise,
-  onToggleAnnotations, onScreenToolPointerDown, getActiveFilter, getNextCallsign, onSelectionChange, onChange,
+  onToggleAnnotations, onScreenToolPointerDown, onToolChange, getActiveFilter, getNextCallsign, onSelectionChange, onChange,
 }) {
   const layer = document.createElement('div')
   layer.id = 'canvas-sketch'
@@ -596,6 +596,7 @@ export function connectSketch({
     if (tool) viewport.dataset.sketchTool = tool
     else delete viewport.dataset.sketchTool
     toolbar.setActive(tool)
+    onToolChange?.(tool)
   }
 
   function pointer(event) {

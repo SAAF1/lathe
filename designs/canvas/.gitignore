@@ -5,6 +5,8 @@ variants/*/marks.json
 variants/*/steps/*/marks.json
 /sections/
 /review-marks.jsonl
+/voice-capture-state.json
+/voice-transcripts/
 *.sqlite*
 variant-previews/
 variant-previews.json

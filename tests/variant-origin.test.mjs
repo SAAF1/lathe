@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { watchProposalLink } from '../scripts/flow/proposal-link.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 async function startHost(t, root, preview) {
   const reserved = createServer().listen(0, '127.0.0.1')

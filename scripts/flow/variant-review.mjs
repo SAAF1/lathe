@@ -149,6 +149,7 @@ export function createVariantReview(viewport, frames, {
   function setActiveTool(tool) {
     activeTool = editable && tool ? tool : null
     if (activeTool && !annotationsVisible) setAnnotationsVisible(true)
+    if (activeTool && activeMarkId) setActiveMark(null)
     bottomDock.setActiveTool(activeTool); element.toggleAttribute('data-mark-mode', Boolean(activeTool))
     if (activeTool) element.dataset.markTool = activeTool
     else { delete element.dataset.markTool; for (const overlay of overlays.values()) overlay.clearDraft() }
@@ -406,6 +407,7 @@ export function createVariantReview(viewport, frames, {
     get activeMarkId() { return activeMarkId },
     get visible() { return !element.hidden },
     refreshContext: refreshReviewContext,
+    hasDraft: () => [...overlays.values()].some(overlay => overlay.hasDraft()),
     focusVariant, setHoverVariant, setHoverMark, setActiveMark, setAnnotationsVisible,
     toggleAnnotations: () => setAnnotationsVisible(!annotationsVisible),
     openFloatingFeedback: () => feedbackRail.openFloating(),

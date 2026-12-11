@@ -7,6 +7,8 @@ import { addVariantComment, deleteVariantComment } from './variant-feedback.mjs'
 import {
   addVariantMark, deleteVariantMark, readReviewTrail, readVariantMarks, setVariantDisposition,
 } from './variant-marks.mjs'
+import { listVoiceTranscripts } from './prompt-decipher.mjs'
+import { drainPendingPrompts } from './prompt-watcher.mjs'
 
 function readStdin() {
   return new Promise((resolveStdin, rejectStdin) => {
@@ -145,7 +147,24 @@ export async function runContextCli(command, args, resolveCanvasDir) {
       const limit = options.has('--limit') ? Number(options.get('--limit')) : 50
       return readReviewTrail(directory, { since: options.get('--since'), limit })
     }
-    throw Error('Usage: canvas.mjs marks list|add|delete|comment|delete-comment|disposition|trail CANVAS_OR_APP ...')
+    if (subcommand === 'transcripts') {
+      const { positional, options } = parseFlags(rest, new Set(['--limit']))
+      if (positional.length) throw Error('Usage: canvas.mjs marks transcripts CANVAS_OR_APP [--limit N]')
+      const limit = options.has('--limit') ? Number(options.get('--limit')) : 20
+      return { transcripts: await listVoiceTranscripts(directory, { limit }) }
+    }
+    if (subcommand === 'ingest') {
+      const { positional, options } = parseFlags(rest, new Set(['--app']), new Set(['--dry-run', '--allow-ai']))
+      if (positional.length) throw Error('Usage: canvas.mjs marks ingest CANVAS_OR_APP [--app DIR] [--dry-run] [--allow-ai]')
+      const results = await drainPendingPrompts({
+        canvasDir: directory,
+        appRoot: options.get('--app') ?? target,
+        allowAi: Boolean(options.get('--allow-ai')) && process.env.INSPECTOR_NO_AI !== '1',
+        dryRun: Boolean(options.get('--dry-run')),
+      })
+      return { processed: results.length, results }
+    }
+    throw Error('Usage: canvas.mjs marks list|add|delete|comment|delete-comment|disposition|trail|transcripts|ingest CANVAS_OR_APP ...')
   }
 
   throw Error('Unknown command: ' + command)

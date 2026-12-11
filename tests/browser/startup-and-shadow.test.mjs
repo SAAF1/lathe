@@ -9,6 +9,7 @@ import test from 'node:test'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright'
 import { project } from '../../scripts/check-modules.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
 

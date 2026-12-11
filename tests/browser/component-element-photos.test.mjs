@@ -10,6 +10,7 @@ import test from 'node:test'
 import { promisify } from 'node:util'
 import { launchBrowser } from '../../scripts/flow/browser-launch.mjs'
 import { recaptureFrame } from '../../scripts/flow/recapture-frame.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 test('a mapped desktop photo survives projection into the sheet and opens its live source frame', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'inspector-photos-')))

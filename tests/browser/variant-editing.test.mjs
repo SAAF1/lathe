@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
 const canvas = (...args) => exec(process.execPath, ['scripts/flow/canvas.mjs', ...args])

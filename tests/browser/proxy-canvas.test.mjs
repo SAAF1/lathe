@@ -6,6 +6,7 @@ import { fixture, freePort } from './fixtures/proxy-project.mjs'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { launchBrowser } from '../../scripts/flow/browser-launch.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
 test('slot-in HTTP app opens two Canvas screens and a menu, shares edits across restart, and isolates port reuse', { timeout: 120000 }, async t => {

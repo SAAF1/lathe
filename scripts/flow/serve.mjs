@@ -5,6 +5,7 @@ import { createReviewApi, readJsonBody, reply } from './review-api.mjs'
 import { createComponentPreviews } from './design-system-previews.mjs'
 import { componentSheetSource } from './kitchen-sink.mjs'
 import { sketchAssetStore, sketchStore } from './sketch-store.mjs'
+import { startPromptWatcher } from './prompt-watcher.mjs'
 import { queueVariantCapture } from './variant-capture-queue.mjs'
 import { createServer } from 'node:http'
 import { readFile, realpath } from 'node:fs/promises'
@@ -68,8 +69,12 @@ const canvasId = mapRoot && createHash('sha256').update(mapRoot).digest('hex')
 let warnedLegacyRoutes = false
 const previewOriginSession = randomUUID()
 const activityListeners = new Set()
+const reviewUpdateListeners = new Set()
 function refreshOpenCanvases() {
   for (const notify of activityListeners) notify()
+}
+function notifyReviewUpdated() {
+  for (const notify of reviewUpdateListeners) notify()
 }
 const queueCapture = durableCanvas && process.env.INSPECTOR_SKIP_CAPTURE !== '1' && queueVariantCapture(mapRoot, refreshOpenCanvases)
 const mergeSavedFrames = durableCanvas && savedPreviewFrames(mapRoot, id => {
@@ -122,6 +127,14 @@ if (reviewApi) {
   // The first map and review requests share the canonical manifests. Prepare
   // the small membership index once, before advertising the listening server.
   await reviewRows().catch(() => {})
+  if (editor && process.env.INSPECTOR_SKIP_PROMPT_WATCH !== '1') {
+    startPromptWatcher({
+      canvasDir: mapRoot,
+      appRoot,
+      allowAi: !helperOptions.noAi,
+      onUpdated: notifyReviewUpdated,
+    })
+  }
 }
 
 async function comparisonForOriginal(origin) {
@@ -222,11 +235,16 @@ function streamProposalLink(origin, response, deferOrigins, knownVersion) {
     clearTimeout(activityTimer)
     activityTimer = setTimeout(publishActivity, 30)
   }
+  const publishReviewUpdate = () => {
+    if (!response.destroyed) response.write('event: review-updated\ndata: {}\n\n')
+  }
   watcher.on('error', () => response.end())
   activityListeners.add(scheduleActivity)
+  reviewUpdateListeners.add(publishReviewUpdate)
   watchVariants()
   response.on('close', () => {
     activityListeners.delete(scheduleActivity)
+    reviewUpdateListeners.delete(publishReviewUpdate)
     watcher.close()
     if (!reviewApi && !activityListeners.size) { variantsWatcher?.close(); variantsWatcher = null }
     clearTimeout(activityTimer)

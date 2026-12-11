@@ -9,6 +9,7 @@ import test from 'node:test'
 import { promisify } from 'node:util'
 import { project } from '../../scripts/check-modules.mjs'
 import { privateRepoState } from '../../scripts/flow/repo-config.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
 const script = name => join(project, 'scripts/flow', name)

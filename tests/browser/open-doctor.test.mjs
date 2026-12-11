@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { startupFailure } from '../../scripts/flow/open.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
 const cli = (name, ...args) => exec(process.execPath, ['scripts/flow/' + name + '.mjs', ...args], { timeout: 60000 })

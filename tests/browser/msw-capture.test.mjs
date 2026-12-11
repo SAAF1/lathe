@@ -14,6 +14,7 @@ import { privateRepoState } from '../../scripts/flow/repo-config.mjs'
 import { project } from '../../scripts/check-modules.mjs'
 import { createMswApp } from './fixtures/msw-app.mjs'
 import { freePort } from './fixtures/proxy-project.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
 const listen = async server => {

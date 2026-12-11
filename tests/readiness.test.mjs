@@ -10,6 +10,7 @@ import { configCommand } from '../scripts/flow/config-cli.mjs'
 import { formatReadiness, inspectReadiness } from '../scripts/flow/readiness.mjs'
 import { loginWallWarning } from '../scripts/flow/map-health.mjs'
 import { loadRepoConfig, privateRepoState } from '../scripts/flow/repo-config.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
 const node = (script, args, env) => exec(process.execPath, [join(project, 'scripts/flow', script), ...args], { env: { ...process.env, ...env }, timeout: 30000 })

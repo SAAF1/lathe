@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
 const repo = fileURLToPath(new URL('../../', import.meta.url))

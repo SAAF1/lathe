@@ -9,6 +9,7 @@ import { chromium } from 'playwright'
 import { setSectionOrientation } from '../../scripts/flow/section-docs.mjs'
 import { addVariantComment } from '../../scripts/flow/variant-feedback.mjs'
 import { addVariantMark } from '../../scripts/flow/variant-marks.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
 const serveScript = join(repoRoot, 'scripts/flow/serve.mjs')
@@ -137,6 +138,14 @@ test('Variant Review V4 supports Figma hotkeys, auto-saved Box/Arrow marks, nati
     await page.mouse.move(frameRect.x + frameRect.width * 0.85, frameRect.y + frameRect.height * 0.85)
     await page.mouse.up()
     await canvasFrameA.locator('.canvas-mark-host .variant-review-box[data-kind="reaction"]').waitFor()
+    // Drawing R starting INSIDE an existing box clears the reaction strip and creates a second overlapping box instead of selecting the first.
+    await page.keyboard.press('r')
+    await canvasFrameA.locator('.vr-reaction-strip').waitFor({ state: 'hidden' })
+    await page.mouse.move(frameRect.x + frameRect.width * 0.65, frameRect.y + frameRect.height * 0.65)
+    await page.mouse.down()
+    await page.mouse.move(frameRect.x + frameRect.width * 0.8, frameRect.y + frameRect.height * 0.8)
+    await page.mouse.up()
+    await page.waitForFunction(() => document.querySelectorAll('#map [data-variant="var-a"] .variant-review-box[data-kind="reaction"]').length === 2)
     // 2. Dragging R on open canvas space creates a free canvas sketch tagged to the filter + listed under "On the canvas" in Feedback.
     await page.keyboard.press('r')
     await page.mouse.move(Math.max(300, frameRect.x - 12), Math.max(120, frameRect.y + frameRect.height + 30))
@@ -171,10 +180,12 @@ test('Variant Review V4 supports Figma hotkeys, auto-saved Box/Arrow marks, nati
     await queue.getByRole('button', { name: 'Swap a Linear ticket', exact: true }).click()
     await page.locator('body[data-variant-focus]').waitFor()
     await page.locator('#canvas-sketch .sketch-rectangle').waitFor()
-    // Clean up the canvas-drawn reaction mark so Grid assertions below start clean.
-    await canvasFrameA.locator('.canvas-mark-host .variant-review-box[data-kind="reaction"]').click()
-    await canvasFrameA.locator('.vr-reaction-strip').getByRole('button', { name: 'Delete mark' }).click()
-    await page.waitForFunction(() => document.querySelectorAll('#map [data-variant="var-a"] .variant-review-box[data-kind="reaction"]').length === 0)
+    // Clean up both canvas-drawn reaction marks so Grid assertions below start clean.
+    for (const remaining of [1, 0]) {
+      await canvasFrameA.locator('.canvas-mark-host .variant-review-box[data-kind="reaction"]').last().click()
+      await canvasFrameA.locator('.vr-reaction-strip').getByRole('button', { name: 'Delete mark' }).click()
+      await page.waitForFunction(n => document.querySelectorAll('#map [data-variant="var-a"] .variant-review-box[data-kind="reaction"]').length === n, remaining)
+    }
 
     // Loom Feedback rail is docked on Filtered Canvas with threaded reply & inline blue callsign.
     const rail = page.getByRole('complementary', { name: 'Feedback' })

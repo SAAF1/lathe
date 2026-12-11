@@ -132,6 +132,7 @@ test('CLI Edit receipts verify a disjoint style batch and detect an unreported c
 const { existsSync, readFileSync, writeFileSync } = require('node:fs')
 const path = require('node:path').resolve('Card.tsx')
 if (!process.argv.includes('stream-json')) process.exit(2)
+if (process.env.LATHE_DECIPHER !== '1') process.exit(4) // The worker must never feed the voice drop-box hook.
 function emit(event) { console.log(JSON.stringify(event)) }
 for (const [id, before, after] of [['button', 'p-2', 'p-5'], ['footer', 'm-2', 'm-4']]) {
   emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', id,

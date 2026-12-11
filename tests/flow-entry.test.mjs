@@ -7,6 +7,7 @@ import test from 'node:test'
 import { canonicalRoute, validateMap } from '../scripts/flow/map-validate.mjs'
 import { probeError } from '../scripts/flow/open.mjs'
 import { detectProjectEntry } from '../scripts/flow/setup.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 async function temp(t) {
   const root = await mkdtemp(join(tmpdir(), 'inspector-entry-'))

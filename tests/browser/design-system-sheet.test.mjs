@@ -12,6 +12,7 @@ import { buildComponentMatrixSpec } from '../../scripts/flow/component-matrix.mj
 import { createComponentPreviews } from '../../scripts/flow/design-system-previews.mjs'
 import { createReviewApi } from '../../scripts/flow/review-api.mjs'
 import { createHarness } from './harness.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const project = fileURLToPath(new URL('../../', import.meta.url))
 

@@ -10,6 +10,7 @@ import test from 'node:test'
 import { promisify } from 'node:util'
 import { launchBrowser } from '../../scripts/flow/browser-launch.mjs'
 import { fixtureReady, freePort, startDevApp } from './fixtures/dev-app.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
 // Disposable React 18.3.1 + Parcel 2.13 + Tailwind v4 proof app. The test copies it and never edits it in place.

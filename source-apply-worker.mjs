@@ -78,11 +78,12 @@ function parseWorkerResult(stdout, ids) {
 async function runClaude(repoRoot, prompt, writes) {
   const cwd = await realpath(repoRoot)
   const tools = 'Read,Edit,Grep,Glob'
+  // LATHE_DECIPHER keeps this worker's own prompt out of the voice drop-box hook.
   const child = spawn(await resolveClaudeBinary(), [
     '-p', prompt, '--model', defaultModel, '--no-session-persistence', '--strict-mcp-config',
     '--mcp-config', '{"mcpServers":{}}', '--tools', tools, '--allowedTools', tools,
     '--permission-mode', 'acceptEdits', '--verbose', '--output-format', 'stream-json',
-  ], { cwd, timeout: defaultTimeoutMs, stdio: ['ignore', 'pipe', 'pipe'] })
+  ], { cwd, env: { ...process.env, LATHE_DECIPHER: '1' }, timeout: defaultTimeoutMs, stdio: ['ignore', 'pipe', 'pipe'] })
   const pending = new Map()
   let report
   let stderr = ''

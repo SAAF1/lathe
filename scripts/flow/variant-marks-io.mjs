@@ -111,7 +111,8 @@ export function annotateSnapshotStaleness(doc, currentDigest) {
   }
 }
 
-export async function readReviewTrail(canvasDir, { since, limit = 50 } = {}) {
+// sinceAt is the timestamp fallback when the since event id was rotated away.
+export async function readReviewTrail(canvasDir, { since, sinceAt, limit = 50 } = {}) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
     throw Error('Expected --limit to be an integer between 1 and 500.')
   }
@@ -120,13 +121,20 @@ export async function readReviewTrail(canvasDir, { since, limit = 50 } = {}) {
   if (!info) return { total: 0, returned: 0, truncated: false, events: [] }
   if (info.isSymbolicLink() || !info.isFile()) throw Error('Expected review-marks.jsonl to be a regular file.')
   const raw = await readFile(file, 'utf8')
-  const parsed = raw.split('\n').filter(Boolean).map(line => JSON.parse(line))
+  const parsed = []
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue
+    try { parsed.push(JSON.parse(line)) } catch { /* Skip truncated or malformed NDJSON line. */ }
+  }
   let filtered = parsed
   if (since) {
     const byId = parsed.findIndex(event => event.eventId === since)
     if (byId >= 0) filtered = parsed.slice(byId + 1)
-    else filtered = parsed.filter(event => typeof event.at === 'string' && event.at > since)
-  }
+    else {
+      const cutoff = typeof sinceAt === 'string' ? sinceAt : since
+      filtered = parsed.filter(event => typeof event.at === 'string' && event.at > cutoff)
+    }
+  } else if (sinceAt) filtered = parsed.filter(event => typeof event.at === 'string' && event.at > sinceAt)
   const events = filtered.length > limit ? filtered.slice(-limit) : filtered
   return { total: filtered.length, returned: events.length, truncated: filtered.length > events.length, events }
 }

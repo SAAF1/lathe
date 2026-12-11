@@ -126,6 +126,8 @@ export async function addVariantComment(canvasDir, variantId, input) {
       }
     }
 
+    const source = input?.source === 'voice' ? 'voice' : null
+    const transcriptId = typeof input?.transcriptId === 'string' && UUID_PATTERN.test(input.transcriptId) ? input.transcriptId : null
     const now = new Date().toISOString()
     const comment = {
       id: randomUUID(),
@@ -133,12 +135,14 @@ export async function addVariantComment(canvasDir, variantId, input) {
       author,
       body,
       ...(markId ? { markId } : {}),
+      ...(source ? { source } : {}),
+      ...(transcriptId ? { transcriptId } : {}),
       reactions,
       createdAt: now,
     }
     const next = { ...doc, revision: doc.revision + 1, comments: [...doc.comments, comment] }
     await saveMarksFile(storeDir, next)
-    if (author.role === 'human') {
+    if (author.role === 'human' && source !== 'voice') {
       await appendTrailEvent(canvasDir, {
         eventId: randomUUID(),
         at: now,

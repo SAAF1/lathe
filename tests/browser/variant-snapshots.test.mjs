@@ -12,6 +12,7 @@ import { chromium } from 'playwright'
 import { addVariantMark } from '../../scripts/flow/variant-marks.mjs'
 import { addVariantComment } from '../../scripts/flow/variant-feedback.mjs'
 import { createHarness } from './harness.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
 const canvas = (...args) => exec(process.execPath, ['scripts/flow/canvas.mjs', ...args])

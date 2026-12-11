@@ -67,9 +67,9 @@ export function createMarkOverlay(preview, variantId, {
   }
 
   function bindMarkEvents(node, markId) {
-    node.addEventListener('pointerenter', () => onHoverMark(variantId, markId))
+    node.addEventListener('pointerenter', () => { if (!getActiveTool?.()) onHoverMark(variantId, markId) })
     node.addEventListener('pointerleave', () => onHoverMark(variantId, null))
-    node.addEventListener('click', event => { event.stopPropagation(); onSelectMark(variantId, markId) })
+    node.addEventListener('click', event => { if (getActiveTool?.()) return; event.stopPropagation(); onSelectMark(variantId, markId) })
   }
 
   function buildReactionStrip(mark) {
@@ -259,7 +259,7 @@ export function createMarkOverlay(preview, variantId, {
   function beginDrag(event, { tool: toolOverride = null, capture = true } = {}) {
     const tool = editable ? (toolOverride ?? getActiveTool()) : null
     if (!tool || event.button !== 0) return false
-    if (event.target?.closest?.('.vr-reaction-strip, .variant-review-box, .vr-vector-mark, .vr-vector-tag, .vr-text-mark, .vr-text-input')) return false
+    if (event.target?.closest?.('.vr-reaction-strip, .vr-text-input')) return false
     if (getMarks().length) {
       measureBounds()
     } else {

@@ -284,6 +284,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     await addFlow(directory, id, anchor, null, manifest, source, config, build)
   }
   else if (command === 'add-flow' && (args.length === 5 || args.length === 6)) await addFlow(...args)
+  else if (command === 'hook' && args.length === 1 && ['install', 'uninstall', 'status'].includes(args[0])) {
+    const { claudeHookStatus, installClaudeHook, uninstallClaudeHook } = await import('./prompt-dropbox.mjs')
+    const fn = args[0] === 'install' ? installClaudeHook : args[0] === 'uninstall' ? uninstallClaudeHook : claudeHookStatus
+    console.log(JSON.stringify(await fn(), null, 2))
+  }
   else if (command === 'context' || command === 'section' || command === 'marks') {
     const resolveDir = async target => {
       const directory = await canvasProject(target) ? target : await linkedCanvas(target) ?? target

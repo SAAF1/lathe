@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { buildDesignSystemSheet, setDesignSystemVerdict } from '../scripts/flow/design-system-verdicts.mjs'
 import { applyDirectSourceEdits } from '../source-direct-apply.mjs'
+process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
 const project = fileURLToPath(new URL('../', import.meta.url))
