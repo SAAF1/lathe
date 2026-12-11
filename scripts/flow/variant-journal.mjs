@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { journalValidators } from '../../journal-records.mjs'
-import { applyJournalOperation, journalSnapshot, requireRevision } from '../../journal-operations.mjs'
+import { applyJournalOperation, journalOperationTypes, journalSnapshot, requireRevision } from '../../journal-operations.mjs'
 import { validRoute } from '../../journal-values.mjs'
 import { createSourceApplyManager, undoSnapshotWithAiFallback } from '../../source-apply-worker.mjs'
 import { listSnapshots } from '../../source-snapshots.mjs'
@@ -107,6 +107,12 @@ export function variantJournal(directory, id, {
         return { ...result, snapshots: await listSnapshots(directory, id) }
       }
       if (message.type.endsWith('Catalog')) return catalogs.get(message.type)
+      // Component prop lookups and writes live in the local helper (Proxy-Canvas), not in canvas journals.
+      if (message.type === 'locateSource') return { located: false, reason: 'unsupported-host' }
+      if (message.type === 'inspectComponentCallSite') return { ok: false, reason: 'unsupported-host' }
+      if (!['applyToSource', 'load'].includes(message.type) && !journalOperationTypes.has(message.type)) {
+        throw Object.assign(Error(`${message.type.slice(0, 60)} is not supported by this canvas host.`), { code: 'UNSUPPORTED_OPERATION' })
+      }
       const journal = await read()
       if (message.type === 'applyToSource') {
         if (!sourceApply) throw Error('Direct source apply is only available on live source frames (not pre-built static variants).')
@@ -162,7 +168,9 @@ export async function handleVariantInspector(request, response, address, journal
     const value = await journal.handle(JSON.parse(Buffer.concat(chunks).toString('utf8')))
     reply(200, { ok: true, value })
   } catch (error) {
-    reply(409, { ok: false, error: error.message, code: error.code === 'STALE_JOURNAL' ? error.code : 'WRITE_REJECTED' })
+    const unsupported = error.code === 'UNSUPPORTED_OPERATION'
+    reply(unsupported ? 400 : 409, { ok: false, error: error.message,
+      code: error.code === 'STALE_JOURNAL' || unsupported ? error.code : 'WRITE_REJECTED' })
   }
 }
 

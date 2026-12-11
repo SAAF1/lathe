@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -65,12 +65,14 @@ test('open keeps each project’s edits across port reuse, verifies IPv6 with do
       proxyPort = Number(temporary.line)
       await temporary.stop()
     }
-    const flags = defaultBusy ? ['--port', String(proxyPort)] : []
+    // --page-only keeps the bare-origin page mode this test inspects (helper + page proxy children).
+    const flags = ['--page-only', ...(defaultBusy ? ['--port', String(proxyPort)] : [])]
     const launcher = await start(t, [open, target, ...(i === 0 ? ['--app', app] : []), ...flags, ...(i === 2 ? ['--allow-ai'] : [])], { env })
     const ready = JSON.parse(launcher.line)
     proxyPort ??= 5485
     assert.deepEqual(ready, { ok: true, mode: 'proxy', url: 'http://127.0.0.1:' + proxyPort, port: proxyPort,
-      targetUrl: target, appRoot: app, reused: false, editingPosture: { aiFallback: i === 2 ? 'allowed' : 'disabled', directSourceWrite: 'disabled' } })
+      targetUrl: target, appRoot: app, reused: false, editingPosture: { aiFallback: i === 2 ? 'allowed' : 'disabled', directSourceWrite: 'disabled' },
+      capabilities: { componentProps: true, directSourceWrite: false } })
     const status = await message(ready.url, 'applyStatus')
     assert.equal(status.allowAiFallback, i === 2)
     assert.equal(status.allowDirectWrite, false)
@@ -86,7 +88,12 @@ test('open keeps each project’s edits across port reuse, verifies IPv6 with do
       assert.ok(report.ok && report.checks.selection, JSON.stringify(report))
       await message(ready.url, 'save', { expectedRevision: 0, record: { id: editId, route: '/invoices',
         target: { id: 'title', tag: 'h1', key: null, slot: null }, property: 'font-size', requested: '20px', observed: '20px', before: '16px', restore: 'unique' } })
-      await assert.rejects(exec(process.execPath, [open, target, '--app', app, '--port', String(proxyPort)], { env }), /already in use.*--port/)
+      await assert.rejects(exec(process.execPath, [open, target, '--app', app, '--port', String(proxyPort)], { env }), error => {
+        const [first, second] = error.stderr.trim().split('\n')
+        assert.deepEqual([JSON.parse(first).code, JSON.parse(first).intentional], ['PORT_IN_USE', true])
+        assert.match(second, /already in use.*--port/)
+        return true
+      })
     } else assert.equal(id === firstId, i === 2)
     const { stdout } = await exec('/usr/bin/pgrep', ['-P', String(launcher.child.pid)])
     const children = stdout.trim().split(/\s+/)
@@ -148,4 +155,32 @@ test('URL attach refuses an unidentified cwd and lists ambiguous workspace apps 
   await inferred.stop()
   await appServer.stop()
   assert.deepEqual(await listenerPids(inferredReady.port), [])
+})
+
+test('a bare URL opens the Proxy-Canvas workspace on a temporary empty canvas, and / still serves the page', {
+  skip: process.platform !== 'darwin', timeout: 120_000,
+}, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'open-workspace-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const env = { ...process.env, INSPECTOR_STATE_DIR: join(root, 'state'), INSPECTOR_CANVAS_HOME: join(root, 'links') }
+  const app = join(root, 'app')
+  await mkdir(app)
+  await writeFile(join(app, 'index.html'), '')
+  const upstream = await start(t, ['-e', server, '0', '127.0.0.1', '0'], { cwd: app })
+  const spare = await start(t, ['-e', server, '0', '127.0.0.1', '0'], { cwd: app })
+  await spare.stop()
+  const launcher = await start(t, [open, 'http://127.0.0.1:' + upstream.line, '--app', app, '--port', spare.line], { env })
+  const ready = JSON.parse(launcher.line)
+  const origin = 'http://127.0.0.1:' + spare.line
+  assert.deepEqual([ready.mode, ready.url, ready.temporary, ready.pageUrl, ready.capabilities],
+    ['proxy-canvas', origin + '/__inspector-flow/', true, origin + '/', { componentProps: true, directSourceWrite: false }])
+  assert.deepEqual(JSON.parse(await readFile(join(ready.canvas, 'map.json'))).frames, [])
+  // doctor Command-clicks real content inside #app-preview for the workspace, and on the top-level page at /.
+  for (const [url, mode] of [[ready.url, 'canvas'], [ready.pageUrl, 'proxy']]) {
+    const report = JSON.parse((await exec(process.execPath, ['scripts/flow/doctor.mjs', url], { timeout: 60000 })
+      .catch(error => { throw Error(error.stdout + error.stderr) })).stdout)
+    assert.ok(report.ok && report.checks.selection && report.mode === mode, JSON.stringify(report))
+  }
+  assert.equal(await launcher.stop(), 0)
+  await assert.rejects(access(ready.canvas), { code: 'ENOENT' }, 'the temporary canvas is removed on exit')
 })

@@ -87,6 +87,7 @@ async function analyzeCallSite(repoRoot, { file, line, column, columnBase = 1, c
   let ast
   try { ast = parseJsx(code) } catch { return { error: 'source-parse-failed' } }
   const fileSha256 = sha256(code)
+  // Guardrail: see docs/decisions/fast-refresh-safe-exports.md
   if (requireFastRefreshSafe && !checkFastRefreshSafeModule(ast).safe) return { error: 'not-fast-refresh-safe', fileSha256 }
   const targetCol = columnBase === 1 ? column - 1 : column
   const hit = findOpening(ast, node => node.loc?.start?.line === line && node.loc.start.column === targetCol)

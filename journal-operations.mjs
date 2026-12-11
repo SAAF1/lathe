@@ -13,6 +13,12 @@ export function journalSnapshot(message, journal, journalRoute, buttonSize) {
     edits: journal.edits.filter(edit => edit.route === route || edit.template), pending: pendingEdits(journal.edits), buttonSizeKey: buttonSize?.key }
 }
 
+// Every write applyJournalOperation accepts. Anything else is refused before the revision check, so an
+// unsupported request never reports a bogus "changed in another tab" conflict.
+export const journalOperationTypes = new Set(['saveTextStyleDefinition', 'save', 'saveButtonSize', 'saveComponentProperty',
+  'saveSharedPadding', 'savePairedPadding', 'saveCornerRadii', 'saveFlexLayout', 'saveGap', 'saveStroke', 'saveSelectionPaint',
+  'saveTextStyle', 'setPreviewVisibility', 'removeEdit', 'undo', 'resetAll', 'reset'])
+
 export function requireRevision(message, journal) {
   if (!Number.isSafeInteger(message.expectedRevision) || message.expectedRevision !== journal.revision) {
     const error = Error('Saved previews changed in another tab. Reload the page and try again.')

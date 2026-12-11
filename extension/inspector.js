@@ -94,6 +94,8 @@
       await ui.remoteSource?.ensure(node, send)
       callSite = ui.remoteSource?.callSite(ui.remoteSource.peek(node)) ?? null
       remote = true
+      const notice = !callSite && node.isConnected ? ui.remoteSource?.notice(ui.remoteSource.peek(node)) : null
+      if (notice) return { id: 'notice', ...notice, remote, properties: [] }
     }
     if (!callSite || !node.isConnected) return null
     const comp = { name: callSite.componentName, file: callSite.file, line: callSite.line, column: callSite.column }

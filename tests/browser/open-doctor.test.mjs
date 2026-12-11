@@ -39,6 +39,7 @@ test('open serves a disposable live Vite app, verifies reuse, doctor selects, an
   assert.equal(ready.reused, false)
   assert.equal(ready.port, Number(port))
   assert.equal(ready.editingPosture.aiFallback, 'disabled')
+  assert.deepEqual([ready.capabilities.componentProps, ready.capabilities.directSourceWrite], [false, true])
   assert.deepEqual(JSON.parse(await readFile(join(ready.canvas, 'map.json'))).frames, [])
   // A small uncaptured variant normally receives an eager preview listener.
   const variant = join(ready.canvas, 'variants', 'sample')

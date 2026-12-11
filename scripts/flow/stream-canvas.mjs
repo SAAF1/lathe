@@ -43,6 +43,14 @@ export async function prepareStreamingCanvas(appRoot, origin, canvasDir) {
   }, null, 2))
 }
 
+// An initialized canvas with no screens and no pending capture cards, for a workspace opened without one.
+export async function prepareEmptyCanvas(canvasDir, { projectName, origin }) {
+  await mkdir(join(canvasDir, 'variants'), { recursive: true })
+  await writeFile(join(canvasDir, 'canvas-project.json'), '{"version":1}')
+  await writeFile(join(canvasDir, 'map.json'), JSON.stringify({ projectName, origin,
+    viewport: { width: 1440, height: 900 }, frames: [], connections: [], gaps: [] }))
+}
+
 // A canvas seeded above, with no screen captured yet.
 export const isPendingScaffold = map => map?.capturing === true && Array.isArray(map.frames) &&
   map.frames.every(frame => frame.status === 'pending')

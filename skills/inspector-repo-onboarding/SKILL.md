@@ -99,3 +99,16 @@ Do not call onboarding complete until you have verified and reported:
 2. **Rendered screens:** Real app screens appear on the canvas (no silent login-wall loop, no mass 500s, zero real backend/user data).
 3. **Clean repo boundary:** `git status` in the target repo is clean (or any intentional local-only files/flags are explicitly listed along with the exact command to remove them).
 4. **Concise handoff:** Tell the user in plain English which rung succeeded, which private config slots were set, what (if anything) was mocked locally, and any screens or interactive states that still need attention.
+
+## Symptom-to-fix by code
+
+| Code | Means | Fix |
+| --- | --- | --- |
+| `PORT_IN_USE` | The fixed port (default 5485) is taken. Inspector never picks a random port, because that would lose the origin's sign-ins and storage. | Stop the other process, or pass `--port <free port>`. |
+| `DIFFERENT_PROJECT_ON_PORT` | Another Inspector canvas is already running on that port. | Stop the other canvas server, or pass `--port <free port>`. |
+| `PROXY_ALREADY_RUNNING` | Another proxy already owns the helper lock for that upstream port. | Reuse the running proxy URL, or stop the earlier `open` command first. |
+| `DIRECT_WRITE_DISABLED` | A source write was attempted without opt-in. | Relaunch with `--allow-direct-write` only if the user wants direct source edits. |
+| `unsupported-host` | The Vite canvas has no React 19 source lookup or component props. | Attach through a proxy: `npm run open -- http://localhost:<port> --app <dir>`. |
+| `inner-library-element` | The selection is an inner part of a library component. | Select Parent (Shift+Enter) until the component's root element is selected. |
+| `not-fast-refresh-safe` | The file mixes hook components with other exports, so a write would force a full reload. | Edit that file in code, or move the non-component exports out. |
+| `STALE_JOURNAL` | Saved previews changed in another tab. | Reload the page and repeat the edit. |

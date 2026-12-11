@@ -75,5 +75,14 @@
     return ui.sourceStackRequest?.(node)?.fibers?.[hop]?.props ?? null
   }
 
-  ui.remoteSource = { ensure, peek, settle, invalidate, journalFields, callSite, liveProps }
+  // A read-only Component note for refusals the user can act on. It never yields a call site or sourceLocation.
+  function notice(result) {
+    if (result?.located !== false) return null
+    if (result.reason === 'unsupported-host') return { name: 'Component', description: 'Component props need Proxy-Canvas' }
+    if (result.reason !== 'inner-library-element') return null
+    const name = typeof result.enclosingName === 'string' && /^[A-Z][\w$.]{0,60}$/.test(result.enclosingName) ? result.enclosingName : null
+    return { name: name ?? 'Component', description: 'Inner part of ' + (name ?? 'component') + ' — select Parent (Shift+Enter) to edit props' }
+  }
+
+  ui.remoteSource = { ensure, peek, settle, invalidate, journalFields, callSite, liveProps, notice }
 })()

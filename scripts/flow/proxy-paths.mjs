@@ -1,9 +1,10 @@
 // Paths a local dev server forwards to another backend. Synthetic capture
 // blocks unmocked requests on these paths so they never reach a real API.
+import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { loadVite } from './load-vite.mjs'
+import { fileURLToPath } from 'node:url'
 
 const codeConfigs = ['.proxyrc.js', '.proxyrc.cjs', '.proxyrc.mjs', '.proxyrc.ts',
   'src/setupProxy.js', 'src/setupProxy.cjs', 'src/setupProxy.mjs', 'src/setupProxy.ts']
@@ -13,6 +14,8 @@ const loopbackHosts = ['localhost', '127.0.0.1', '[::1]']
 // Options that pick, rewrite or reroute the destination at run time; such a target cannot be read.
 const dynamicOptions = ['router', 'socketPath', 'configure', 'bypass', 'agent']
 const configCli = 'node scripts/flow/config-cli.mjs <repo>'
+const probeScript = fileURLToPath(new URL('./vite-proxy-probe.mjs', import.meta.url))
+const probeTimeoutMs = 6000
 
 async function json(path) {
   try { return { value: JSON.parse(await readFile(path, 'utf8')) } } catch (error) {
@@ -29,24 +32,34 @@ export function isLiteralLoopback(target) {
 
 // Every destination a proxy entry sends traffic to: target and http-proxy's
 // forward copy. Null means the destination is dynamic or not a plain URL.
-function proxyDestinations(value) {
+export function proxyDestinations(value) {
   if (typeof value === 'string') return [value]
   if (!object(value) || dynamicOptions.some(key => value[key] !== undefined)) return null
   const destinations = [value.target, value.forward].filter(item => item !== undefined)
   return destinations.length && destinations.every(item => typeof item === 'string') ? destinations : null
 }
 
-function contextRule(key, source, value) {
-  const destinations = proxyDestinations(value)
+function contextRule(key, source, destinations) {
   const rule = key.startsWith('^') ? { pattern: new RegExp(key), source } : { prefix: key.startsWith('/') ? key : '/' + key, source }
   return { ...rule, key, loopback: Boolean(destinations?.every(isLiteralLoopback)) }
 }
 
-async function viteProxy(appRoot) {
-  const vite = await loadVite(appRoot, { required: false })
-  if (!vite) return null
-  const config = await vite.resolveConfig({ root: appRoot, logLevel: 'silent' }, 'serve')
-  return config.server?.proxy ?? {}
+// Guardrail: see docs/decisions/vite-config-child-process.md
+// Resolving a Vite config runs the app's plugins, whose timers and workers can hang this process. Read it in a
+// timed child that returns only [{ key, destinations }]; any timeout, crash or odd output fails closed (null).
+function viteProxyEntries(appRoot, timeoutMs = probeTimeoutMs) {
+  return new Promise(resolve => {
+    execFile(process.execPath, [probeScript, appRoot], { cwd: appRoot, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 },
+      (error, stdout) => {
+        if (error) return resolve({ entries: null, timedOut: Boolean(error.killed || error.signal === 'SIGKILL') })
+        let result
+        try { result = JSON.parse(stdout.trim().split('\n').at(-1)) } catch { return resolve({ entries: null, timedOut: false }) }
+        if (!result?.ok || !result.vite || !Array.isArray(result.entries)) return resolve({ entries: null, timedOut: false })
+        const valid = result.entries.every(entry => typeof entry?.key === 'string' && (entry.destinations === null ||
+          (Array.isArray(entry.destinations) && entry.destinations.every(item => typeof item === 'string'))))
+        resolve({ entries: valid ? result.entries : null, timedOut: false })
+      })
+  })
 }
 
 export function apiPrefixes(api) {
@@ -57,15 +70,18 @@ export function apiPrefixes(api) {
 }
 
 // Pure-JSON configs are parsed into rules; code configs are only named.
-export async function proxyConfigs(appRoot) {
+export async function proxyConfigs(appRoot, { viteTimeoutMs = probeTimeoutMs } = {}) {
   const rules = []
   const code = codeConfigs.filter(file => existsSync(join(appRoot, file)))
-  const addProxy = (proxy, source, file) => {
-    for (const [key, value] of Object.entries(proxy)) {
+  const timedOut = []
+  const addEntries = (entries, source, file) => {
+    for (const { key, destinations } of entries) {
       if (/[*?{!]/.test(key) && !key.startsWith('^')) code.push(file)
-      else rules.push(contextRule(key, source, value))
+      else rules.push(contextRule(key, source, destinations))
     }
   }
+  const addProxy = (proxy, source, file) =>
+    addEntries(Object.entries(proxy).map(([key, value]) => ({ key, destinations: proxyDestinations(value) })), source, file)
   for (const file of ['.proxyrc.json', '.proxyrc']) {
     const parsed = await json(join(appRoot, file))
     if (!parsed) continue
@@ -77,9 +93,12 @@ export async function proxyConfigs(appRoot) {
   else if (object(proxy)) addProxy(proxy, 'package.json proxy', 'package.json')
   const viteConfig = scripts.map(ext => 'vite.config.' + ext).find(file => existsSync(join(appRoot, file)))
   if (viteConfig) {
-    const entries = await viteProxy(appRoot).catch(() => null)
-    if (entries) addProxy(entries, 'vite server.proxy', viteConfig)
-    else code.push(viteConfig)
+    const probe = await viteProxyEntries(appRoot, viteTimeoutMs)
+    if (probe.entries) addEntries(probe.entries, 'vite server.proxy', viteConfig)
+    else {
+      code.push(viteConfig)
+      if (probe.timedOut) timedOut.push(viteConfig)
+    }
   }
   for (const [name, pattern] of [['webpack.config', /\bproxy\b/], ['next.config', /\brewrites\b/]]) {
     for (const file of scripts.map(ext => name + '.' + ext)) {
@@ -87,19 +106,21 @@ export async function proxyConfigs(appRoot) {
       if (pattern.test(text)) code.push(file)
     }
   }
-  return { rules, code: [...new Set(code)] }
+  return { rules, code: [...new Set(code)], timedOut: [...new Set(timedOut)] }
 }
 
 const overlaps = (rule, prefix) => rule.pattern ? rule.pattern.test(prefix) : rule.prefix.startsWith(prefix) || prefix.startsWith(rule.prefix)
 const ruleName = rule => (rule.prefix ?? String(rule.pattern)) + ' (' + rule.source + ')'
+const describeUnreadable = (code, timedOut) => timedOut.length && code.every(file => timedOut.includes(file))
+  ? code.join(', ') + ' could not be read in time (timed out)' : code.join(', ') + ' configures the dev proxy in code'
 
 // A private syntheticApi prefix lets requests through only when every dev-proxy
 // rule that can carry them sends them to a literal loopback address. Anything
 // unreadable or remote under an attested prefix stops the run instead.
-function attestSyntheticApi(rules, code, syntheticApi) {
+function attestSyntheticApi(rules, code, syntheticApi, timedOut = []) {
   if (!syntheticApi.length) return
   if (code.length) {
-    throw Error('syntheticApi refused: ' + code.join(', ') + ' configures the dev proxy in code, so Inspector cannot check that ' +
+    throw Error('syntheticApi refused: ' + describeUnreadable(code, timedOut) + ', so Inspector cannot check that ' +
       syntheticApi.join(', ') + ' goes to a local fake-data backend. Move those proxy entries to a JSON or Vite config with a literal ' +
       'http://localhost:<port> target, or remove the setting: ' + configCli + ' unset syntheticApi')
   }
@@ -125,16 +146,16 @@ function attestSyntheticApi(rules, code, syntheticApi) {
 
 // Code configs cannot be read safely, so synthetic capture needs an explicit,
 // non-empty api list beside them.
-export async function forwardedPaths(appRoot, { api, syntheticApi = [] } = {}) {
-  const { rules, code } = await proxyConfigs(appRoot)
+export async function forwardedPaths(appRoot, { api, syntheticApi = [], viteTimeoutMs } = {}) {
+  const { rules, code, timedOut } = await proxyConfigs(appRoot, { viteTimeoutMs })
   const declared = api === undefined ? [] : apiPrefixes(api)
   for (const prefix of declared) rules.push({ prefix, source: 'api', loopback: false })
   if (code.length && !declared.length) {
-    throw Error('Synthetic capture refused: ' + code.join(', ') + ' configures the dev proxy in code. ' +
+    throw Error('Synthetic capture refused: ' + describeUnreadable(code, timedOut) + '. ' +
       'Add a non-empty api list of forwarded path prefixes to the local project config, for example: ' +
       `node scripts/flow/config-cli.mjs <repo> set api '["/api"]'`)
   }
-  attestSyntheticApi(rules, code, syntheticApi)
+  attestSyntheticApi(rules, code, syntheticApi, timedOut)
   // Vite proxy entries kept by the Vite canvas: wholly inside an attested prefix and loopback.
   const keepViteKeys = rules.filter(rule => rule.source === 'vite server.proxy' && rule.prefix &&
     rule.loopback && syntheticApi.some(prefix => rule.prefix.startsWith(prefix))).map(rule => rule.key)

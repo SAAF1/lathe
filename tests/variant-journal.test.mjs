@@ -148,6 +148,22 @@ test('a different preview, opaque origin or ordinary HTML form cannot write a va
   }
 })
 
+test('canvas journals answer component lookups as unsupported-host and refuse unknown writes without a stale-tab conflict', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'variant-unsupported-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const journal = variantJournal(root, 'original')
+  assert.deepEqual(await journal.handle({ type: 'locateSource', request: {} }), { located: false, reason: 'unsupported-host' })
+  assert.deepEqual(await journal.handle({ type: 'inspectComponentCallSite', request: {} }), { ok: false, reason: 'unsupported-host' })
+  const address = new URL('http://127.0.0.1:5401')
+  const replies = []
+  const response = { writeHead(code) { replies.push(code) }, end(body) { replies.push(JSON.parse(body)) } }
+  const request = Object.assign([Buffer.from(JSON.stringify({ type: 'applyComponentProp', request: {} }))],
+    { method: 'POST', headers: { origin: address.origin, 'content-type': 'application/json' } })
+  await handleVariantInspector(request, response, address, journal)
+  assert.deepEqual([replies[0], replies[1].code], [400, 'UNSUPPORTED_OPERATION'])
+  await assert.rejects(journal.handle({ type: 'save', expectedRevision: 7 }), error => error.code === 'STALE_JOURNAL', 'real writes still check the revision')
+})
+
 test('a flow publishes ordered states together and transfers one preview with independent journals', async t => {
   const root = await mkdtemp(join(tmpdir(), 'canvas-flow-states-'))
   t.after(() => rm(root, { recursive: true, force: true }))

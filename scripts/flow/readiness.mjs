@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { KITCHEN_SINK_PATH, readKitchenSink } from './kitchen-sink.mjs'
+import { proxyCommand, quote } from './open-proxy.mjs'
 import { forwardedPaths, proxyConfigs } from './proxy-paths.mjs'
 import { repoSettings } from './repo-config.mjs'
 import { detectProjectEntry } from './setup.mjs'
@@ -115,14 +116,23 @@ function buildRow(settings, entry) {
   return row('build', 'Variant build', 'Optional', null, 'needed only for clickable offline Variants on non-Vite apps; screenshot comparison works without it')
 }
 
+// The launch command an agent can run once nothing is Needed. A proxied app with no saved upstream attaches by URL.
+function recommendedCommand(ok, settings, entry) {
+  if (!ok || !entry) return null
+  if (entry.reactViteHost || settings.pick('upstream')) return 'npm run open -- ' + quote(settings.root)
+  return proxyCommand('http://localhost:<port>', settings.appRoot, settings.root)
+}
+
 export async function inspectReadiness(directory, cli = {}) {
   const settings = await repoSettings(directory, cli)
   const { root, appRoot } = settings
   const entry = appRoot ? await detectProjectEntry(root, appRoot, settings.detected) : null
   const checklist = [appRow(settings), startRow(settings, entry), urlRow(settings, entry, cli.port ?? 5485),
     await dataRow(settings, appRoot), await componentsRow(settings, root, appRoot), buildRow(settings, entry)]
-  return { ok: checklist.every(item => item.status !== 'Needed'), repo: root, app: settings.app?.value ?? null,
-    bundler: entry?.bundler ?? null, mode: entry ? (entry.reactViteHost ? 'vite' : 'proxy') : null, privateConfig: settings.privateFile, checklist }
+  const ok = checklist.every(item => item.status !== 'Needed')
+  return { ok, repo: root, app: settings.app?.value ?? null, bundler: entry?.bundler ?? null,
+    mode: entry ? (entry.reactViteHost ? 'vite' : 'proxy') : null, privateConfig: settings.privateFile,
+    recommendedCommand: recommendedCommand(ok, settings, entry), checklist }
 }
 
 const sentence = text => text.charAt(0).toUpperCase() + text.slice(1)

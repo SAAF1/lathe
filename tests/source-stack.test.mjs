@@ -103,6 +103,13 @@ test('journal fields keep unique matches as relative locations and ambiguous mat
     ambiguous: true, candidates: ['src/Page.tsx:6:7', 'src/Page.tsx:7:7'], candidateCount: 2 } })
   assert.deepEqual(plain(ui.remoteSource.journalFields({ located: true, mode: 'props-only', sourcePath: '/Users/me/app/src/Page.tsx', line: 1, column: 1 })), {})
   assert.deepEqual(plain(ui.remoteSource.journalFields({ located: false, reason: 'react-owner-stack-budget' })), {})
+  // P1-B refusals only describe; they never become a call site or a journal location.
+  const inner = { located: false, reason: 'inner-library-element', hop: 1, enclosingName: 'Button' }
+  assert.deepEqual([plain(ui.remoteSource.journalFields(inner)), ui.remoteSource.callSite(inner)], [{}, null])
+  assert.equal(ui.remoteSource.notice(inner).description, 'Inner part of Button — select Parent (Shift+Enter) to edit props')
+  assert.equal(ui.remoteSource.notice({ ...inner, enclosingName: '<img onerror>' }).description, 'Inner part of component — select Parent (Shift+Enter) to edit props')
+  assert.equal(ui.remoteSource.notice({ located: false, reason: 'unsupported-host' }).description, 'Component props need Proxy-Canvas')
+  assert.equal(ui.remoteSource.notice({ located: false, reason: 'no-creator-stack' }), null)
 
   assert.equal(validSourceLocator(unique.sourceLocator, unique), true)
   assert.equal(validSourceLocator(ambiguous.sourceLocator, {}), true)

@@ -130,9 +130,12 @@ export function createSheetCanvas({ stage, plane, zoomSelect, onPanStart }) {
     apply()
   })
 
-  // Glides to a plane-space box: centered when it fits at this zoom, otherwise zoomed out until it does.
+  // Glides to a plane-space box unless it is already visible inside the stage.
   function reveal(box) {
     if (!enabled) return
+    const x1 = camera.x + box.x * camera.scale, y1 = camera.y + box.y * camera.scale
+    const x2 = x1 + box.width * camera.scale, y2 = y1 + box.height * camera.scale
+    if (x1 >= 0 && y1 >= 0 && x2 <= stage.clientWidth && y2 <= stage.clientHeight) return
     const margin = 32, width = stage.clientWidth - margin * 2, height = stage.clientHeight - margin * 2
     camera.scale = Math.max(minScale, Math.min(camera.scale, width / box.width, height / box.height))
     camera.x = margin + (width - box.width * camera.scale) / 2 - box.x * camera.scale

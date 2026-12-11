@@ -118,8 +118,8 @@ test('slot-in HTTP app opens two Canvas screens and a menu, shares edits across 
   await comment.waitFor()
   await page.goto('about:blank')
   await launcher.stop()
-  // No canvas supplied: open the same upstream as a single page and undo there.
-  const single = await open(repo, [])
+  // --page-only: open the same upstream as a single page and undo there.
+  const single = await open(repo, ['--page-only'])
   assert.equal(single.ready.mode, 'proxy')
   assert.deepEqual((await load('proxy-api')).edits, edits)
   await page.goto(origin + '/checkout')

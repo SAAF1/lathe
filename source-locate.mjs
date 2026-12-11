@@ -78,10 +78,13 @@ export function jsxElements(ast) {
   return elements
 }
 
-export function nameMatches(element, fiber) {
+// Bundlers rename a deduplicated library export (esbuild Button2, Rolldown Button$1). Strip that suffix only when
+// the hop just below was positively library code, so an app-authored Heading2 never matches a sibling <Heading>.
+export function nameMatches(element, fiber, { stripped = false } = {}) {
   if (/^[a-z]/.test(element.tag)) return fiber.names.includes(element.tag)
   const last = element.tag.split('.').pop()
-  return !fiber.names.length || fiber.names.some(name => name === element.tag || name === last ||
+  const names = stripped ? fiber.names.flatMap(name => [name, name.replace(/\$?\d+$/, '')]) : fiber.names
+  return !names.length || names.some(name => name === element.tag || name === last ||
     name === element.imported || /^Styled\(|^Emotion/.test(name))
 }
 
@@ -118,8 +121,10 @@ function literalFileMatches(fileName, relative) {
   return normalized === relative || normalized.endsWith('/' + relative)
 }
 
-function matchElement(elements, fiber, resolved, relative, stalePositions = false) {
-  const consistent = elements.filter(element => nameMatches(element, fiber) && propsConsistent(element, fiber))
+function matchElement(elements, fiber, resolved, relative, { stalePositions = false, stripped = false } = {}) {
+  const exact = elements.filter(element => nameMatches(element, fiber) && propsConsistent(element, fiber))
+  const consistent = exact.length || !stripped ? exact
+    : elements.filter(element => nameMatches(element, fiber, { stripped: true }) && propsConsistent(element, fiber))
   let mode = 'props-only'
   let matches = consistent
   let positionMismatch = false
@@ -129,9 +134,9 @@ function matchElement(elements, fiber, resolved, relative, stalePositions = fals
   // resource list is full), never use position to break a tie between several matching elements.
   const position = literal ?? (resolved.position && resolved.columnAccurate ? resolved.position : null)
   if (position && !(stalePositions && consistent.length > 1)) {
-    const exact = consistent.filter(element => element.line === position.line && element.column === position.column)
-    if (exact.length === 1) {
-      matches = exact
+    const atPosition = consistent.filter(element => element.line === position.line && element.column === position.column)
+    if (atPosition.length === 1) {
+      matches = atPosition
       mode = literal ? 'jsxdev-literal' : 'source-map'
     } else positionMismatch = true
   }
@@ -154,9 +159,14 @@ export function createSourceLocator({ fetchImpl = fetch, now = () => performance
         // React 19 hands out one shared placeholder stack after 10,000 elements in a burst.
         if (fiber.placeholder) return refuse('react-owner-stack-budget', { ...label, skipped })
         if (!fiber.frame) return refuse(fiber.reason ?? 'no-creator-stack', { ...label, skipped })
+        // Guardrail: see docs/decisions/inner-library-element.md
         // Never climb past another DOM host element: an inner part (such as a Button label span or Switch thumb)
-        // must not claim the enclosing component's call site as its own sourceLocation.
-        if (hop > 0 && fiber.tag === 5) return refuse('inner-library-element', { ...label, skipped })
+        // must not claim the enclosing component's call site as its own sourceLocation. The enclosing name is a
+        // display hint only.
+        if (hop > 0 && fiber.tag === 5) {
+          const enclosingName = request.fibers.slice(hop + 1).find(next => next.tag !== 5)?.names[0] ?? null
+          return refuse('inner-library-element', { ...label, enclosingName, skipped })
+        }
         let resolved
         try { resolved = await bundles.resolveFrame(fiber.frame, request.scripts) } catch (error) {
           if (!error.reason) throw error
@@ -183,7 +193,8 @@ export function createSourceLocator({ fetchImpl = fetch, now = () => performance
         try { elements = jsxElements(parseAppSource(await readFile(safe.absolute, 'utf8'), safe.relative)) } catch {
           return refuse('source-parse-failed', { ...label, skipped })
         }
-        const { matches, mode, positionMismatch, lineOnlyMap } = matchElement(elements, fiber, resolved, safe.relative, request.stalePositions)
+        const { matches, mode, positionMismatch, lineOnlyMap } = matchElement(elements, fiber, resolved, safe.relative,
+          { stalePositions: request.stalePositions, stripped: skipped.at(-1)?.reason === 'node_modules' })
         if (!matches.length) return refuse('no-consistent-element', { ...label, sourcePath: safe.relative, skipped })
         const result = { located: true, provider: 'react19-stack', sourcePath: safe.relative, mode, ...label,
           ambiguous: matches.length > 1, candidateCount: matches.length,

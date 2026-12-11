@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -9,19 +9,21 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { probeCanvas, loopbackUrl } from './canvas-probe.mjs'
 import { validateMap } from './map-validate.mjs'
-import { enclosingProxyRepo, launchProxy, listenerRoot, proxyCommand, quote } from './open-proxy.mjs'
+import { capabilities, enclosingProxyRepo, guardrail, launchProxy, listenerRoot, proxyCommand, quote } from './open-proxy.mjs'
 import { formatReadiness, inspectReadiness } from './readiness.mjs'
 import { loadRepoConfig } from './repo-config.mjs'
 import { signInOnce } from './sign-in.mjs'
-import { prepareStreamingCanvas, spawnStreamingMap, watchStreamingMap } from './stream-canvas.mjs'
+import { prepareEmptyCanvas, prepareStreamingCanvas, spawnStreamingMap, watchStreamingMap } from './stream-canvas.mjs'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
 const hash = path => createHash('sha256').update(path).digest('hex')
 // The repo a failed launch was configuring, for the readiness readout after its error.
 let checkedRepo = null
-function ready(host, canvas, reused) {
+// directSourceWrite is null when reusing a running server whose launch flags are unknown.
+function ready(host, canvas, reused, directSourceWrite = null) {
   console.log(JSON.stringify({ ok: true, mode: host.mode, url: host.url,
-    port: Number(new URL(host.url).port || 80), canvas, reused, editingPosture: host.editingPosture }))
+    port: Number(new URL(host.url).port || 80), canvas, reused, editingPosture: host.editingPosture,
+    capabilities: capabilities(host.mode, directSourceWrite) }))
 }
 
 function networkCause(error) {
@@ -53,12 +55,14 @@ async function openUrl(target, values) {
       if (host) {
         if ((values.canvas && host.canvasId !== hash(await realpath(values.canvas))) ||
             (values.app && host.project !== hash(await realpath(resolve(values.repo || '.', values.app)))))
-          throw Error('The running canvas belongs to a different project or canvas.')
+          throw guardrail('DIFFERENT_PROJECT_ON_PORT', 'The running canvas belongs to a different project or canvas.',
+            'Stop the server on ' + url.host + ' or open this project on another --port.')
         return ready(host, null, true)
       }
       lastError = null
       break
     } catch (error) {
+      if (error?.intentional) throw error
       lastError = error
       if (networkCause(error).code !== 'ECONNREFUSED') break
     }
@@ -116,10 +120,10 @@ async function run() {
     storybook: { type: 'string', multiple: true }, build: { type: 'string' }, api: { type: 'string' }, data: { type: 'string' },
     'approve-commands': { type: 'boolean' }, 'allow-direct-write': { type: 'boolean' }, stream: { type: 'boolean' },
     'bootstrap-url': { type: 'string' }, check: { type: 'boolean' }, json: { type: 'boolean' },
-    'sign-in': { type: 'string' }, headless: { type: 'boolean' },
+    'sign-in': { type: 'string' }, headless: { type: 'boolean' }, 'page-only': { type: 'boolean' },
     app: { type: 'string' }, repo: { type: 'string' }, canvas: { type: 'string' }, port: { type: 'string' }, 'allow-ai': { type: 'boolean' },
   } })
-  if (positionals.length !== 1) throw Error('Usage: open <app-dir | url> [--app <dir>] [--repo <dir>] [--canvas <dir>] [--port <port>] [--stream] [--allow-ai] | open <repo> --check [--json] | open <repo> --sign-in <url> --data synthetic')
+  if (positionals.length !== 1) throw Error('Usage: open <app-dir | url> [--app <dir>] [--repo <dir>] [--canvas <dir>] [--port <port>] [--stream] [--page-only] [--allow-ai] [--allow-direct-write] | open <repo> --check [--json] | open <repo> --sign-in <url> --data synthetic')
   if (values.build) values.build = JSON.parse(values.build)
   if (/^\s*[\[{]/.test(values.api ?? '')) values.api = JSON.parse(values.api)
   // --data synthetic is an explicit override; child servers and captures inherit it.
@@ -153,6 +157,7 @@ async function run() {
     return openProxy(new URL('http://127.0.0.1:' + config.upstream), loaded, values)
   }
   if (config.url || config.upstream) throw Error('url and upstream are proxy-mode slots. To proxy a running app, pass its loopback URL.')
+  if (values['page-only']) throw Error('--page-only applies only to proxy mode (a loopback URL or configured proxy repo).')
   if (!entry.hasNodeModules) throw Error('Missing node_modules. Run ' + installCommand(entry))
   const port = listenPort(values)
   const origin = 'http://127.0.0.1:' + port
@@ -178,7 +183,8 @@ async function run() {
   })
   if (existing !== undefined) {
     if (existing?.project !== hash(project) || (canvas && existing.canvasId !== hash(canvas)))
-      throw Error('Port ' + port + ' is serving a different project or canvas. Choose another --port.')
+      throw guardrail('DIFFERENT_PROJECT_ON_PORT', 'Port ' + port + ' is serving a different project or canvas. Choose another --port.',
+        'Stop the server on port ' + port + ' or pass --port <free port>.')
     return ready(existing, canvas ?? null, true)
   }
   let temporary, child, mapper, closed, mapperClosed, stopping = false
@@ -193,10 +199,7 @@ async function run() {
         await prepareStreamingCanvas(project, origin, canvas)
         streaming = true
       } else {
-        await mkdir(join(canvas, 'variants'))
-        await writeFile(join(canvas, 'canvas-project.json'), '{"version":1}')
-        await writeFile(join(canvas, 'map.json'), JSON.stringify({ projectName: basename(project), origin,
-          viewport: { width: 1440, height: 900 }, frames: [], connections: [], gaps: [] }))
+        await prepareEmptyCanvas(canvas, { projectName: basename(project), origin })
       }
     }
     if (stopping) return
@@ -215,7 +218,8 @@ async function run() {
           mapper = spawnStreamingMap(project, origin, canvas, { data: values.data, bootstrapUrl: values['bootstrap-url'] })
           mapperClosed = watchStreamingMap(mapper, canvas, () => stopping)
         }
-        ready(host, canvas, false)
+        // Vite canvas variantJournal supports direct source writes whenever sourceRoot is set.
+        ready(host, canvas, false, true)
         const code = await closed
         if (!stopping && code !== 0) throw Error('Canvas server exited unexpectedly')
         return
@@ -244,6 +248,8 @@ async function explainMissing(error) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try { await run() } catch (error) {
+    // Intentional refusals lead with one JSON line an agent can act on; the plain message follows.
+    if (error.intentional) console.error(JSON.stringify({ ok: false, code: error.code, message: error.message, fix: error.fix, intentional: true }))
     console.error(error.message)
     process.exitCode = 1
     await explainMissing(error)

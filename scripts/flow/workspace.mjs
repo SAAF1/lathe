@@ -729,7 +729,9 @@ async function onOpenOutline(key, options) {
     }
     const heading = headings.get(group) ?? cards.get(flowFrameId).button.firstElementChild
     const first = cards.get(flowFrameId)
-    focusSidebarPoint(first.x + heading.offsetWidth / 2, first.y - flowHeadingSpace + heading.offsetHeight / 2)
+    if (!isBoxInExposedViewport(first, { minScale: .45 })) {
+      focusSidebarPoint(first.x + heading.offsetWidth / 2, first.y - flowHeadingSpace + heading.offsetHeight / 2)
+    }
     return
   }
   if (!outlinesByFlow) getOutline()
@@ -740,7 +742,9 @@ async function onOpenOutline(key, options) {
     if (selectedSection?.dataset.sectionKey === key) {
       const surface = selectedSection.querySelector('.variant-section-surface')
       const bounds = sectionBounds.get(surface)
-      if (bounds) focusSidebarPoint((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2)
+      if (bounds && !isBoxInExposedViewport({ x: bounds.left, y: bounds.top, width: bounds.right - bounds.left, height: bounds.bottom - bounds.top }, { minScale: .45 })) {
+        focusSidebarPoint((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2)
+      }
     }
     return
   }
@@ -826,7 +830,8 @@ function inspectVariant(frame, action, details) {
   }
   if (action === 'focus-layer') {
     const bounds = variantFrames.get(frame.variant)?.bounds
-    if (expanded && inspectedVariant === frame.variant && bounds && Number.isFinite(details?.x) && Number.isFinite(details?.y)) {
+    if (expanded && inspectedVariant === frame.variant && bounds && !isBoxInExposedViewport(bounds) &&
+        Number.isFinite(details?.x) && Number.isFinite(details?.y)) {
       focusSidebarPoint(bounds.x + details.x, bounds.y + bounds.labelHeight + details.y)
     }
     return
@@ -952,16 +957,39 @@ function center(id, width = viewport.clientWidth) {
   camera.y = Math.round((viewport.clientHeight - card.height * camera.scale) / 2 - card.y * camera.scale)
 }
 
-// Sidebar navigation centers on the exposed canvas after the new panels mount.
-function focusSidebarPoint(x, y, scale = .5) {
+function exposedCanvasBounds() {
   const view = viewport.getBoundingClientRect()
   const visible = window.visualViewport
   const sidebar = document.querySelector('#workspace-sidebar').getBoundingClientRect()
   const inspector = (document.querySelector('#variant-properties') || dock).getBoundingClientRect()
-  const left = Math.max(view.left, visible.offsetLeft, sidebar.right)
-  const right = Math.min(view.right, visible.offsetLeft + visible.width, inspector.left)
-  const top = Math.max(view.top, visible.offsetTop)
-  const bottom = Math.min(view.bottom, visible.offsetTop + visible.height)
+  return {
+    view,
+    left: Math.max(view.left, visible.offsetLeft, sidebar.right),
+    right: Math.min(view.right, visible.offsetLeft + visible.width, inspector.left),
+    top: Math.max(view.top, visible.offsetTop),
+    bottom: Math.min(view.bottom, visible.offsetTop + visible.height),
+  }
+}
+
+// Once a frame is already visible in the exposed canvas, clicking it or its layers keeps the camera still.
+function isBoxInExposedViewport(box, { minScale = 0 } = {}) {
+  if (!box || camera.scale < minScale) return false
+  const { view, left, right, top, bottom } = exposedCanvasBounds()
+  const width = right - left, height = bottom - top
+  if (width <= 0 || height <= 0) return false
+  const x1 = view.left + camera.x + box.x * camera.scale
+  const y1 = view.top + camera.y + box.y * camera.scale
+  const x2 = x1 + box.width * camera.scale
+  const y2 = y1 + ((box.labelHeight ?? 0) + box.height) * camera.scale
+  const ox = Math.min(x2, right) - Math.max(x1, left)
+  const oy = Math.min(y2, bottom) - Math.max(y1, top)
+  if (ox <= 0 || oy <= 0) return false
+  return ox >= Math.min(Math.max(1, x2 - x1), width) * .25 && oy >= Math.min(Math.max(1, y2 - y1), height) * .25
+}
+
+// Sidebar navigation centers on the exposed canvas after the new panels mount.
+function focusSidebarPoint(x, y, scale = .5) {
+  const { view, left, right, top, bottom } = exposedCanvasBounds()
   camera.scale = scale
   camera.x = (left + right) / 2 - view.left - x * camera.scale
   camera.y = (top + bottom) / 2 - view.top - y * camera.scale
@@ -969,6 +997,7 @@ function focusSidebarPoint(x, y, scale = .5) {
 }
 
 function focusSidebarFrame(card, scale) {
+  if (isBoxInExposedViewport(card, { minScale: scale === undefined ? .45 : 0 })) return
   focusSidebarPoint(card.x + card.width / 2, card.y + card.labelHeight + card.height / 2, scale)
 }
 
@@ -2719,12 +2748,14 @@ sidebar = connectSidebar({
   navigate: navigateToFrame,
   focusResult: node => {
     pendingInspectTarget = null
-    node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+    node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
     if (expanded && active) {
       setFrameSelected(true)
       const card = cards.get(active)
-      const box = node.getBoundingClientRect()
-      focusSidebarPoint(card.x + box.left + box.width / 2, card.y + card.labelHeight + box.top + box.height / 2)
+      if (!isBoxInExposedViewport(card)) {
+        const box = node.getBoundingClientRect()
+        focusSidebarPoint(card.x + box.left + box.width / 2, card.y + card.labelHeight + box.top + box.height / 2)
+      }
     }
     return !node.dispatchEvent(new Event('select-inspector-variable-use', { bubbles: true, composed: true, cancelable: true }))
   },

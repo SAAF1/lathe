@@ -9,6 +9,7 @@ const failure = (status, message, code) => Object.assign(Error(message), { statu
 export function helperClient(stateDir, binding, { helperPort = 5188, allowDirectWrite = false, noAi = true, manualSave = false } = {}) {
   if (!Number.isInteger(helperPort) || helperPort < 1 || helperPort > 65535) throw Error('Expected a valid helper port')
   return async function handle(message) {
+    // Guardrail: see docs/decisions/direct-write-opt-in.md
     if (DIRECT_WRITE_OPS.has(message.type)) {
       if (!allowDirectWrite) throw failure(403, 'Direct source writes require --allow-direct-write', 'DIRECT_WRITE_DISABLED')
     } else if (!ALWAYS_ALLOWED.has(message.type)) throw failure(403, 'Unsupported proxy operation', 'OPERATION_DENIED')

@@ -1531,3 +1531,55 @@ test('SPA frame switches reuse the live iframe with theme emulation, dynamic UUI
   assert.equal(await page.locator('#notice').isVisible(), false)
   assert.deepEqual(pageErrors, [])
 })
+
+test('clicking a layer or frame in Layers does not move the camera once the frame is in the viewport', async () => {
+  const h = await createHarness({
+    canvas: true, dock: true, flowFrames: lifecycleFrames,
+    flowPages: { ...flowPages, '/': { body: '<main><h1>Home</h1><button id="layer-btn">Save changes</button></main>' } },
+  })
+  try {
+    await h.page.locator('#flow-toggle').click()
+    await h.open()
+    const sidebar = h.page.locator('#workspace-sidebar')
+    const camera = () => h.page.locator('#map').evaluate(node => node.style.transform)
+    await sidebar.getByRole('button', { name: 'Show flows' }).click()
+    const menu = sidebar.getByRole('group', { name: 'Flows and frames' })
+
+    // 1. From zoomed-out overview, selecting a frame still auto-locates at 50%.
+    await menu.getByRole('button', { name: 'Home', exact: true }).click()
+    await h.page.locator('[data-frame="home"][aria-pressed="true"]').waitFor()
+    assert.equal(await h.page.locator('#zoom').textContent(), '50%')
+
+    // 2. Zoom to 100% and pan slightly while keeping the frame in the viewport.
+    await h.page.locator('#zoom-preset').selectOption('1', { force: true })
+    await h.page.locator('#viewport').dispatchEvent('wheel', { deltaX: 40, deltaY: 30, bubbles: true, cancelable: true })
+    const settledCamera = await camera()
+
+    // Clicking an inner DOM layer inside that visible frame keeps the camera untouched.
+    const tree = sidebar.getByRole('tree', { name: 'Layers', exact: true })
+    await h.page.getByRole('button', { name: 'Collapse layers', exact: true }).click()
+    await h.page.getByRole('button', { name: 'Expand layers', exact: true }).click()
+    const buttonRow = tree.getByRole('treeitem', { name: 'Save changes', exact: true })
+    await buttonRow.waitFor()
+    await buttonRow.locator(':scope > .workspace-layer-line').click()
+    assert.equal(await camera(), settledCamera, 'clicking a layer inside a visible frame does not move the camera')
+    assert.equal(await buttonRow.getAttribute('aria-selected'), 'true')
+
+    // Clicking the frame row and flow row again keeps the camera untouched too.
+    await sidebar.getByRole('button', { name: 'Show flows' }).click()
+    await menu.getByRole('button', { name: 'Home', exact: true }).click()
+    assert.equal(await camera(), settledCamera, 'clicking an already-visible frame does not move the camera')
+    const flowRow = tree.getByRole('treeitem', { name: 'Home', exact: true }).first()
+    await flowRow.locator(':scope > .workspace-layer-line').click()
+    assert.equal(await camera(), settledCamera, 'clicking a visible flow row does not move the camera')
+
+    // 3. Pan far away so the frame leaves the viewport; clicking the frame now auto-locates it at 50%.
+    await h.page.locator('#viewport').dispatchEvent('wheel', { deltaX: 4000, deltaY: 3000, bubbles: true, cancelable: true })
+    const offscreenCamera = await camera()
+    assert.notEqual(offscreenCamera, settledCamera)
+    await sidebar.getByRole('button', { name: 'Show flows' }).click()
+    await menu.getByRole('button', { name: 'Home', exact: true }).click()
+    assert.notEqual(await camera(), offscreenCamera, 'clicking an offscreen frame moves the camera to locate it')
+    assert.equal(await h.page.locator('#zoom').textContent(), '50%')
+  } finally { await h.close() }
+})

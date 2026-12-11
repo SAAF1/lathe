@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { captureGuard, guardedRequest, hasMockServiceWorker, unmockedApis } from '../scripts/flow/capture-context.mjs'
 import { configCommand } from '../scripts/flow/config-cli.mjs'
@@ -193,6 +194,34 @@ test('withoutViteProxy keeps only the listed attested entries', async t => {
   t.after(() => rm(remoteRegex, { recursive: true, force: true }))
   await writeFile(join(remoteRegex, '.proxyrc.json'), JSON.stringify({ '^/api/reports\\?export=.*': 'https://staging.example.com', '/api': 'http://localhost:4000' }))
   await assert.rejects(forwardedPaths(remoteRegex, { syntheticApi: ['/api'] }), /regex proxy rule/, 'non-loopback regex rules are refused when syntheticApi is set')
+})
+
+test('a Vite config whose plugin keeps a timer open is read promptly in a child, and a dynamic bypass still fails closed', async t => {
+  const { app, put } = await project(t)
+  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(app, 'node_modules'), 'dir')
+  await put(join(app, 'package.json'), { name: 'timer-app', private: true, type: 'module' })
+  await put(join(app, 'vite.config.mjs'), `export default {
+  plugins: [{ name: 'watcher', configResolved() { setInterval(() => {}, 1000) } }],
+  server: { proxy: { '/api': { target: 'http://127.0.0.1:4000', bypass() {} }, '/local': 'http://localhost:4001' } },
+}
+`)
+  const started = performance.now()
+  const { rules } = await forwardedPaths(app)
+  assert.ok(performance.now() - started < 5000, 'the plugin timer does not hold the read open')
+  const byKey = Object.fromEntries(rules.map(rule => [rule.key, rule]))
+  assert.deepEqual([byKey['/api'].source, byKey['/api'].loopback, byKey['/local'].loopback], ['vite server.proxy', false, true])
+  await assert.rejects(forwardedPaths(app, { syntheticApi: ['/api'] }), /syntheticApi refused: \/api is forwarded by \/api \(vite server\.proxy\)/,
+    'the bypass function is seen inside the child, so its loopback target is never trusted')
+  assert.equal(forwardedRule((await forwardedPaths(app, { syntheticApi: ['/local'] })).rules, '/local/x', 'fetch'), undefined)
+})
+
+test('a hung Vite config times out cleanly, fails closed, and reports a timeout instead of a code proxy', async t => {
+  const { app, put } = await project(t)
+  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(app, 'node_modules'), 'dir')
+  await put(join(app, 'package.json'), { name: 'hung-app', private: true, type: 'module' })
+  await put(join(app, 'vite.config.mjs'), 'export default async () => new Promise(done => setTimeout(done, 10000))\n')
+  await assert.rejects(forwardedPaths(app, { viteTimeoutMs: 250 }),
+    /Synthetic capture refused: vite\.config\.mjs could not be read in time \(timed out\)/)
 })
 
 test('sign-in reports each blocked call once and stops only for sign-in or session calls', () => {

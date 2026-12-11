@@ -278,10 +278,61 @@ test('P1-B: an inner host element inside a library component refuses instead of 
   // Clicking the inner <span> walks span (tag 5, hop 0) -> button (tag 5, hop 1) -> Button (tag 11, hop 2).
   // Climbing past the intermediate <button> host refuses cleanly.
   const inner = await locator.locate(binding, request([innerSpan, hostFiber, buttonCall]))
-  assert.deepEqual([inner.located, inner.reason, inner.hop], [false, 'inner-library-element', 1])
+  assert.deepEqual([inner.located, inner.reason, inner.hop, inner.enclosingName], [false, 'inner-library-element', 1, 'Button'])
   // Clicking the root <button> host itself (hop 0 -> Button at hop 1) still resolves cleanly with hop: 1.
   const root = await locator.locate(binding, request([hostFiber, buttonCall]))
   assert.deepEqual([root.located, root.tag, root.hop], [true, 'AppButton', 1])
+})
+
+test('a bundler-deduplicated library name (esbuild Button2, Rolldown Button$1) matches only above a node_modules hop', async t => {
+  const { locator, binding, frameAt } = await setup(t)
+  const frame = frameAt('(0, _jsx.jsxDEV)(_ui.Button, { variant: "primary"')
+  const expected = site('<AppButton variant="primary"')
+  for (const name of ['Button2', 'Button$1']) {
+    const fiber = { ...buttonFiber({ variant: 'primary', children: 'Save' }, frame), names: [name] }
+    const result = await locator.locate(binding, request([hostFiber, fiber]))
+    assert.deepEqual([result.located, result.tag, result.line, result.ambiguous], [true, 'AppButton', expected.line, false], name)
+  }
+})
+
+test('an app-authored Heading2 with no library hop below never matches a sibling <Heading> with the same props', async t => {
+  const headings = `import { Heading, Heading2 } from './ui'
+export const Page = () => [
+<Heading level="1">Title</Heading>,
+<Heading2 level="1">Title</Heading2>,
+]
+`
+  const ws = await workspace({ 'src/Headings.tsx': headings })
+  t.after(ws.cleanup)
+  const code = 'const Page = () => [(0, _jsx.jsx)(_ui.Heading, { level: "1", children: "Title" }), (0, _jsx.jsx)(_ui.Heading2, { level: "1", children: "Title" })]'
+  const server = await bundleServer({ '/main.js': evalModule('./src/Headings.tsx', code) })
+  t.after(server.close)
+  const frame = { fn: 'Page', url: 'webpack-internal:///./src/Headings.tsx', ...position(code, '(0, _jsx.jsx)(_ui.Heading2') }
+  const fiber = { tag: 0, names: ['Heading2'], props: { level: '1', children: 'Title' }, frame }
+  const result = await createSourceLocator().locate({ origin: server.origin, source: ws.root }, request([fiber]))
+  assert.deepEqual([result.located, result.tag, result.line, result.candidateCount], [true, 'Heading2', 4, 1])
+})
+
+test('exact library names (Trash2 beside <Trash>) stay unique instead of becoming ambiguous via suffix stripping', async t => {
+  const icons = `import { Trash, Trash2 } from 'lucide-react'
+export const Icons = () => [
+<Trash size="sm" />,
+<Trash2 size="sm" />,
+]
+`
+  const ws = await workspace({ 'src/Icons.tsx': icons })
+  t.after(ws.cleanup)
+  const code = 'const Icons = () => [(0, _jsx.jsx)(_i.Trash, { size: "sm" }), (0, _jsx.jsx)(_i.Trash2, { size: "sm" })]'
+  const lib = 'function Trash2() { return (0, _jsx.jsx)("svg", {}) }'
+  const server = await bundleServer({
+    '/main.js': evalModule('./src/Icons.tsx', code),
+    '/vendor.js': evalModule('./node_modules/lucide-react/index.js', lib),
+  })
+  t.after(server.close)
+  const svgHost = { tag: 5, names: ['svg'], props: {}, frame: { fn: 'Trash2', url: 'webpack-internal:///./node_modules/lucide-react/index.js', ...position(lib, '(0, _jsx.jsx)("svg"') } }
+  const call = { tag: 0, names: ['Trash2'], props: { size: 'sm' }, frame: { fn: 'Icons', url: 'webpack-internal:///./src/Icons.tsx', ...position(code, '(0, _jsx.jsx)(_i.Trash2') } }
+  const result = await createSourceLocator().locate({ origin: server.origin, source: ws.root }, request([svgHost, call]))
+  assert.deepEqual([result.located, result.tag, result.line, result.ambiguous, result.candidateCount], [true, 'Trash2', 4, false, 1])
 })
 
 test('Parcel 2.13 React 19 bundles resolve /__parcel_source_root/ maps under a subpath and fall back to source maps above maxParseBytes', async t => {
