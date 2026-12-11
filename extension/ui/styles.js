@@ -114,7 +114,7 @@
     }
     .li-component-description { margin: 0; overflow-wrap: anywhere; }
     .li-row.li-component-prop {
-      display: grid; grid-template-columns: repeat(2, minmax(0, var(--li-field-width)));
+      display: grid; grid-template-columns: repeat(2, minmax(0, var(--li-field-width))) auto;
       align-items: center; min-height: var(--li-field-height);
     }
     .li-component-prop > .li-caption { overflow-wrap: anywhere; font-size: var(--li-type-size); }

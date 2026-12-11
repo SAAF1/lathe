@@ -884,3 +884,21 @@ test('utility families collapse into Utilities on mixed boards, stay expanded on
     assert.equal(await utilities.evaluate(node => node.open), true, 'Utilities stays open after setting a verdict')
   } finally { await h.close() }
 })
+
+test('typography rows with no readable font fields show Set in code instead of a misleading default preview', async t => {
+  const { dir, save } = await tempDir(t)
+  await save('app/package.json', '{"dependencies":{"@mui/material":"^7.0.0"}}')
+  await save('app/src/theme.ts', `import { createTheme } from '@mui/material/styles'
+    import { makeSize } from './helpers'
+    export const theme = createTheme({ typography: { h1: { fontSize: makeSize() }, h2: { fontSize: '2rem', fontWeight: 700 } } })`)
+  await save('canvas/canvas-project.json', '{"version":1}')
+  const api = createReviewApi(join(dir, 'canvas'), async () => [], join(dir, 'app'))
+  const { h, sheet } = await openSheet(api)
+  try {
+    const h1Row = sheet.locator('.ds-type-row', { hasText: 'H1' })
+    const h2Row = sheet.locator('.ds-type-row', { hasText: 'H2' })
+    await h1Row.waitFor()
+    assert.equal(await h1Row.locator('.ds-type-sample').innerText(), 'Set in code')
+    assert.match(await h2Row.locator('.ds-type-sample').innerText(), /quick brown fox/i)
+  } finally { await h.close() }
+})

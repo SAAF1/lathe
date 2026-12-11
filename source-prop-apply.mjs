@@ -103,11 +103,57 @@ async function analyzeCallSite(repoRoot, { file, line, column, columnBase = 1, c
   return { resolved, code, fileSha256, ...hit, def }
 }
 
+function literalStyleValue(node) {
+  if (!node) return null
+  if (node.type === 'StringLiteral') return node.value
+  if (node.type === 'NumericLiteral') return node.value
+  if (node.type === 'UnaryExpression' && node.operator === '-' && node.argument?.type === 'NumericLiteral') return -node.argument.value
+  return null
+}
+
+const fixedDimension = value => value !== undefined && (typeof value === 'number' || (typeof value === 'string' && !/^(?:auto|inherit|initial|unset|fit-content|max-content|min-content)$|%$/.test(value.trim())))
+
+// Reads literal top-level visual keys from sx={{...}} / style={{...}} so the Inspector can warn when
+// a fixed inline style may hide a component prop (without executing code or guessing CSS specificity).
+function fixedStyleOverrides(opening) {
+  const found = Object.create(null)
+  for (const attr of opening.attributes ?? []) {
+    if (attr.type !== 'JSXAttribute' || (attr.name?.name !== 'sx' && attr.name?.name !== 'style')) continue
+    const expr = attr.value?.type === 'JSXExpressionContainer' ? attr.value.expression : null
+    const objects = expr?.type === 'ObjectExpression' ? [expr]
+      : expr?.type === 'ArrayExpression' ? expr.elements.filter(item => item?.type === 'ObjectExpression') : []
+    for (const obj of objects) {
+      for (const prop of obj.properties ?? []) {
+        if (prop.type !== 'ObjectProperty' || prop.computed) continue
+        const key = prop.key.type === 'Identifier' ? prop.key.name : prop.key.type === 'StringLiteral' ? prop.key.value : null
+        const value = literalStyleValue(prop.value)
+        if (key && value !== null) found[key] = value
+      }
+    }
+  }
+  const overrides = Object.create(null)
+  const fill = found.bgcolor ?? found.backgroundColor ?? found.background
+  if (fill !== undefined) overrides.color = { label: 'Fixed fill', value: String(fill) }
+  else if (found.color !== undefined) overrides.color = { label: 'Fixed color', value: String(found.color) }
+  const hasWidth = fixedDimension(found.width), hasHeight = fixedDimension(found.height)
+  const boxSize = hasWidth && hasHeight ? found.width + ' × ' + found.height : null
+  const namedSize = ['height', 'minHeight', 'padding', 'p', 'px', 'py', 'fontSize']
+    .map(key => fixedDimension(found[key]) ? key + ' ' + found[key] : null).find(Boolean)
+  if (boxSize) {
+    overrides.size = { label: 'Fixed size', value: boxSize }
+    overrides.variant = { label: 'Fixed size', value: boxSize }
+  } else if (namedSize) {
+    overrides.size = { label: 'Fixed size', value: namedSize }
+  }
+  return overrides
+}
+
 export async function inspectComponentCallSite(repoRoot, request, options = {}) {
   const site = await analyzeCallSite(repoRoot, request || {}, options)
   if (site.error) return { ok: false, reason: site.error, fileSha256: site.fileSha256 ?? null }
   const { opening, inMap, fileSha256, def } = site
   const block = inMap ? 'inside-repeated-map' : opening.attributes.some(a => a.type === 'JSXSpreadAttribute') ? 'uses-spread-props' : null
+  const fixedStyles = fixedStyleOverrides(opening)
   const props = Object.create(null)
   const names = new Set(Object.keys(def.options ?? {}))
   if (opening.attributes.some(a => a.name?.name === 'disabled')) names.add('disabled')
@@ -119,7 +165,8 @@ export async function inspectComponentCallSite(repoRoot, request, options = {}) 
     if (reason && current.authored === 'omitted') continue
     // TypeScript knows a prop's type, not its runtime default: leave it unknown so the Inspector shows Default.
     const defaultValue = def.typescript ? undefined : type === 'boolean' ? def.defaults?.[name] === true : def.defaults?.[name]
-    props[name] = { authored: current.authored, value: current.value, defaultValue, options: reason ? [] : options, reason }
+    props[name] = { authored: current.authored, value: current.value, defaultValue, options: reason ? [] : options, reason,
+      ...(!reason && fixedStyles[name] ? { fixedStyle: fixedStyles[name] } : {}) }
   }
   // Only text already written at the call site as a single-line literal; omitted or dynamic text is not offered.
   for (const name of textProps(def)) {

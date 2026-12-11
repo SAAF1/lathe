@@ -154,13 +154,13 @@ test('a visibly rendered text prop edits source on Enter, ignores Escape, surviv
   const file = 'src/pages/Promo.tsx'
   const source = `import { Banner } from '../components/Banner'
 export function Promo() {
-  return <Banner title="Other target" trackingCode="abc" />
+  return <Banner title="Other target" color="error" sx={{ bgcolor: 'grey.800' }} trackingCode="abc" />
 }`
   const site = locateLineCol(source, '<Banner')
   const ws = await makeWorkspace({
     [file]: source,
-    'src/components/Banner.tsx': `export function Banner({ title, trackingCode }: { title?: string, trackingCode?: string }) {
-      return <button data-code={trackingCode}>{title}</button>
+    'src/components/Banner.tsx': `export function Banner({ title, color, trackingCode }: { title?: string, color?: 'primary' | 'error', trackingCode?: string, sx?: any }) {
+      return <button data-code={trackingCode} data-color={color}>{title}</button>
     }`,
   })
   t.after(ws.cleanup)
@@ -204,6 +204,9 @@ export function Promo() {
   await h.select('#other')
   const title = h.host.getByRole('textbox', { name: 'Title', exact: true })
   await title.waitFor()
+  const colorInfo = h.host.getByRole('button', { name: 'About color style override', exact: true })
+  await colorInfo.waitFor()
+  assert.match(await colorInfo.getAttribute('aria-description'), /Fixed fill \(grey\.800\)/)
   assert.equal(await title.inputValue(), 'Other target')
   assert.equal(await h.host.getByText('Tracking code').count(), 0, 'an authored string the page does not show gets no row')
 

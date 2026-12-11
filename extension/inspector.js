@@ -134,6 +134,7 @@
       properties.push({
         id, value, rawValue: prop.value, authored: prop.authored, unavailableReason,
         options: unknownBoolean ? booleanOptions : prop.options, validOptions: prop.options,
+        ...(prop.fixedStyle ? { fixedStyle: prop.fixedStyle } : {}),
       })
     }
     properties.sort((a, b) => Number(a.authored === 'omitted') - Number(b.authored === 'omitted') ||
@@ -229,15 +230,41 @@
         throw Error(directPropReasons[result?.reason] || result?.reason || 'Could not update component prop.')
       }
       await sourceApplyUI?.checkStatus({ clearError: true })
-      const deadline = performance.now() + 600
-      while (node.isConnected && performance.now() < deadline) {
+      const matchesLive = () => {
         const liveProps = liveComponentProps(node)
-        if (liveProps && (liveProps[property.id] === next ||
-          (result.authored === 'omitted' && !Object.hasOwn(liveProps, property.id)))) break
+        return Boolean(liveProps && (liveProps[property.id] === next ||
+          (result.authored === 'omitted' && !Object.hasOwn(liveProps, property.id))))
+      }
+      const deadline = performance.now() + 600
+      let synced = false
+      while (node.isConnected && performance.now() < deadline) {
+        if (matchesLive()) { synced = true; break }
         await new Promise(resolve => setTimeout(resolve, 25))
       }
       if (selection.current === node && node.isConnected && isCurrentRoute(path, version)) {
         await inspectSelectedComponent(node, path)
+        if (!synced && liveComponentProps(node)) {
+          // Give slower bundlers (Webpack/Next) up to 2.5s before surfacing a reload hint, and clear it if it lands.
+          const reloadHint = 'Saved, but the page hasn’t updated — try reloading.'
+          void (async () => {
+            const slowDeadline = performance.now() + 1900
+            while (selection.current === node && node.isConnected && isCurrentRoute(path, version) && performance.now() < slowDeadline) {
+              if (matchesLive()) { await inspectSelectedComponent(node, path); return }
+              await new Promise(resolve => setTimeout(resolve, 100))
+            }
+            if (selection.current !== node || !node.isConnected || !isCurrentRoute(path, version) || matchesLive()) return
+            status(reloadHint)
+            const clearDeadline = performance.now() + 3000
+            while (selection.current === node && node.isConnected && isCurrentRoute(path, version) && performance.now() < clearDeadline) {
+              if (matchesLive()) {
+                if (get('status')?.textContent === reloadHint) status('')
+                await inspectSelectedComponent(node, path)
+                return
+              }
+              await new Promise(resolve => setTimeout(resolve, 150))
+            }
+          })()
+        }
       }
       return
     }

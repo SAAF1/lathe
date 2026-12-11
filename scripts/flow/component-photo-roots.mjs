@@ -38,6 +38,23 @@ export function inspectPhotoRoots() {
   }
 
   const painted = color => color && color !== 'transparent' && !/^rgba\(.*?,\s*0\)$/.test(color)
+  const hasPaint = style => painted(style.backgroundColor) || style.backgroundImage !== 'none' ||
+    ['Top', 'Left', 'Bottom', 'Right'].some(side => parseFloat(style['border' + side + 'Width']) &&
+      painted(style['border' + side + 'Color']))
+  function hasVisualDescendant(node) {
+    let checked = 0
+    for (const child of node.querySelectorAll('*')) {
+      if (++checked > 16) break
+      if (!child.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
+      const box = child.getBoundingClientRect()
+      if (box.width < 2 || box.height < 2) continue
+      if (child.matches('img') && child.complete && child.naturalWidth > 0) return true
+      if (child.matches('svg') && child.children.length > 0) return true
+      if (child.matches('canvas,video,input,textarea,select,fieldset,progress,meter')) return true
+      if (hasPaint(getComputedStyle(child))) return true
+    }
+    return false
+  }
   function eligible(node) {
     if (!node.isConnected || node.closest('[hidden],[inert],[aria-hidden="true"],dialog:not([open])') ||
         !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
@@ -46,12 +63,12 @@ export function inspectPhotoRoots() {
         rect.height > Math.min(innerHeight, 512) || node.getClientRects().length !== 1) return false
     const style = getComputedStyle(node)
     if (node.matches('div,span,section') && !node.innerText?.trim() &&
-        !node.querySelector('img,svg,canvas,input,button,select,textarea')) return false
-    if (painted(style.backgroundColor) || style.backgroundImage !== 'none' ||
-        ['Top','Left','Bottom','Right'].some(side => parseFloat(style['border' + side + 'Width']) &&
-          painted(style['border' + side + 'Color']))) return true
+        !node.querySelector('img,svg,canvas,video,input,button,select,textarea')) return false
+    if (hasPaint(style)) return true
     if (node.matches('img')) return node.complete && node.naturalWidth > 0
-    return painted(style.color) && [...node.childNodes].some(child => child.nodeType === 3 && child.textContent.trim())
+    if (node.matches('svg')) return node.children.length > 0
+    if (painted(style.color) && [...node.childNodes].some(child => child.nodeType === 3 && child.textContent.trim())) return true
+    return hasVisualDescendant(node)
   }
   const candidates = []
   for (const node of document.body.querySelectorAll('*')) {

@@ -119,14 +119,19 @@ function stylesPanel(styles, ctx) {
     const label = ui.element('span', 'ds-type-label')
     label.append(ui.element('span', 'ds-type-name', styleName(item.name)), ui.element('span', 'ds-type-meta', meta))
     if (style.family) label.append(ui.element('span', 'ds-type-family', firstFont(style.family)))
-    const sample = ui.element('span', 'ds-type-sample', styleSample)
-    if (size !== null) sample.style.fontSize = Math.min(size, 96) + 'px'
-    if (style.family && !/^var\(/.test(style.family)) sample.style.fontFamily = style.family
-    if (style.weight) sample.style.fontWeight = style.weight
-    // rem values resolve against the app's 16px root, not the workspace page's own root size.
-    const line = lineHeightPixels(style.lineHeight, size)
-    if (style.lineHeight) sample.style.lineHeight = line === null ? style.lineHeight : line + 'px'
-    if (style.letterSpacing) sample.style.letterSpacing = pixels(style.letterSpacing) === null ? style.letterSpacing : pixels(style.letterSpacing) + 'px'
+    const hasPreviewStyle = size !== null || Boolean(style.weight) || Boolean(style.family && !/^var\(/.test(style.family))
+    const sample = hasPreviewStyle
+      ? ui.element('span', 'ds-type-sample', styleSample)
+      : ui.element('span', 'ds-type-sample ds-type-unavailable', 'Set in code')
+    if (hasPreviewStyle) {
+      if (size !== null) sample.style.fontSize = Math.min(size, 96) + 'px'
+      if (style.family && !/^var\(/.test(style.family)) sample.style.fontFamily = style.family
+      if (style.weight) sample.style.fontWeight = style.weight
+      // rem values resolve against the app's 16px root, not the workspace page's own root size.
+      const line = lineHeightPixels(style.lineHeight, size)
+      if (style.lineHeight) sample.style.lineHeight = line === null ? style.lineHeight : line + 'px'
+      if (style.letterSpacing) sample.style.letterSpacing = pixels(style.letterSpacing) === null ? style.letterSpacing : pixels(style.letterSpacing) + 'px'
+    }
     row.append(label, sample, ...flags(item))
     list.append(row)
   }

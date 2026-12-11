@@ -23,8 +23,17 @@
     const rows = []
     if (context.component?.library) rows.push(ui.caption(context.component.library))
     if (context.component?.description) rows.push(ui.element('p', 'li-component-description', context.component.description))
-    function addProperty(label, control) {
-      const row = ui.row(ui.caption(label), control)
+    function addProperty(label, control, fixedStyle = null) {
+      const cells = [ui.caption(label), control]
+      if (fixedStyle) {
+        const explanation = fixedStyle.label + ' (' + fixedStyle.value + ') — ' + label + ' may not show while this style is set.'
+        const info = ui.action('About ' + label.toLowerCase() + ' style override', 'info', () => {})
+        info.dataset.tooltipOnClick = 'true'
+        info.setAttribute('aria-description', explanation)
+        ui.setTooltip(info, explanation)
+        cells.push(info)
+      }
+      const row = ui.row(...cells)
       row.classList.add('li-component-prop')
       rows.push(row)
     }
@@ -104,7 +113,7 @@
         toggle.disabled = context.disabled
         toggle.onclick = () => context.run(() =>
           context.previewComponentProperty(context.node, component, prop, !prop.value, false))
-        addProperty(label, toggle)
+        addProperty(label, toggle, prop.fixedStyle)
         continue
       }
       const trigger = ui.selectTrigger(label)
@@ -116,7 +125,7 @@
       ui.createControls(context).attachMenu(trigger, label, menu, prop.value, next => context.run(() =>
         context.previewComponentProperty(context.node, component, prop, next, component.sourcePreview && next === null)),
       { description: component.directSource ? 'Saves directly to source · Undo in History' : 'Saved in Edits · Preview resets on reload' })
-      addProperty(label, trigger)
+      addProperty(label, trigger, prop.fixedStyle)
     }
     const title = context.component?.name || 'Component'
     if (!context.buttonSize) return ui.section(title, ...rows)

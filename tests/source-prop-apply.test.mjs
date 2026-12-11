@@ -321,3 +321,35 @@ export function Card({ title, subtitle, trackingCode }: { title?: string, subtit
   assert.equal(result.applied, true, 'ReactNode props are free text too')
   assert.equal((await listSnapshots(ws.stateDir, ws.bindingId))[0].label, `Set Card subtitle="${'x'.repeat(39)}…"`)
 })
+
+test('inspectComponentCallSite reports literal sx/style overrides on matching props and ignores unrelated spacing', async t => {
+  const page = `import { Fab } from '../components/Fab'
+export function Page() {
+  return (
+    <>
+      <Fab color="error" size="large" variant="extended" sx={{ width: 48, height: 48, bgcolor: 'grey.800' }} />
+      <Fab color="primary" size="small" variant="circular" sx={{ mt: 2, width: '100%', borderRadius: 2 }} />
+      <Fab color="primary" size="small" sx={{ color: '#333', p: 2 }} />
+    </>
+  )
+}
+`
+  const ws = await makeWorkspace({
+    'src/components/Fab.tsx': `export function Fab({ color, size, variant }: { color?: 'primary' | 'error'; size?: 'small' | 'large'; variant?: 'circular' | 'extended'; sx?: any }) { return <button data-color={color} data-size={size} data-variant={variant} /> }`,
+    'src/pages/Page.tsx': page,
+  })
+  t.after(ws.cleanup)
+  const overridden = await inspectComponentCallSite(ws.repoRoot, { file: 'src/pages/Page.tsx', ...locateLineCol(page, '<Fab color="error"'), componentName: 'Fab' })
+  assert.deepEqual(overridden.props.color.fixedStyle, { label: 'Fixed fill', value: 'grey.800' })
+  assert.deepEqual(overridden.props.size.fixedStyle, { label: 'Fixed size', value: '48 × 48' })
+  assert.deepEqual(overridden.props.variant.fixedStyle, { label: 'Fixed size', value: '48 × 48' })
+
+  const clean = await inspectComponentCallSite(ws.repoRoot, { file: 'src/pages/Page.tsx', ...locateLineCol(page, '<Fab color="primary" size="small" variant="circular"'), componentName: 'Fab' })
+  assert.equal(clean.props.color.fixedStyle, undefined)
+  assert.equal(clean.props.size.fixedStyle, undefined)
+  assert.equal(clean.props.variant.fixedStyle, undefined)
+
+  const textStyle = await inspectComponentCallSite(ws.repoRoot, { file: 'src/pages/Page.tsx', ...locateLineCol(page, '<Fab color="primary" size="small" sx={{ color'), componentName: 'Fab' })
+  assert.deepEqual(textStyle.props.color.fixedStyle, { label: 'Fixed color', value: '#333' })
+  assert.deepEqual(textStyle.props.size.fixedStyle, { label: 'Fixed size', value: 'p 2' })
+})

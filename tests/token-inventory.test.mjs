@@ -135,3 +135,29 @@ test('CSS entry, relative imports, semantic spacing and inline literal evidence 
   assert.equal(scan.tokens.find(t => t.name === '--text-2xs').proof, null)
   assert.deepEqual(scan.tokens.find(t => t.name === '--font-sans').proof, { var: '--font-sans' })
 })
+
+test('MUI typography evaluates arithmetic and pxToRem and keeps base fields when a responsive spread is unresolved', t => {
+  const root = fixture(t, {
+    'package.json': { dependencies: { '@mui/material': '^7.0.0' } },
+    'src/theme.ts': `import { createTheme } from '@mui/material/styles';
+      import { pxToRem, responsiveFontSizes, unknownPalette } from 'helpers';
+      export const theme = createTheme({
+        palette: { primary: { main: '#111111' }, ...unknownPalette },
+        typography: {
+          h1: { fontWeight: 800, lineHeight: 80 / 64, fontSize: pxToRem(40), ...responsiveFontSizes({ lg: 64 }) },
+          body2: { fontSize: pxToRem(14), lineHeight: 22 / 14 },
+        },
+      })`,
+    'src/custom-rem.ts': `import { createTheme } from '@mui/material/styles';
+      const pxToRem = (n: number) => n / 10 + 'rem';
+      export const customTheme = createTheme({ typography: { h6: { fontSize: pxToRem(40) } } })`,
+  })
+  const scan = scanTokens(root)
+  const h1 = scan.tokens.find(t => t.name === 'h1')
+  const body2 = scan.tokens.find(t => t.name === 'body2')
+  const h6 = scan.tokens.find(t => t.name === 'h6')
+  assert.equal(scan.tokens.find(t => t.name === 'primary.main'), undefined, 'unresolved spread still clears non-typography objects')
+  assert.deepEqual(h1.fields, { fontWeight: 800, lineHeight: 1.25, fontSize: '2.5rem' })
+  assert.deepEqual(body2.fields, { fontSize: '0.875rem', lineHeight: 1.5714 })
+  assert.deepEqual(h6.fields, {}, 'a locally shadowed pxToRem is not assumed to use a 16px base')
+})
