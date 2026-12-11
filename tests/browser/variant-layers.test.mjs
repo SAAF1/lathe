@@ -53,10 +53,12 @@ test('Command-click and Layers inspect the rendered content of a cross-origin ca
     await tree.getByRole('treeitem', { name: 'DraftLink', exact: true, selected: true }).waitFor({ timeout: 5000 })
     assert.equal(page.context().pages().length, 1)
     const bodyRow = tree.getByRole('treeitem', { name: 'Saved draft body', exact: true })
+    const beforeSelect = await page.locator('#map').evaluate(node => node.style.transform)
     await bodyRow.press('Enter')
-    await page.waitForFunction(() => document.querySelector('#zoom').textContent === '50%')
     assert.equal(await bodyRow.getAttribute('aria-selected'), 'true')
     await app.locator('p[data-localhost-inspector-selected]').waitFor()
+    assert.equal(await page.locator('#map').evaluate(node => node.style.transform), beforeSelect,
+      'selecting a layer inside an already-visible variant keeps the camera still')
     const layers = page.frameLocator('iframe[title="Variant layers"]')
     await layers.getByRole('button', { name: 'Layers', exact: true }).click()
     await layers.getByRole('menuitemradio', { name: 'Components' }).click()

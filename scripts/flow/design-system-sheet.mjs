@@ -230,6 +230,7 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
     return owner && [owner.dataset.itemId ?? owner.dataset.source, node.className]
   }
 
+  const openedSubsections = new Set()
   function render() {
     const focused = focusKey()
     lens.setLens(state.mode)
@@ -244,6 +245,7 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
       return
     }
     const ctx = { onOpenFrame, selectedId: state.selected?.id, onSelect: select, onVerdict: setVerdict,
+      hasQuery: Boolean(state.query?.trim()), openedSubsections,
       modes: state.sheet.foundations?.modes ?? [], allRamps: state.sheet.foundations?.ramps ?? [],
       onUses: item => {
         if (state.selected?.id !== item.id) feedback.clearDraft()
@@ -292,6 +294,11 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
   function revealFrame(id) {
     const target = boards.querySelector('[data-frame-id="' + CSS.escape(id) + '"]')
     if (!target) return false
+    const container = target.closest('details.ds-sub-collapsible')
+    if (container && !container.open) {
+      container.open = true
+      openedSubsections.add(container.dataset.frameId)
+    }
     const box = target.getBoundingClientRect()
     if (state.mode === 'canvas') {
       const scale = camera.camera.scale, origin = boards.getBoundingClientRect()

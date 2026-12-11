@@ -1,6 +1,7 @@
 import { flowRoute } from './page-state.mjs'
 import { createVariantPanels } from './variant-panels.mjs'
 import { createWorkspaceLayers } from './workspace-layers.mjs'
+import { componentHintForNode, isLayoutOrUtility } from './layer-component-hint.mjs'
 import { createCoverageFooter } from './workspace-coverage.mjs'
 import { isolateColor } from './color-preview.mjs'
 import { previewSpacing } from './spacing-preview.mjs'
@@ -83,9 +84,41 @@ export function connectSidebar({ data, dock, getFrame, selectedRoute, livePage, 
   const xray = createScreenXRay({ getDocument: () => getFrame().contentDocument, verdictService: Boolean(data.designSystem),
     currentEntries: () => open && destination === 'File' && liveScan?.page.id === livePage()?.id ? liveScan.entries : null })
   let sourceComponentNames = new Map()
+  let slotComponentNames = new Map()
+  let sheetComponentNames = new Set()
+  let catalogComponentNames = new Set()
+  let inventoryComponentNames = new Set()
+  const rebuildInventoryNames = () => {
+    inventoryComponentNames = new Set([...catalogComponentNames, ...sheetComponentNames])
+  }
+  let sheetInventoryLoaded = false
+  function ensureSheetComponentNames() {
+    if (sheetInventoryLoaded || !data.designSystem) return
+    sheetInventoryLoaded = true
+    fetch('./api/design-system').then(response => {
+      if (!response.ok) { sheetInventoryLoaded = false; return null }
+      return response.json()
+    }).then(payload => {
+      if (!payload) return
+      const sheet = payload?.value ?? payload
+      const names = new Set()
+      for (const section of sheet?.sections ?? []) {
+        for (const item of section.items ?? []) {
+          if (item.type === 'component' && !isLayoutOrUtility(item.name)) names.add(item.name)
+        }
+      }
+      if (!names.size) { sheetInventoryLoaded = false; return }
+      sheetComponentNames = names
+      rebuildInventoryNames()
+      if (open && !variantPanels.active) panel.refreshLayers()
+    }).catch(() => { sheetInventoryLoaded = false })
+  }
   const layers = createWorkspaceLayers({
     componentFor: node => ui.registeredComponentName(node) ||
-      (node.hasAttribute('data-inspector-instance') && sourceComponentNames.get(node.getAttribute('data-inspector-source'))),
+      (node.hasAttribute('data-inspector-instance')
+        ? sourceComponentNames.get(node.getAttribute('data-inspector-source'))
+        : slotComponentNames.get(node.getAttribute('data-slot'))) ||
+      componentHintForNode(node, inventoryComponentNames),
     getDocument: () => getFrame().contentDocument,
     selectNode: focusResult,
     getOutline,
@@ -340,10 +373,20 @@ export function connectSidebar({ data, dock, getFrame, selectedRoute, livePage, 
   dock.addEventListener('variables-catalog', event => {
     if (event.target !== dock.firstElementChild || typeof event.detail !== 'string' || catalogKey === event.detail) return
     catalogs = JSON.parse(event.detail)
-    const names = new Map((catalogs.componentCatalog?.definitions ?? [])
-      .map(def => [JSON.stringify([def.source, def.name]), def.name]))
-    const namesChanged = names.size !== sourceComponentNames.size || [...names.keys()].some(key => !sourceComponentNames.has(key))
+    const defs = catalogs.componentCatalog?.definitions ?? []
+    const names = new Map(defs.map(def => [JSON.stringify([def.source, def.name]), def.name]))
+    const slots = new Map()
+    const catNames = new Set()
+    for (const def of defs) {
+      if (!isLayoutOrUtility(def.name)) catNames.add(def.name)
+      for (const marker of def.markers ?? []) slots.set(marker, def.name)
+    }
+    const namesChanged = names.size !== sourceComponentNames.size || [...names.keys()].some(key => !sourceComponentNames.has(key)) ||
+      slots.size !== slotComponentNames.size || catNames.size !== catalogComponentNames.size
     sourceComponentNames = names
+    slotComponentNames = slots
+    catalogComponentNames = catNames
+    rebuildInventoryNames()
     if (open && namesChanged && !variantPanels.active) panel.refreshLayers()
     catalogKey = event.detail
     invalidate()
@@ -382,6 +425,7 @@ export function connectSidebar({ data, dock, getFrame, selectedRoute, livePage, 
       if (inventoryChanged) publish()
       panel.setWorkspace(view === 'File', activeScope, entry)
       if (view === 'Variables' || !panel.showingLayers) ensureCapturedAudit()
+      if (view === 'File' && panel.showingLayers) ensureSheetComponentNames()
       panel.refreshLayers()
       readCatalog(true)
       schedule(!panel.showingLayers)

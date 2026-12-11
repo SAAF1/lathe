@@ -130,3 +130,33 @@ test('a mapped desktop photo survives projection into the sheet and opens its li
   await sheet.waitFor({ state: 'hidden' })
   await page.frameLocator('#app-preview').getByRole('heading', { name: 'Gallery' }).waitFor()
 })
+
+test('MUI root-class photos attribute outermost Button only and skip ambiguous multi-package claimants', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'inspector-mui-photos-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const app = join(root, 'app'), canvas = join(root, 'canvas')
+  await mkdir(join(app, 'src'), { recursive: true })
+  await writeFile(join(app, 'package.json'), '{}')
+  await writeFile(join(app, 'src/App.jsx'), `import { Button, ButtonBase, Shared, Box, Card } from '@mui/material'
+import { Shared as LabShared } from '@mui/lab'
+export function App() { return <><Button /><ButtonBase /><Shared /><LabShared /><Box /><Card /></> }`)
+  const html = `<!doctype html><style>
+    .MuiButton-root{width:110px;height:36px;background:rgb(24,119,242);color:white;border:0}
+    .MuiShared-root{width:100px;height:32px;background:rgb(180,50,50);color:white}
+    .MuiBox-root{width:100px;height:32px;background:rgb(20,120,80);color:white}
+    .MuiCard-root{width:120px;height:40px;background:rgb(40,40,40);color:white}
+    </style><main><h1>MUI Home</h1>
+    <button class="MuiButtonBase-root MuiButton-root css-1">Save</button>
+    <div class="MuiShared-root">Ambiguous</div>
+    <div class="MuiBox-root">Painted layout box</div>
+    <div data-slot="unregistered" class="MuiCard-root">Slot vetoes MUI fallback</div>
+    </main>`
+  await writeFile(join(app, 'index.html'), html)
+  const server = createServer((_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(html))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const origin = 'http://127.0.0.1:' + server.address().port
+  await promisify(execFile)(process.execPath, ['scripts/flow/map.mjs', app, origin, canvas, '--routes', '/'])
+  const photos = JSON.parse(await readFile(join(canvas, 'component-previews.json'), 'utf8'))
+  assert.deepEqual(photos.map(p => [p.source, p.componentName]), [['@mui/material', 'Button']])
+})

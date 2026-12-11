@@ -75,6 +75,7 @@ export const assets = new Map([
   ['design-system-foundations.css', ['design-system-foundations.css', 'text/css']],
   ['workspace-coverage.mjs', ['workspace-coverage.mjs', 'text/javascript']],
   ['workspace-layers.mjs', ['workspace-layers.mjs', 'text/javascript']],
+  ['layer-component-hint.mjs', ['layer-component-hint.mjs', 'text/javascript']],
   ['workspace-layer-flows.mjs', ['workspace-layer-flows.mjs', 'text/javascript']],
   ['workspace-layer-hover.mjs', ['workspace-layer-hover.mjs', 'text/javascript']],
   ['workspace-layer-row.mjs', ['workspace-layer-row.mjs', 'text/javascript']],

@@ -28,7 +28,13 @@ export function inspectPhotoRoots() {
       const name = type?.displayName || type?.render?.displayName || type?.render?.name || type?.name
       if (name) return { file: fiber._debugSource.fileName, name, slot }
     }
-    return slot ? { slot } : null
+    if (slot) return { slot }
+    // MUI composes base classes before the outermost component's root class (e.g. MuiButtonBase-root MuiButton-root).
+    let muiClass = null
+    for (const token of node.classList) {
+      if (/^Mui[A-Z][\w]*-root$/.test(token)) muiClass = token
+    }
+    return muiClass ? { muiClass } : null
   }
 
   const painted = color => color && color !== 'transparent' && !/^rgba\(.*?,\s*0\)$/.test(color)

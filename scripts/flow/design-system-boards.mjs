@@ -20,16 +20,32 @@ function frameFor(frame, ctx) {
 }
 
 function subsection(sub, ctx) {
+  const count = sub.kind === 'tokens' ? sub.tokens.length : sub.frames.length
+  const cards = ui.element('div', 'ds-cards')
+  cards.dataset.shelf = sub.id
+  cards.append(...(sub.kind === 'tokens' ? tokenCards(sub, ctx) : sub.frames.map(frame => frameFor(frame, ctx))))
+  if (sub.collapsed) {
+    const details = ui.element('details', 'ds-sub ds-sub-collapsible')
+    details.dataset.frameId = sub.id
+    details.dataset.kind = sub.kind
+    details.setAttribute('aria-label', sub.label)
+    if (ctx.hasQuery || ctx.openedSubsections?.has(sub.id) ||
+        sub.frames.some(frame => frame.id === ctx.selectedId || frame.primary?.id === ctx.selectedId)) details.open = true
+    const summary = ui.element('summary', 'ds-sub-title ds-sub-toggle', sub.label)
+    summary.append(ui.element('span', 'ds-sub-count', String(count)))
+    summary.addEventListener('click', () => {
+      if (details.open) ctx.openedSubsections?.delete(sub.id)
+      else ctx.openedSubsections?.add(sub.id)
+    })
+    details.append(summary, cards)
+    return details
+  }
   const element = ui.element('section', 'ds-sub')
   element.dataset.frameId = sub.id
   element.dataset.kind = sub.kind
   element.setAttribute('aria-label', sub.label)
-  const count = sub.kind === 'tokens' ? sub.tokens.length : sub.frames.length
   const head = ui.element('h3', 'ds-sub-title', sub.label)
   head.append(ui.element('span', 'ds-sub-count', String(count)))
-  const cards = ui.element('div', 'ds-cards')
-  cards.dataset.shelf = sub.id
-  cards.append(...(sub.kind === 'tokens' ? tokenCards(sub, ctx) : sub.frames.map(frame => frameFor(frame, ctx))))
   element.append(head, cards)
   return element
 }

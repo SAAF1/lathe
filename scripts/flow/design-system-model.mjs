@@ -26,9 +26,16 @@ function folderSections(source, frames) {
 }
 
 function categorySections(source, frames) {
-  const groups = groupBy(frames, frame => categoryOrder.includes(frame.family.category) ? frame.family.category : 'Uncategorized')
-  return categoryOrder.filter(category => groups.has(category))
+  const regular = frames.filter(frame => !frame.family.isUtility)
+  const utilities = frames.filter(frame => frame.family.isUtility)
+  const groups = groupBy(regular, frame => categoryOrder.includes(frame.family.category) ? frame.family.category : 'Uncategorized')
+  const sections = categoryOrder.filter(category => groups.has(category))
     .map(category => ({ id: subId(source, category), label: category, kind: 'families', frames: groups.get(category) }))
+  if (utilities.length) {
+    sections.push({ id: subId(source, 'Utilities'), label: 'Utilities', kind: 'families',
+      collapsed: sections.length > 0, frames: utilities })
+  }
+  return sections
 }
 
 const looseLabel = item => item.type !== 'hand-built' ? item.name : item.kind === 'clickable' ? item.name + ' (clickable)' : '<' + item.name + '>'

@@ -13,11 +13,16 @@ export async function createPhotoCapture(output, frames) {
   const directory = join(root, 'component-previews')
   const audit = await readFile(join(root, 'audit.json'), 'utf8').then(JSON.parse).catch(() => null)
   const definitions = audit?.scans?.find(scan => scan.photoRoots)?.photoRoots ?? []
+  const packageRoots = audit?.scans?.find(scan => scan.packagePhotoRoots)?.packagePhotoRoots ?? []
   const slots = new Map(definitions.flatMap(def => def.markers.map(slot => [slot, def])))
+  // Match a MUI root class only when one imported package claims it; two claimants yield none.
+  const muiCounts = new Map()
+  for (const def of packageRoots) muiCounts.set(def.muiClass, (muiCounts.get(def.muiClass) ?? 0) + 1)
+  const muiRoots = new Map(packageRoots.filter(def => muiCounts.get(def.muiClass) === 1).map(def => [def.muiClass, def]))
   const photos = new Map()
   const order = new Map(frames.map((frame, i) => [frame.id, i]))
   const preferExisting = (key, frame) => order.get(photos.get(key)?.frameId) <= order.get(frame.id)
-  function resolveIdentity({ file, source, name, slot }) {
+  function resolveIdentity({ file, source, name, slot, muiClass }) {
     if (source && name) return { source, name }
     if (file && name) {
       const path = (file.startsWith('file://') ? fileURLToPath(file) : file).replaceAll('\\', '/').replace(/^\.\//, '')
@@ -31,7 +36,8 @@ export async function createPhotoCapture(output, frames) {
       if (marked && (marked.name !== def?.name || marked.source !== def?.source)) return null
       return def
     }
-    return slots.get(slot)
+    if (slot) return slots.get(slot)
+    return muiClass ? muiRoots.get(muiClass) ?? null : null
   }
   async function capture(page, encoder, frame, viewport, verify) {
     await page.setViewportSize(viewport)

@@ -105,6 +105,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 }
 .ds-sub-title { display: flex; align-items: baseline; gap: 6px; margin: 0 0 12px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--li-muted); }
 .ds-sub-count { font-weight: 500; font-variant-numeric: tabular-nums; opacity: 0.8; }
+.ds-sub-collapsible { flex-basis: 100%; }
+.ds-sub-toggle { cursor: pointer; list-style: none; user-select: none; margin: 0; }
+.ds-sub-collapsible[open] > .ds-sub-toggle { margin-bottom: 12px; }
+.ds-sub-toggle::-webkit-details-marker { display: none; }
+.ds-sub-toggle::before { content: '▸'; font-size: 10px; opacity: 0.7; transition: transform 120ms; display: inline-block; }
+.ds-sub-collapsible[open] > .ds-sub-toggle::before { transform: rotate(90deg); }
+.ds-sub-toggle:focus-visible { outline: 2px solid var(--li-active); outline-offset: 2px; border-radius: 4px; }
 .ds-cards { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
 [data-revealed] { outline: 2px solid var(--li-active) !important; outline-offset: 2px; transition: outline-color 400ms; }
 

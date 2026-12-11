@@ -812,3 +812,75 @@ test('swatch hex reads exact RGB for low-alpha colors and keeps transparent, col
     await browser.close()
   }
 })
+
+test('utility families collapse into Utilities on mixed boards, stay expanded on utilities-only boards, and File Layers badges MUI components', async t => {
+  const { dir, save } = await tempDir(t)
+  await save('app/pages/Home.tsx', `import { Button, Stack, ThemeProvider, CssBaseline } from '@mui/material'
+    import { QueryClientProvider } from '@tanstack/react-query'
+    export const Home = () => <QueryClientProvider><ThemeProvider><CssBaseline /><Stack><Button>Save</Button></Stack></ThemeProvider></QueryClientProvider>`)
+  await save('canvas/canvas-project.json', '{"version":1}')
+  const api = createReviewApi(join(dir, 'canvas'), async () => [], join(dir, 'app'))
+  const h = await createHarness({
+    canvas: true, dock: true, designSystemApi: api,
+    flowPages: {
+      '/': {
+        body: '<main><div class="MuiStack-root"><span>Row</span></div><button class="MuiButtonBase-root MuiButton-root">Save</button></main>',
+      },
+    },
+  })
+  try {
+    await h.page.setViewportSize({ width: 1500, height: 960 })
+    await h.open()
+    const sidebar = h.page.locator('#workspace-sidebar')
+
+    // File -> Layers shows MUI Button as a component badge while keeping MuiStack-root plain.
+    const layers = sidebar.getByRole('tree', { name: 'Layers', exact: true })
+    await layers.locator('[data-component]').filter({ hasText: 'Button' }).waitFor()
+    const badged = await layers.locator('[data-component]').allTextContents()
+    assert.ok(badged.some(text => text.includes('Button')), 'MUI Button gets a component badge in Layers')
+    assert.ok(!badged.some(text => text.includes('Group') || text.includes('Stack')), 'MuiStack-root stays a plain group without a component badge')
+
+    // Variables -> Design System Sheet puts ThemeProvider/CssBaseline inside a collapsed Utilities row on @mui/material.
+    await sidebar.getByRole('button', { name: 'Variables', exact: true }).click()
+    const sheet = h.page.locator('#design-system-sheet')
+    const muiBoard = sheet.locator('.ds-board[data-source="@mui/material"]')
+    const utilities = muiBoard.locator('details.ds-sub-collapsible[aria-label="Utilities"]')
+    await utilities.waitFor()
+    assert.equal(await utilities.evaluate(node => node.open), false, 'Utilities starts collapsed on mixed boards')
+
+    // A utilities-only board (QueryClientProvider) renders expanded so its card never overflows the board.
+    const queryBoard = sheet.locator('.ds-board', { has: h.page.getByRole('button', { name: 'Open feedback for QueryClientProvider', exact: true }) })
+    await queryBoard.waitFor()
+    assert.equal(await queryBoard.locator('details.ds-sub-collapsible').count(), 0, 'Utilities-only board is not collapsed')
+    const queryCardBox = await queryBoard.locator('.ds-frame').first().boundingBox()
+    const queryBoardBox = await queryBoard.boundingBox()
+    assert.ok(queryCardBox.x + queryCardBox.width <= queryBoardBox.x + queryBoardBox.width + 1, 'Utilities-only card stays inside its board')
+
+    // Searching auto-opens Utilities, and clearing search re-collapses it (no permanent sticky open).
+    await sheet.getByRole('button', { name: 'Filter', exact: true }).click()
+    const popover = sheet.getByRole('dialog', { name: 'Filter design system' })
+    const search = popover.getByRole('searchbox', { name: 'Search by name' })
+    await search.fill('t')
+    await search.press('Enter')
+    assert.equal(await utilities.evaluate(node => node.open), true, 'Search auto-opens Utilities')
+    await sheet.getByRole('button', { name: /Remove filter/ }).click()
+    assert.equal(await utilities.evaluate(node => node.open), false, 'Clearing search re-collapses Utilities')
+
+    // Clicking ThemeProvider in Design System Layers opens Utilities, keeps the card inside the board, and keeps verdicts reachable.
+    const dsTree = sidebar.getByRole('tree', { name: 'Design system layers' })
+    const utilBranch = dsTree.getByRole('treeitem', { name: 'Utilities' }).first()
+    await utilBranch.locator('> .workspace-layer-line').click()
+    await utilBranch.press('ArrowRight')
+    const providerRow = utilBranch.getByRole('treeitem', { name: 'ThemeProvider' })
+    await providerRow.press('Enter')
+    assert.equal(await utilities.evaluate(node => node.open), true, 'Revealing a utility family expands Utilities')
+    const card = utilities.locator('.ds-frame', { has: h.page.getByRole('button', { name: 'Open feedback for ThemeProvider', exact: true }) })
+    const cardBox = await card.boundingBox()
+    const boardBox = await muiBoard.boundingBox()
+    assert.ok(cardBox.x + cardBox.width <= boardBox.x + boardBox.width + 1, 'Opened utility card stays inside its board')
+    await card.getByRole('button', { name: /Set verdict/ }).click()
+    await sheet.getByRole('menuitemradio', { name: 'Use', exact: true }).click()
+    await card.getByRole('button', { name: /Verdict for ThemeProvider: Use/ }).waitFor()
+    assert.equal(await utilities.evaluate(node => node.open), true, 'Utilities stays open after setting a verdict')
+  } finally { await h.close() }
+})
