@@ -205,6 +205,7 @@ export function connectSidebar({ data, dock, getFrame, selectedRoute, livePage, 
   // With a connected app, the Variables destination becomes the Design System Sheet.
   const designSystem = data.designSystem
     ? createDesignSystemSheet({ viewport: document.querySelector('#viewport'), dock, onClose: onCloseDesignSystem,
+      frames: data.frames ?? [], appViewport: data.viewport, livePhotoInspect: Boolean(data.livePhotoInspect),
       onOpenFrame(id) {
         show('File')
         if (document.body.hasAttribute('data-expanded')) onOpenOutline('frame:' + id)

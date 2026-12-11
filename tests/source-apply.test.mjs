@@ -6,7 +6,7 @@ import test from 'node:test'
 import { transformSourceTags } from '../vite-source-tagger.mjs'
 import { applyDirectSourceEdits } from '../source-direct-apply.mjs'
 import { createFileSnapshot, finalizeFileSnapshot, listSnapshots, popAndRestoreSnapshot, verifyAndGuardSnapshot } from '../source-snapshots.mjs'
-import { undoSnapshotWithAiFallback } from '../source-apply-worker.mjs'
+import { buildFastApplyPrompt, undoSnapshotWithAiFallback } from '../source-apply-worker.mjs'
 import { applyTailwindTokens, tailwindUpdateForEdit } from '../tailwind-class-map.mjs'
 import { sourceFixture, tailwindFixture } from './source-apply-fixture.mjs'
 
@@ -69,7 +69,7 @@ test('direct Tailwind writer handles all 7 style categories and falls back clean
     assert.match(updated, /flex-col/)
     assert.match(updated, /gap-4/)
     assert.match(updated, /p-6/)
-    assert.match(updated, /rounded-xl/)
+    assert.match(updated, /rounded-\[12px\]/)
     assert.match(updated, /opacity-80/)
     assert.match(updated, /bg-\[#f8fafc\]/)
     assert.match(updated, /border-2/)
@@ -311,4 +311,50 @@ test('legacy AI snapshots without workerVerified and CRLF traced writes both und
   })
   await popAndRestoreSnapshot(stateDir, binding.id, dir, expandSnap.id)
   assert.equal(await readFile(file, 'utf8'), crlfBefore)
+})
+
+test('direct Tailwind writer handles Effects and Grid properties with clean Undo', async t => {
+  const { dir, stateDir, binding } = await sourceFixture(t)
+  const file = join(dir, 'Card.tsx')
+  const original = 'export const Card = () => <div className="grid grid-cols-2 shadow-sm blur-xs">Hello</div>\n'
+  await writeFile(file, original)
+  const edits = [
+    { id: 'e1', property: 'box-shadow', requested: '0px 4px 8px 0px rgba(0, 0, 0, 0.25)', sourceLocation: 'Card.tsx:1' },
+    { id: 'e2', property: 'filter', requested: 'blur(6px)', sourceLocation: 'Card.tsx:1' },
+    { id: 'e3', property: 'backdrop-filter', requested: 'blur(12px)', sourceLocation: 'Card.tsx:1' },
+    { id: 'e4', property: 'grid-template-columns', requested: 'repeat(3, minmax(0px, 1fr))', sourceLocation: 'Card.tsx:1' },
+    { id: 'e5', property: 'justify-items', requested: 'center', sourceLocation: 'Card.tsx:1' },
+    { id: 'e6', property: 'align-content', requested: 'space-between', sourceLocation: 'Card.tsx:1' },
+  ]
+  const result = await applyDirectSourceEdits(dir, edits, { stateDir, bindingId: binding.id })
+  assert.equal(result.applied.length, 6)
+  assert.equal(result.fallback.length, 0)
+  const updated = await readFile(file, 'utf8')
+  assert.match(updated, /shadow-\[0px_4px_8px_0px_rgba\(0,0,0,0\.25\)\]/)
+  assert.match(updated, /blur-\[6px\]/)
+  assert.match(updated, /backdrop-blur-\[12px\]/)
+  assert.match(updated, /grid-cols-3/)
+  assert.match(updated, /justify-items-center/)
+  assert.match(updated, /content-between/)
+  await popAndRestoreSnapshot(stateDir, binding.id, dir)
+  assert.equal(await readFile(file, 'utf8'), original)
+})
+test('source apply writes the full effect behind a hidden preview and preserves shadow colors and literal radius', async t => {
+  const { dir, stateDir, binding } = await sourceFixture(t)
+  const file = join(dir, 'Card.tsx')
+  await writeFile(file, 'export const Card = () => <div className="shadow-sm shadow-[red_1px_2px_3px] shadow-[#cef] shadow-red-500 shadow-[color:var(--surface)] shadow-[rgb(0_0_0_/_0.5)] rounded-md" />\n')
+  const shadow = '1px 2px 10px 4px rgba(0, 0, 0, 0.25)'
+  const hidden = { id: 'hidden', property: 'box-shadow', before: shadow, observed: 'none', requested: 'none',
+    effectSourceValue: shadow, sourceLocation: 'Card.tsx:1' }
+  const result = await applyDirectSourceEdits(dir, [hidden, {
+    id: 'radius', property: 'border-radius', requested: '8px', sourceLocation: 'Card.tsx:1',
+  }], { stateDir, bindingId: binding.id })
+  assert.equal(result.applied.length, 2)
+  assert.deepEqual(result.fallback, [])
+  const classes = /className="([^"]*)"/.exec(await readFile(file, 'utf8'))[1].split(' ')
+  assert.deepEqual(classes, ['shadow-[#cef]', 'shadow-red-500', 'shadow-[color:var(--surface)]',
+    'shadow-[rgb(0_0_0_/_0.5)]', 'shadow-[1px_2px_10px_4px_rgba(0,0,0,0.25)]', 'rounded-[8px]'])
+  const { prompt } = await buildFastApplyPrompt(dir, [hidden])
+  assert.ok(prompt.includes(' -> ' + shadow))
+  assert.ok(!prompt.includes(' -> none'))
 })

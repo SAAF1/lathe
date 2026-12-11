@@ -1,8 +1,8 @@
 import { constants } from 'node:fs'
 import { access } from 'node:fs/promises'
 import { featureTemplateScope, sourceContextFrom } from './source-handoff.mjs'
-import { colors, cornerProperties, declaresVariable, gridLayoutProperties, gridTrackPrimitive, gridTrackProperties, journalTarget, targetFingerprint, templateFingerprint, textStyleProperties,
-  validExpectedTag, validRoute, validScopedTarget, validSourceColumnBase, validSourceLocation, validSourceLocator, validTargetKey, validTextStyleValue, validValue, variableName } from './journal-values.mjs'
+import { colors, cornerProperties, declaresVariable, effectProperties, gridLayoutProperties, gridTrackPrimitive, gridTrackProperties, journalTarget, targetFingerprint, templateFingerprint, textStyleProperties,
+  validEffectRecord, validExpectedTag, validRoute, validScopedTarget, validSourceColumnBase, validSourceLocation, validSourceLocator, validTargetKey, validTextStyleValue, validValue, variableName } from './journal-values.mjs'
 
 const buttonSizes = ['default', 'sm', 'lg', 'icon']
 export function journalValidators(journalRoute) {
@@ -43,11 +43,14 @@ export function journalValidators(journalRoute) {
       (!gridTracks || (!record.template && gridTrackPrimitive(record.before) === gridTrackPrimitive(record.requested) &&
         record.observed === record.requested)) &&
       (record?.property !== 'gap' || !record.requested?.includes?.(' ') || record.gridLayout === true)
-    if (!record || !/^[a-f0-9-]{36}$/.test(record.id) || !validRoute(record.route) || !validRequest || !validPending || !validGrid ||
+    const effect = effectProperties.includes(record?.property)
+    const validEffect = record?.effectAppliedBaseline === undefined && (effect ? !group && !record.template && validEffectRecord(record) && record.intent === featureTemplateScope :
+      [record?.effectsSource, record?.effectInteraction, record?.effectSourceValue].every(value => value === undefined))
+    if (!record || !/^[a-f0-9-]{36}$/.test(record.id) || !validRoute(record.route) || !validRequest || !validPending || !validGrid || !validEffect ||
         Object.hasOwn(record, 'group') || (!group && Object.hasOwn(record, 'textStyleToken')) ||
         ((Object.hasOwn(record, 'pendingTextStyle') || Object.hasOwn(record, 'pendingTextStyleName')) && !pendingTextStyle) ||
         !(group ? validTextStyleValue(record.property, record.observed) : validValue(record.property, record.observed)) ||
-        typeof record.before !== 'string' || record.before.length > (record.property === 'font-family' ? 512 : 100) ||
+        typeof record.before !== 'string' || record.before.length > (record.property === 'box-shadow' ? 768 : record.property === 'font-family' ? 512 : 100) ||
         !['unique', 'ambiguous'].includes(record.restore) || !target || !/^[a-z][a-z0-9-]*$/.test(target.tag) ||
         !validScopedTarget(target) || !validTargetKey(target.key) || !validSourceLocation(target.sourceLocation) ||
         !validSourceColumnBase(target.sourceColumnBase) || !validExpectedTag(target.expectedTag) ||
@@ -78,6 +81,8 @@ export function journalValidators(journalRoute) {
       target: journalTarget(target), viewport, frameState: record.frameState, template: record.template,
       templateSourceFingerprint: record.templateSourceFingerprint,
       ...(record.gridLayout ? { gridLayout: true } : {}),
+      ...(effect ? { effectsSource: record.effectsSource, effectInteraction: record.effectInteraction,
+        effectSourceValue: record.effectSourceValue } : {}),
       colorToken, pendingColor, spacingToken, textStyleToken, group, intent, sourceContext,
     }
   }

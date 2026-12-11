@@ -1,4 +1,4 @@
-import { cornerProperties } from './journal-values.mjs'
+import { cornerProperties, sameEffectValue } from './journal-values.mjs'
 
 function operations(edits) {
   const groups = new Map()
@@ -28,10 +28,20 @@ export function pendingEdits(edits) {
     const comparable = group.length === 1 || ((corners || (gaps && group.length === 2)) &&
       group.every(edit => edit.observed === group[0].observed))
     const label = pendingTextStyle?.name ?? textStyleToken?.name ?? spacingToken?.name ?? colorToken?.name
+    const occurrence = target.key ? ['key', target.key] : target.id ? ['id', target.id] :
+      target.anchor ? ['anchor', target.anchor, target.textFingerprint] : ['source', target.sourceLocation, target.contextFingerprint]
+    const effect = group[0].effectsSource
+    const radius = corners || cornerProperties.includes(property) || property === 'border-radius'
+    const family = effect ? ['effect', group[0].effectInteraction ?? property] : radius ? 'border-radius' :
+      group[0].stroke || property.startsWith('border-') ? 'stroke' : gaps || ['row-gap', 'column-gap'].includes(property) ? 'gap' :
+      pendingTextStyle || textStyleToken ? 'text-style' : property
     return {
-      id, route, frameState, ...(template ? { template } : {}), ...(group[0].previewHidden ? { previewHidden: true } : {}),
+      id, route, frameState,
+      interaction: occurrence.slice(1).some(Boolean) || template || group[0].effectInteraction
+        ? JSON.stringify([route, frameState, template, target.tag, target.slot, occurrence, family]) : id,
+      ...(template ? { template } : {}), ...(group[0].previewHidden ? { previewHidden: true } : {}),
       sessionOnly: group.some(edit => edit.restore !== 'unique'), target: { id: target.id, tag: target.tag, slot: target.slot },
-      property: group[0].stroke ? 'stroke' : pendingTextStyle || textStyleToken ? 'text-style' :
+      property: group[0].effectsSource && group.length > 1 ? 'effects' : group[0].stroke ? 'stroke' : pendingTextStyle || textStyleToken ? 'text-style' :
         corners ? 'border-radius' : gaps ? 'gap' :
         pair(['padding-top', 'padding-bottom']) ? 'vertical-padding' :
         pair(['padding-left', 'padding-right']) ? 'horizontal-padding' : property,
@@ -75,6 +85,25 @@ function sameOccurrence(a, b) {
     return ['kind', 'value', 'path'].every(key => left.anchor[key] === right.anchor[key])
   }
   return left.id === right.id
+}
+
+export function retireSourceEdits(edits, appliedIds) {
+  const retired = new Set(completedEditIds(edits, appliedIds))
+  return edits.flatMap((edit, index) => {
+    if (retired.has(edit.id)) return []
+    if (!edit.effectsSource || (!edit.target.key && !edit.target.classFingerprint)) return [edit]
+    const peers = candidate => candidate.effectsSource === edit.effectsSource && candidate.property === edit.property &&
+      candidate.frameState === edit.frameState && sameOccurrence(candidate, edit) &&
+      (edit.target.key || ['regionFingerprint', 'classFingerprint', 'textFingerprint', 'contextFingerprint']
+        .every(key => candidate.target[key] === edit.target[key]))
+    const closest = edits.slice(0, index).findLast(candidate => peers(candidate) && retired.has(candidate.id))
+    if (!closest || edits.slice(index + 1).some(candidate => peers(candidate) && retired.has(candidate.id))) return [edit]
+    const between = edits.slice(edits.indexOf(closest) + 1, index).filter(peers)
+    const first = between[0] ?? edit
+    if (!sameEffectValue(edit.property, first.before, closest.observed)) return [edit]
+    const effectAppliedBaseline = closest.effectSourceValue ?? closest.requested
+    return [{ ...edit, effectAppliedBaseline, ...(edit === first ? { before: effectAppliedBaseline } : {}) }]
+  })
 }
 
 function literal(edit) {

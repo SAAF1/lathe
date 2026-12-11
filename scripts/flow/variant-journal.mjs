@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
+import { retireSourceEdits } from '../../journal-edits.mjs'
 import { journalValidators } from '../../journal-records.mjs'
 import { applyJournalOperation, journalOperationTypes, journalSnapshot, requireRevision } from '../../journal-operations.mjs'
 import { validRoute } from '../../journal-values.mjs'
@@ -51,14 +52,13 @@ export function variantJournal(directory, id, {
 
   async function retireApplied(appliedIds) {
     if (!appliedIds.length) return
-    const retired = new Set(appliedIds)
     const seeded = await read()
     let changed = false
     useDatabase(file, db => {
       const row = db.prepare('SELECT revision, body FROM journal WHERE id = 1').get()
       const journal = row ? JSON.parse(row.body) : seeded
       const before = journal.edits.length
-      journal.edits = journal.edits.filter(edit => !retired.has(edit.id) && !retired.has(edit.group))
+      journal.edits = retireSourceEdits(journal.edits, appliedIds)
       if (journal.edits.length === before) return
       journal.revision++
       if (row) {

@@ -58,10 +58,10 @@ export async function createPhotoCapture(output, frames) {
     const inspection = await page.evaluateHandle(inspectPhotoRoots)
     try {
       const raw = await inspection.evaluate(({ candidates }) =>
-        candidates.map((c, index) => ({ index, evidence: c.evidence, hasText: c.hasText, area: c.area })))
+        candidates.map((c, index) => ({ index, evidence: c.evidence, hasText: c.hasText, area: c.area, locator: c.locator })))
       // Prefer instances with visible text and larger area (so a TableCell captures a text cell, not a bare checkbox).
       const ranked = raw.sort((a, b) => Number(b.hasText) - Number(a.hasText) || b.area - a.area || a.index - b.index)
-      for (const { index, evidence: entry } of ranked) {
+      for (const { index, evidence: entry, locator } of ranked) {
         try {
           const def = resolveIdentity(entry)
           if (!def) continue
@@ -93,7 +93,7 @@ export async function createPhotoCapture(output, frames) {
           await atomicWrite(join(directory, image), bytes)
           if (preferExisting(key, frame)) continue
           photos.set(key, { image, width: png.readUInt32BE(16) / 2, height: png.readUInt32BE(20) / 2,
-            frameId: frame.id, frameLabel: frame.label, route: frame.route, source: def.source, componentName: def.name })
+            frameId: frame.id, frameLabel: frame.label, route: frame.route, source: def.source, componentName: def.name, locator })
         } catch { /* A detached, obscured or unencodable element has no verified photo. */ }
       }
     } finally { await inspection.dispose() }

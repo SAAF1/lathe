@@ -26,7 +26,10 @@
     const attachMenu = (anchor, label, options, selected, onChoose, settings) => {
       anchor.setAttribute('aria-haspopup', 'menu')
       anchor.setAttribute('aria-expanded', 'false')
-      anchor.onclick = event => ui.openMenu(event.currentTarget, options, selected, onChoose, { label, ...settings })
+      anchor.onclick = event => {
+        if (settings?.onOpen && !settings.onOpen()) return
+        return ui.openMenu(event.currentTarget, options, selected, onChoose, { label, ...settings })
+      }
       anchor.onkeydown = event => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); event.currentTarget.click() }
       }
@@ -71,6 +74,7 @@
         }
         if (event.key !== 'Enter') return
         event.preventDefault()
+        if (context.keepInputFocus) { field.onchange(event); return }
         const panel = field.closest('.li-panel')
         field.blur()
         if (field.getAttribute('aria-invalid') === 'true') field.focus({ preventScroll: true })
@@ -90,8 +94,9 @@
           return
         }
         if (input.value === input.defaultValue) return
+        const draft = { value: input.value, valueAsNumber: input.valueAsNumber }
         if (parser) input.value = input.defaultValue
-        return run(() => submit(input, result?.value))
+        return run(() => submit(draft, result?.value))
       }
     }
     const numeric = (property, label, glyph, settings = {}) => {
@@ -110,10 +115,10 @@
       } else {
         input.type = 'number'
         input.step = settings.integer ? '1' : 'any'
-        input.min = settings.integer ? '1' : property === 'letter-spacing' ? '-20' : '0'
-        input.max = settings.integer ? '24' : '2000'
+        input.min = settings.min ?? (settings.integer ? '1' : property === 'letter-spacing' ? '-20' : '0')
+        input.max = settings.max ?? (settings.integer ? '24' : '2000')
       }
-      if (settings.parse || settings.clampMinimum || settings.integer) {
+      if (settings.parse || settings.clampMinimum || settings.integer || settings.selectOnFocus) {
         input.onfocus = event => {
           if (!event.currentTarget.readOnly) event.currentTarget.select()
         }
@@ -132,7 +137,7 @@
       }
       if (settings.typedReadOnly) field.setAttribute('data-scrub-auto', '')
       const current = Object.hasOwn(settings, 'value') ? settings.value : settings.displayValue ?? value(property)
-      input.defaultValue = settings.displayValue ?? (/^-?[\d.]+px$/.test(current) ? String(parseFloat(current)) : '')
+      input.defaultValue = settings.displayValue ?? (/^-?[\d.]+px$/.test(current) ? String(parseFloat(current)) : Number.isFinite(ui.scrubPixels(current)) ? String(ui.scrubPixels(current)) : '')
       input.placeholder = settings.placeholder ?? (current ?? 'Mixed')
       input.title = label + (current ? ': ' + current : current === null ? ': Mixed' : '')
       if (settings.description) {

@@ -4,10 +4,7 @@ const spacingScale = new Map([
   ['24px', '6'], ['28px', '7'], ['32px', '8'], ['36px', '9'], ['40px', '10'], ['44px', '11'],
   ['48px', '12'], ['56px', '14'], ['64px', '16'], ['80px', '20'], ['96px', '24'],
 ])
-const radiusScale = new Map([
-  ['0', 'none'], ['0px', 'none'], ['2px', 'xs'], ['4px', 'sm'], ['6px', 'md'],
-  ['8px', 'lg'], ['12px', 'xl'], ['16px', '2xl'], ['24px', '3xl'], ['9999px', 'full'],
-])
+const radiusScale = new Map([['0', 'none'], ['0px', 'none'], ['9999px', 'full']])
 const fontSizeScale = new Map([
   ['12px', 'xs'], ['14px', 'sm'], ['16px', 'base'], ['18px', 'lg'], ['20px', 'xl'],
   ['24px', '2xl'], ['30px', '3xl'], ['36px', '4xl'], ['48px', '5xl'],
@@ -27,12 +24,30 @@ const alignItemsMap = new Map([
 const justifyContentMap = new Map([
   ['flex-start', 'justify-start'], ['start', 'justify-start'], ['center', 'justify-center'],
   ['flex-end', 'justify-end'], ['end', 'justify-end'], ['space-between', 'justify-between'],
-  ['space-around', 'justify-around'], ['space-evenly', 'justify-evenly'],
+  ['space-around', 'justify-around'], ['space-evenly', 'justify-evenly'], ['stretch', 'justify-stretch'], ['normal', 'justify-normal'],
+])
+const justifyItemsMap = new Map([
+  ['start', 'justify-items-start'], ['center', 'justify-items-center'], ['end', 'justify-items-end'],
+  ['stretch', 'justify-items-stretch'], ['normal', 'justify-items-normal'],
+])
+const alignContentMap = new Map([
+  ['normal', 'content-normal'], ['start', 'content-start'], ['flex-start', 'content-start'],
+  ['center', 'content-center'], ['end', 'content-end'], ['flex-end', 'content-end'],
+  ['space-between', 'content-between'], ['space-around', 'content-around'],
+  ['space-evenly', 'content-evenly'], ['stretch', 'content-stretch'],
 ])
 const borderWidthScale = new Map([['0', '0'], ['0px', '0'], ['1px', ''], ['2px', '2'], ['4px', '4'], ['8px', '8']])
 
 function cleanValue(raw) {
   return String(raw ?? '').trim().replace(/\s+/g, '_')
+}
+
+function cleanEffectShadow(raw) {
+  return String(raw ?? '').trim()
+    .replace(/,\s+/g, ',')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
+    .replace(/\s+/g, '_')
 }
 
 function spacingToken(prefix, value, spacingVar) {
@@ -83,9 +98,25 @@ const palette = '(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|g
 const arbitraryColor = String.raw`\[(?:#[\da-f]{3,8}|(?:rgba?|hsla?|hwb|oklab|oklch|lab|lch|color|color-mix)\(.+\)|color:.+)\]`
 const backgroundColorUtility = new RegExp(`^bg-(?:white|black|transparent|current|inherit|${palette}|${arbitraryColor})(?:/(?:\\d+|\\[.+\\]))?$`, 'i')
 
+function shadowGeometry(token) {
+  if (/^shadow(?:-(?:2xs|xs|sm|md|lg|xl|2xl|none))?$/.test(token)) return true
+  const arbitrary = /^shadow-\[(.+)\]$/.exec(token)?.[1]
+  if (!arbitrary || arbitrary.startsWith('color:')) return false
+  let depth = 0
+  const terms = ['']
+  for (const character of arbitrary) {
+    if (character === '(') depth++
+    if (character === ')') depth--
+    if (depth === 0 && (character === '_' || character === ',')) terms.push('')
+    else terms[terms.length - 1] += character
+  }
+  const length = /^(?:[+-]?(?:\d+(?:\.\d+)?|\.\d+)[a-z]+|[+-]?0|(?:calc|min|max|clamp)\(.+\))$/i
+  return terms.filter(term => length.test(term)).length >= 2
+}
+
 export function tailwindUpdateForEdit(edit) {
   const prop = edit?.property
-  const val = String(edit?.requested ?? '').trim()
+  const val = String(edit?.effectSourceValue ?? edit?.requested ?? '').trim()
   const colorVar = edit?.colorToken?.name
   const spacingVar = edit?.spacingToken?.name
   if (!prop || !val || edit.pendingColor) return null
@@ -175,6 +206,35 @@ export function tailwindUpdateForEdit(edit) {
   }
   if (prop === 'letter-spacing') {
     return { add: `tracking-[${cleanValue(val)}]`, remove: /^tracking-.+/ }
+  }
+  if (prop === 'justify-items') {
+    const cls = justifyItemsMap.get(val.toLowerCase())
+    return cls ? { add: cls, remove: /^justify-items-(start|center|end|stretch|normal)$/ } : null
+  }
+  if (prop === 'align-content') {
+    const cls = alignContentMap.get(val.toLowerCase())
+    return cls ? { add: cls, remove: /^content-(normal|start|center|end|between|around|evenly|stretch)$/ } : null
+  }
+  if (prop === 'grid-template-columns' || prop === 'grid-template-rows') {
+    const prefix = prop === 'grid-template-columns' ? 'grid-cols' : 'grid-rows'
+    const uniform = /^repeat\(\s*(\d+)\s*,\s*minmax\(\s*0(?:px)?\s*,\s*1fr\s*\)\s*\)$/i.exec(val)
+    const add = uniform && Number(uniform[1]) >= 1 && Number(uniform[1]) <= 12
+      ? `${prefix}-${uniform[1]}`
+      : `${prefix}-[${cleanEffectShadow(val)}]`
+    return { add, remove: new RegExp(`^${prefix}-(?:\\d+|none|subgrid|\\[.+\\])$`) }
+  }
+  if (prop === 'box-shadow') {
+    // Arbitrary shadow colors are independent from shadow geometry.
+    const remove = { test: shadowGeometry }
+    if (val.toLowerCase() === 'none') return { add: 'shadow-none', remove }
+    return { add: `shadow-[${cleanEffectShadow(val)}]`, remove }
+  }
+  if (prop === 'filter' || prop === 'backdrop-filter') {
+    const prefix = prop === 'filter' ? 'blur' : 'backdrop-blur'
+    const remove = new RegExp(`^${prefix}(?:-(?:none|xs|sm|md|lg|xl|2xl|3xl|\\[.+\\]))?$`)
+    if (val.toLowerCase() === 'none') return { add: `${prefix}-none`, remove }
+    const blur = /^blur\(\s*([^()\s]+)\s*\)$/i.exec(val)
+    return blur ? { add: `${prefix}-[${cleanValue(blur[1])}]`, remove } : null
   }
   return null
 }

@@ -1,6 +1,6 @@
 import { constants } from 'node:fs'
 import { access } from 'node:fs/promises'
-import { declaresVariable, physicalBorderStyle, validRoute } from './journal-values.mjs'
+import { declaresVariable, effectProperties, physicalBorderStyle, validRoute } from './journal-values.mjs'
 import { pendingEdits, removePendingEdit, setPreviewVisibility } from './journal-edits.mjs'
 
 export function journalSnapshot(message, journal, journalRoute, buttonSize) {
@@ -16,7 +16,7 @@ export function journalSnapshot(message, journal, journalRoute, buttonSize) {
 // Every write applyJournalOperation accepts. Anything else is refused before the revision check, so an
 // unsupported request never reports a bogus "changed in another tab" conflict.
 export const journalOperationTypes = new Set(['saveTextStyleDefinition', 'save', 'saveButtonSize', 'saveComponentProperty',
-  'saveSharedPadding', 'savePairedPadding', 'saveCornerRadii', 'saveFlexLayout', 'saveGap', 'saveStroke', 'saveSelectionPaint',
+  'saveSharedPadding', 'savePairedPadding', 'saveCornerRadii', 'saveFlexLayout', 'saveGap', 'saveStroke', 'saveEffects', 'saveSelectionPaint',
   'saveTextStyle', 'setPreviewVisibility', 'removeEdit', 'undo', 'resetAll', 'reset'])
 
 export function requireRevision(message, journal) {
@@ -40,6 +40,7 @@ export async function applyJournalOperation(message, journal, { validators, jour
     const catalog = message.record?.spacingToken ? await readCatalog('spacing') :
       message.record?.colorToken || message.record?.pendingColor ? await readCatalog('colors') : null
     const edit = editFrom(message.record, catalog)
+    if (effectProperties.includes(edit.property)) throw Error('Expected an Effects operation')
     if (physicalBorderStyle.test(edit.property)) throw Error('Expected a grouped Stroke operation')
     if (journal.edits.some(e => e.id === edit.id)) return { value: { revision: journal.revision } }
     if (edit.pendingColor) {
@@ -64,6 +65,8 @@ export async function applyJournalOperation(message, journal, { validators, jour
     journal.edits.push(...flexLayoutEdits(message.records, journal, editFrom))
   } else if (message.type === 'saveGap') {
     journal.edits.push(...gapEdits(message.records, journal, editFrom))
+  } else if (message.type === 'saveEffects') {
+    journal.edits.push(...effectEdits(message.records, journal, editFrom))
   } else if (message.type === 'saveStroke') {
     journal.edits.push(...strokeEdits(message.records, journal, editFrom))
   } else if (message.type === 'saveSelectionPaint') {
@@ -186,4 +189,20 @@ function strokeEdits(records, journal, editFrom) {
           JSON.stringify(edit.target) !== JSON.stringify(first.target)
       })) throw invalid()
   return edits.map(edit => ({ ...edit, group: first.id, stroke: true }))
+}
+
+function effectEdits(records, journal, editFrom) {
+  const invalid = () => Error('Invalid Effects operation')
+  if (!Array.isArray(records) || records.length < 1 || records.length > 2) throw invalid()
+  const edits = records.map(record => editFrom(record, null))
+  const [first] = edits
+  const ids = new Set(edits.map(edit => edit.id))
+  const properties = new Set(edits.map(edit => edit.property))
+  if (ids.size !== edits.length || properties.size !== edits.length || journal.edits.some(edit => ids.has(edit.id)) ||
+    edits.some(edit => !effectProperties.includes(edit.property) || edit.route !== first.route ||
+      edit.effectInteraction !== first.effectInteraction ||
+      edit.frameState !== first.frameState || edit.restore !== first.restore || JSON.stringify(edit.target) !== JSON.stringify(first.target))) {
+    throw invalid()
+  }
+  return edits.map(edit => ({ ...edit, group: first.id }))
 }

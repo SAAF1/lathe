@@ -181,7 +181,7 @@ async function handle(message, sender) {
     return result === true
   }
   const result = await call({ ...message, origin, ...(expectedBindingId ? { expectedBindingId } : {}) })
-  if (['save', 'saveTextStyle', 'saveSharedPadding', 'savePairedPadding', 'saveCornerRadii', 'saveFlexLayout', 'saveGap', 'saveStroke'].includes(message.type)) {
+  if (['save', 'saveTextStyle', 'saveSharedPadding', 'savePairedPadding', 'saveCornerRadii', 'saveFlexLayout', 'saveGap', 'saveStroke', 'saveEffects'].includes(message.type)) {
     pendingCaptures.delete(tabId)
     if (result?.visualEvidence === true && sender.documentId) {
       const { id, route } = message.record ?? message.records[0]

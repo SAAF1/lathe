@@ -7,6 +7,8 @@
   let matched = new WeakMap()
   let scheduled = false
 
+  let matchedEffects = new WeakMap()
+
   function sourceRules(doc) {
     if (documents.has(doc)) return documents.get(doc)
     if (!scheduled) {
@@ -14,17 +16,20 @@
       queueMicrotask(() => {
         documents = new WeakMap()
         matched = new WeakMap()
+        matchedEffects = new WeakMap()
         scheduled = false
       })
     }
+    const effectSelectors = ui.authoredEffectSelectors
     const rules = []
     const layers = new Map()
+    const registrations = new Map()
     let readable = true
     function rank(name) {
       if (!layers.has(name)) layers.set(name, layers.size)
       return layers.get(name)
     }
-    function walk(items, layer, uncertain, source, path, ownerPath) {
+    function walk(items, layer, uncertain, source, path, ownerPath, conditions = []) {
       const occurrences = new Map()
       function childPath(kind, label) {
         const key = JSON.stringify([kind, label])
@@ -35,16 +40,18 @@
       for (const [index, rule] of Array.from(items).entries()) {
         const rulePath = [...path, index]
         const kind = rule.constructor.name
-        if (kind === 'CSSLayerStatementRule') {
+        if (kind === 'CSSPropertyRule') {
+          registrations.set(rule.name, rule.inherits === false)
+        } else if (kind === 'CSSLayerStatementRule') {
           for (const name of rule.nameList) rank(name)
         } else if (kind === 'CSSLayerBlockRule') {
-          walk(rule.cssRules, rank(rule.name || Symbol()), uncertain || layer !== null, source, [...rulePath, ['layer', rule.name]], childPath(kind, rule.name))
+          walk(rule.cssRules, rank(rule.name || Symbol()), uncertain || layer !== null, source, [...rulePath, ['layer', rule.name]], childPath(kind, rule.name), conditions)
         } else if (kind === 'CSSMediaRule') {
           if (doc.defaultView.matchMedia(rule.conditionText).matches) {
-            walk(rule.cssRules, layer, uncertain, source, [...rulePath, ['media', rule.conditionText]], childPath(kind, rule.conditionText))
+            walk(rule.cssRules, layer, uncertain, source, [...rulePath, ['media', rule.conditionText]], childPath(kind, rule.conditionText), conditions)
           }
         } else if (kind === 'CSSSupportsRule') {
-          if (CSS.supports(rule.conditionText)) walk(rule.cssRules, layer, uncertain, source, [...rulePath, ['supports', rule.conditionText]], childPath(kind, rule.conditionText))
+          if (CSS.supports(rule.conditionText)) walk(rule.cssRules, layer, uncertain, source, [...rulePath, ['supports', rule.conditionText]], childPath(kind, rule.conditionText), conditions)
         } else if (kind === 'CSSImportRule') {
           const importPath = childPath(kind, [rule.href, rule.layerName, rule.media.mediaText, rule.supportsText])
           if (rule.styleSheet && doc.defaultView.matchMedia(rule.media.mediaText || 'all').matches &&
@@ -56,7 +63,7 @@
           const styleOwnerPath = childPath(kind, rule.selectorText)
           const nested = []
           let unknownNested = false
-          function walkNested(children, nestedLayer, nestedUncertain, nestedPath, nestedOwner) {
+          function walkNested(children, nestedLayer, nestedUncertain, nestedPath, nestedOwner, effectSelector, nestedConditions = conditions) {
             const nestedSeen = new Map()
             function nextNestedOwner(childKind, label) {
               const key = JSON.stringify([childKind, label])
@@ -69,28 +76,43 @@
               const childKind = child.constructor.name
               if (childKind === 'CSSNestedDeclarations') {
                 nested.push({
-                  rule: { selectorText: rule.selectorText, style: child.style },
+                  rule: { selectorText: effectSelector ?? rule.selectorText, style: child.style },
                   layer: nestedLayer, source, rulePath: childRulePath,
-                  ownerPath: nextNestedOwner(childKind, null), uncertain: nestedUncertain,
+                  ownerPath: nextNestedOwner(childKind, null), uncertain: nestedUncertain || effectSelector !== undefined,
+                  effectsOnly: effectSelector !== undefined, conditions: nestedConditions,
                 })
+              } else if (childKind === 'CSSStyleRule' && effectSelectors) {
+                unknownNested = true
+                const selectorText = effectSelectors.expandNested(effectSelector ?? rule.selectorText, child.selectorText)
+                const owner = nextNestedOwner(childKind, child.selectorText)
+                nested.push({
+                  rule: { selectorText, style: child.style }, layer: nestedLayer, source,
+                  rulePath: childRulePath, ownerPath: owner, uncertain: true, effectsOnly: true, conditions: nestedConditions,
+                })
+                walkNested(child.cssRules, nestedLayer, true, childRulePath, owner, selectorText, nestedConditions)
               } else if (childKind === 'CSSMediaRule') {
                 if (doc.defaultView.matchMedia(child.conditionText).matches) {
-                  walkNested(child.cssRules, nestedLayer, nestedUncertain, [...childRulePath, ['media', child.conditionText]], nextNestedOwner(childKind, child.conditionText))
+                  walkNested(child.cssRules, nestedLayer, nestedUncertain, [...childRulePath, ['media', child.conditionText]], nextNestedOwner(childKind, child.conditionText), effectSelector, nestedConditions)
                 }
               } else if (childKind === 'CSSSupportsRule') {
                 if (CSS.supports(child.conditionText)) {
-                  walkNested(child.cssRules, nestedLayer, nestedUncertain, [...childRulePath, ['supports', child.conditionText]], nextNestedOwner(childKind, child.conditionText))
+                  walkNested(child.cssRules, nestedLayer, nestedUncertain, [...childRulePath, ['supports', child.conditionText]], nextNestedOwner(childKind, child.conditionText), effectSelector, nestedConditions)
                 }
               } else {
                 unknownNested = true
+                if (effectSelectors && child.cssRules && !['CSSKeyframesRule', 'CSSStartingStyleRule'].includes(childKind)) {
+                  const next = effectSelectors.isCondition(child) ? [...nestedConditions, child] : nestedConditions
+                  walkNested(child.cssRules, nestedLayer, true, childRulePath, nextNestedOwner(childKind, null), effectSelector ?? rule.selectorText, next)
+                }
               }
             }
           }
           if (rule.cssRules?.length) walkNested(rule.cssRules, layer, uncertain, rulePath, styleOwnerPath)
-          rules.push({ rule, layer, source, rulePath, ownerPath: styleOwnerPath, uncertain: uncertain || unknownNested, unknownNested })
+          rules.push({ rule, layer, source, rulePath, ownerPath: styleOwnerPath, uncertain, unknownNested, conditions })
           rules.push(...nested)
         } else if (rule.cssRules && !['CSSKeyframesRule', 'CSSStartingStyleRule'].includes(kind)) {
-          walk(rule.cssRules, layer, true, source, rulePath, childPath(kind, null))
+          const next = effectSelectors?.isCondition(rule) ? [...conditions, rule] : conditions
+          walk(rule.cssRules, layer, true, source, rulePath, childPath(kind, null), next)
         }
       }
     }
@@ -119,7 +141,7 @@
       if (!byClass.has(name)) byClass.set(name, [])
       byClass.get(name).push(item)
     }
-    const result = readable ? { byClass, other } : null
+    const result = readable ? { byClass, other, registrations } : null
     documents.set(doc, result)
     return result
   }
@@ -131,7 +153,8 @@
     if (!rules) return scan()
     const all = rules.other
     try {
-      rules.other = all.filter(({ rule }) => {
+      rules.other = all.filter(({ rule, conditions }) => {
+        if (conditions?.length) return true
         const selector = rule.selectorText
         if (selector.includes(':') || selector.includes('\\')) return true
         try { return Boolean(doc.querySelector(selector)) }
@@ -141,21 +164,27 @@
     } finally { rules.other = all }
   }
 
-  function candidates(node) {
-    if (matched.has(node)) return matched.get(node)
+  function candidates(node, effects = false) {
+    const cache = effects ? matchedEffects : matched
+    if (cache.has(node)) return cache.get(node)
     const rules = sourceRules(node.ownerDocument)
-    const result = rules?.other.filter(({ rule }) => {
-      try { return node.matches(rule.selectorText) }
+    const matches = item => {
+      if (!effects && item.effectsOnly) return false
+      if (effects && item.conditions?.length) {
+        return ui.authoredEffectSelectors.matchesScoped(node, item.rule.selectorText, item.conditions)
+      }
+      try { return node.matches(item.rule.selectorText) }
       catch { return false }
-    })
+    }
+    const result = rules?.other.filter(matches)
     if (result) {
       for (const name of node.classList) {
         const items = rules.byClass.get(name)
-        if (items) result.push(...items)
+        if (items) result.push(...items.filter(matches))
       }
       result.sort((a, b) => a.order - b.order)
     }
-    matched.set(node, result)
+    cache.set(node, result)
     return result
   }
 
@@ -219,8 +248,8 @@
     // A renderer can write equal inline values from independent component settings.
     const inlineValue = () => forTemplate || inline?.uncertain ? null : audit?.winner ? inline : inline?.value
     if (inline?.important) return inlineValue()
-    const entries = candidates(node)
-    if (!entries || entries.some(entry => entry.unknownNested)) return audit?.winner ? null : inlineValue()
+    const entries = candidates(node, audit?.effects)
+    if (!entries || (!audit?.effects && entries.some(entry => entry.unknownNested))) return audit?.winner ? null : inlineValue()
     const values = entries.flatMap(({ rule, layer, uncertain, source, rulePath, ownerPath }) => {
       const entry = read(rule.style)
       if (!entry && (!shorthand || !rule.style.getPropertyValue(shorthand))) return []
@@ -236,7 +265,10 @@
     if (values.some(entry => entry.important === important && entry.rank === undefined)) return null
     const rank = Math.max(...values.filter(entry => entry.important === important).map(entry => entry.rank))
     const winners = values.filter(entry => entry.important === important && entry.rank === rank)
-    if (winners.some(entry => entry.uncertain)) return null
+    if (winners.some(entry => entry.uncertain || (audit?.effects && ui.authoredEffectSelectors.interaction(entry.selector)))) {
+      return audit?.effects && winners.every(entry => entry.value === winners[0].value)
+        ? { ...winners[0], uncertain: true } : null
+    }
     if (audit?.winner) return strongestRule(winners)
     if (forTemplate) {
       const winner = strongestRule(winners)
@@ -261,6 +293,17 @@
 
   ui.authoredProperty = (node, property) => node.getRootNode() === node.ownerDocument
     ? propertySource(node, property) : node.style.getPropertyValue(property) || null
+  ui.authoredEffect = (node, property, originalInline) => {
+    if (node.getRootNode() !== node.ownerDocument || node.style.getPropertyValue('all')) return null
+    const result = localDeclaration(node, property, false, originalInline, false, { names: [property], winner: true, effects: true })
+    return result && { ...result, priority: result.important ? 'important' : '' }
+  }
+  ui.tailwindEffectSlot = (node, name, style) => {
+    if (!sourceRules(node.ownerDocument)?.registrations.get(name)) return null
+    const winner = ui.authoredEffect(node, name)
+    if (winner === null || winner?.uncertain) return null
+    return { authored: winner?.value, value: style.getPropertyValue(name).trim() }
+  }
   ui.authoredGridTrack = (node, property, originalInline) => {
     if (node.getRootNode() !== node.ownerDocument) return null
     // A shorthand's expanded longhand already carries its CSS value. If it

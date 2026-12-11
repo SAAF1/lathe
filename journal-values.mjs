@@ -54,7 +54,70 @@ export function gridTrackPrimitive(value) {
   return factor > 0 && Number.isFinite(factor) && (!minimum || validGridMinimum(minimum)) ? primitive : null
 }
 
+export const effectProperties = ['box-shadow', 'filter', 'backdrop-filter']
+const effectSpace = '[ \\t\\n\\r\\f]'
+const effectNumber = '[+-]?' + gridNumber
+const effectLength = '(' + effectNumber + ')px'
+const blurValue = new RegExp('^blur\\(' + effectSpace + '*' + effectLength + effectSpace + '*\\)$', 'i')
+const shadowPaint = '(?:#[a-f0-9]{3,8}|rgba?\\([^()]+\\))'
+const rgbSeparator = effectSpace + '*,' + effectSpace + '*'
+const rgbChannel = '(' + effectNumber + ')'
+const rgbPaint = new RegExp('^rgb(a?)\\(' + effectSpace + '*' + [rgbChannel, rgbChannel, rgbChannel].join(rgbSeparator) +
+  '(?:' + rgbSeparator + rgbChannel + ')?' + effectSpace + '*\\)$', 'i')
+const shadowLayer = new RegExp('^(?:(inset)' + effectSpace + '+)?' +
+  [effectLength, effectLength, effectLength, effectLength, '(' + shadowPaint + ')'].join(effectSpace + '+') + '$', 'i')
+const trimEffect = value => value.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '')
+const inRange = (value, min, max) => Number.isFinite(value) && value >= min && value <= max
+
+function shadowColor(value) {
+  if (value.startsWith('#')) {
+    const digits = value.slice(1)
+    if (![3, 4, 6, 8].includes(digits.length)) return null
+    const hex = digits.length < 5 ? [...digits].map(digit => digit + digit).join('') : digits
+    const channels = hex.match(/../g).map(digits => parseInt(digits, 16))
+    return [...channels.slice(0, 3), (channels[3] ?? 255) / 255]
+  }
+  const match = rgbPaint.exec(value)
+  if (!match || (match[1] && match[5] === undefined)) return null
+  const channels = match.slice(2, 5).map(Number)
+  const alpha = Number(match[5] ?? 1)
+  return channels.every(channel => inRange(channel, 0, 255)) && inRange(alpha, 0, 1) ? [...channels, alpha] : null
+}
+
+function parseEffect(property, value) {
+  if (typeof value !== 'string' || value.length > (property === 'box-shadow' ? 768 : 100)) return null
+  value = trimEffect(value)
+  if (value.toLowerCase() === 'none') return []
+  if (property !== 'box-shadow') {
+    const radius = Number(blurValue.exec(value)?.[1])
+    return inRange(radius, 0, 200) ? [{ lengths: [radius] }] : null
+  }
+  const layers = value.split(/,(?![^()]*\))/)
+  if (layers.length > 8) return null
+  const rows = []
+  for (const layer of layers) {
+    const match = shadowLayer.exec(trimEffect(layer))
+    if (!match) return null
+    const lengths = match.slice(2, 6).map(Number)
+    const [x, y, blur, spread] = lengths
+    const color = shadowColor(match[6])
+    if (!color || ![x, y, spread].every(length => inRange(length, -200, 200)) || !inRange(blur, 0, 200)) return null
+    rows.push({ inset: Boolean(match[1]), lengths, color })
+  }
+  return rows
+}
+
+function effectLayerAgrees(row, actual) {
+  return row.inset === actual.inset && row.lengths.every((length, axis) =>
+    Math.abs(length - actual.lengths[axis]) <= 0.000005 * Math.max(1, Math.abs(length))) &&
+    (!row.color || row.color.every((channel, index) => {
+      const scale = index === 3 ? 255 : 1
+      return Math.round(channel * scale) === Math.round(actual.color[index] * scale)
+    }))
+}
+
 export function validValue(property, value) {
+  if (effectProperties.includes(property)) return Boolean(parseEffect(property, value))
   if (typeof value !== 'string' || value.length > (property === 'font-family' ? 512 : 100)) return false
   if (property === 'width' && ['100%', 'fit-content'].includes(value)) return true
   if (['min-width', 'min-height'].includes(property) && value === 'auto') return true
@@ -78,6 +141,33 @@ export function validValue(property, value) {
   if (solidPaint && modernColor.test(value)) return true
   if (solidPaint) return /^(#[0-9a-f]{3,8}|rgba?\([\d.,% /]+\)|[a-z]{3,20})$/i.test(value)
   return Object.hasOwn(keywords, property) && keywords[property].includes(value)
+}
+export function sameEffectValue(property, left, right) {
+  const a = parseEffect(property, left)
+  const b = parseEffect(property, right)
+  return Boolean(a && b && a.length === b.length && a.every((row, index) => effectLayerAgrees(row, b[index])))
+}
+
+export function validEffectRecord(record) {
+  const { property, effectsSource } = record
+  if (!effectProperties.includes(property) || !templateFingerprint(effectsSource) || !parseEffect(property, record.before) ||
+      (record.effectAppliedBaseline !== undefined && !parseEffect(property, record.effectAppliedBaseline))) return false
+  if (record.effectInteraction !== undefined && (typeof record.effectInteraction !== 'string' ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(record.effectInteraction))) return false
+  const requested = parseEffect(property, record.requested)
+  const observed = parseEffect(property, record.observed)
+  if (!requested || !observed || requested.length !== observed.length ||
+      !requested.every((row, index) => effectLayerAgrees(row, observed[index]))) return false
+  if (record.effectSourceValue === undefined) return true
+  const source = parseEffect(property, record.effectSourceValue)
+  if (!source) return false
+  // Promotion can include hidden layers in stack order. Visible layers must
+  // still agree with the preview the browser accepted.
+  let next = 0
+  for (const row of source) {
+    if (next < requested.length && effectLayerAgrees(requested[next], row)) next++
+  }
+  return next === requested.length
 }
 export function validTargetKey(key) {
   return key == null || (typeof key === 'string' && key.length <= 120 && key.trim().length > 0)

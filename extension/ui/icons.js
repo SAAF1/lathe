@@ -1,7 +1,15 @@
 (() => {
   'use strict'
   const ui = window.LocalhostInspector = window.LocalhostInspector || {}
+  const effectDots = (coordinates, radius) => coordinates.flatMap(y => coordinates.map(x =>
+    `<circle cx="${x}" cy="${y}" r="${radius}" fill="currentColor" stroke="none"/>`)).join('')
   const markup = {
+    effectDrop: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="2.5" width="10" height="10" rx="1.5"/><path d="M2 6v6.5A1.5 1.5 0 0 0 3.5 14H10" opacity=".48"/></svg>',
+    effectInner: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="2.5" width="10" height="10" rx="1.5"/><path d="M4 3h9v2.5H4z" fill="currentColor" opacity=".36" stroke="none"/></svg>',
+    effectLayer: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">' + effectDots([3, 5.5, 8, 10.5, 13], .55) + '</svg>',
+    effectBackground: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/>' + effectDots([5.3, 8, 10.7], .7) + '</svg>',
+    effectBlur: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">' + effectDots([5.3, 8, 10.7], .7) + '</svg>',
+    effectSpread: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2"/><path d="M8 2.5v.5m0 10v.5m5-5h.5m-11 0H3m8.9-3.9.4-.4m-8.6 8.6.4-.4m7.8 0 .4.4m-8.6-8.6.4.4"/></svg>',
   "opacity": '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path fill="currentColor" stroke="none" d="M8 2.5v11a5.5 5.5 0 0 1 0-11Z"/></svg>',
   "independentCorners": '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="2.75" y="2.75" width="2.5" height="2.5" rx=".5"/><rect x="10.75" y="2.75" width="2.5" height="2.5" rx=".5"/><rect x="2.75" y="10.75" width="2.5" height="2.5" rx=".5"/><rect x="10.75" y="10.75" width="2.5" height="2.5" rx=".5"/></svg>',
   "cornerTopLeft": '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12.5V7a3.5 3.5 0 0 1 3.5-3.5h5.5"/></svg>',

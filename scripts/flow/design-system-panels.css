@@ -83,3 +83,11 @@
 .ds-bucket-phase-out { color: light-dark(#b45309, #fbbf24); background: light-dark(#fdf3e4, #3a2a10); }
 .ds-bucket-decide-later { color: var(--li-active); background: light-dark(#e5f4ff, #10283d); }
 .ds-bucket-ignore { color: var(--li-muted); background: var(--li-field); }
+/* A live photo card swaps the board tree for its component's rooted Layers, under a one-row Back crumb. */
+.ds-layers-back {
+  align-self: flex-start; margin: 0 8px 4px; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--li-active); font: inherit; font-weight: 500; cursor: pointer;
+}
+.ds-layers-back:hover { background: var(--li-field); }
+.ds-layers-back:focus-visible { outline: 2px solid var(--li-active); outline-offset: 1px; }
+.ds-layers-back[hidden] { display: none; }

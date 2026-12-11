@@ -8,7 +8,9 @@ import { layerDetails } from './workspace-layer-details.mjs'
 // Inspector surfaces are siblings of the inspected app and never become layers.
 const ignored = 'script,style,template,noscript,#localhost-inspector,#localhost-inspector-outlines,#localhost-inspector-dock,#localhost-inspector-spacing-preview,#localhost-inspector-xray,#localhost-inspector-text-editor'
 
-export function createWorkspaceLayers({ getDocument, selectNode, componentFor, getOutline, onOpenOutline, onHoverSketch, onFlowPopover, warmNavigation }) {
+// getRoot (optional) roots the tree at one element of the document, such as a live component card.
+// Without it, the tree starts at the document body.
+export function createWorkspaceLayers({ getDocument, getRoot, selectNode, componentFor, getOutline, onOpenOutline, onHoverSketch, onFlowPopover, warmNavigation }) {
   const ui = window.LocalhostInspector
   let mount
   let source
@@ -167,6 +169,13 @@ export function createWorkspaceLayers({ getDocument, selectNode, componentFor, g
     })
   }
 
+  // A rooted tree shows only a connected root of the watched document; it never falls back to the body.
+  function rootNodes() {
+    if (!getRoot) return source?.body ? renderedChildren(source.body) : []
+    const root = getRoot()
+    return root?.isConnected && root.ownerDocument === source ? [root] : []
+  }
+
   function setSelected(node, group = [], repeat = false) {
     const doc = getDocument()
     if (doc !== source || doc?.URL !== sourceUrl) watch(doc)
@@ -180,7 +189,9 @@ export function createWorkspaceLayers({ getDocument, selectNode, componentFor, g
     const targets = node ? [node] : group
     revealNode = selectingRow ? null : targets[0]
     for (const target of targets) {
-      for (let parent = target.parentElement; parent && parent !== doc.body; parent = parent.parentElement) {
+      // A rooted tree also opens its root row, which is the last ancestor it shows.
+      const boundary = getRoot ? getRoot()?.parentElement : doc.body
+      for (let parent = target.parentElement; parent && parent !== boundary; parent = parent.parentElement) {
         disclosure.set(parent, true)
       }
     }
@@ -292,7 +303,7 @@ export function createWorkspaceLayers({ getDocument, selectNode, componentFor, g
       rows.push(options)
       return options
     }
-    const roots = source?.body ? renderedChildren(source.body) : []
+    const roots = rootNodes()
     const deepPath = activeKey && !hover.hasTemporaryBranches ? selectedPath(roots) : []
     function findFrame(items) {
       for (const item of items ?? []) {
@@ -452,7 +463,7 @@ export function createWorkspaceLayers({ getDocument, selectNode, componentFor, g
         if (expanded) appendOutline(flow.items, 2, section)
       }
     } else if (outline) appendOutline(outline.items, 1, null)
-    else if (source?.body) append(renderedChildren(source.body), 1, null)
+    else if (source?.body) append(rootNodes(), 1, null)
     const sketchPath = new Set()
     function revealSketch(items) {
       for (const item of items ?? []) {

@@ -48,7 +48,7 @@
 
   const clamp = value => Math.min(1, Math.max(0, value))
 
-  ui.solidColorPicker = (initialValue, onChange, onPreview) => {
+  ui.solidColorPicker = (initialValue, onChange, onPreview, { validate, invalidMessage = 'Enter a solid color.' } = {}) => {
     const panel = ui.element('div', 'li-solid-color')
     panel.setAttribute('role', 'tabpanel')
     panel.setAttribute('aria-label', 'Custom')
@@ -111,7 +111,12 @@
     function showValue(value) {
       currentValue = value
       const [red, green, blue, alpha] = rgba(value)
-      state = { ...hsv(red, green, blue), alpha: alpha / 255 }
+      const next = hsv(red, green, blue)
+      const previous = state && rgb(state.hue, state.saturation, state.brightness)
+      if (state && (!next.saturation || [red, green, blue].every((channel, index) => channel === previous[index]))) {
+        next.hue = state.hue
+      }
+      state = { ...next, alpha: alpha / 255 }
       display()
     }
     let previewing = false
@@ -133,8 +138,9 @@
     }
     async function commit(value = currentValue) {
       if (pending) return
-      const next = ui.normalizeSolidColor(ui.colorValue(value.trim()))
-      if (!next) { showError('Enter a solid color.'); return }
+      const draft = ui.colorValue(value.trim())
+      const next = ui.normalizeSolidColor(draft)
+      if (!next || (validate && !validate(draft, next))) { showError(invalidMessage); return }
       showError('')
       if (acceptedValue !== null && next === ui.normalizeSolidColor(acceptedValue)) {
         reset(acceptedValue)

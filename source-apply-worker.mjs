@@ -1,11 +1,11 @@
-import { access, realpath } from 'node:fs/promises'
+import { access, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { createInterface } from 'node:readline'
-import { declaresVariable, variableName } from './journal-values.mjs'
+import { declaresVariable, effectProperties, validEffectRecord, variableName } from './journal-values.mjs'
 import { completedEditIds } from './journal-edits.mjs'
 import { applyDirectSourceEdits, parseSourceLocation } from './source-direct-apply.mjs'
 import { createFileSnapshot, finalizeFileSnapshot, recordAppliedSnapshot, removeSnapshot, restoreSnapshotFiles, verifySnapshotSyntax } from './source-snapshots.mjs'
@@ -15,6 +15,38 @@ export { buildFastApplyPrompt }
 
 const defaultModel = process.env.INSPECTOR_FAST_MODEL || 'claude-haiku-5-5'
 const defaultTimeoutMs = Number(process.env.INSPECTOR_APPLY_TIMEOUT_MS || 45_000)
+const ignoredSearchDirs = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.nuxt', '.svelte-kit', '.turbo', 'coverage', '.cache', 'out'])
+const searchableSourceFile = /\.(tsx|jsx|ts|js|mjs|cjs|html|vue|svelte|mdx|css)$/i
+
+async function capturePreRunSourceFiles(repoRoot, { maxFiles = 1200 } = {}) {
+  const captured = new Map()
+  let root
+  try { root = await realpath(repoRoot) } catch { return captured }
+  const srcDir = join(root, 'src')
+  const startDir = await stat(srcDir).then(info => (info.isDirectory() ? srcDir : root), () => root)
+  const queue = [startDir]
+  while (queue.length && captured.size < maxFiles) {
+    const dir = queue.shift()
+    let entries
+    try { entries = await readdir(dir, { withFileTypes: true }) } catch { continue }
+    for (const entry of entries) {
+      if (captured.size >= maxFiles) break
+      if (entry.isDirectory()) {
+        if (!ignoredSearchDirs.has(entry.name) && !entry.name.startsWith('.')) queue.push(join(dir, entry.name))
+        continue
+      }
+      if (!entry.isFile() || !searchableSourceFile.test(entry.name)) continue
+      const fullPath = join(dir, entry.name)
+      const info = await stat(fullPath).catch(() => null)
+      if (!info || info.size > 512 * 1024) continue
+      const content = await readFile(fullPath, 'utf8').catch(() => null)
+      if (content === null) continue
+      const rel = relative(root, fullPath).split(sep).join('/')
+      if (rel && !rel.startsWith('..')) captured.set(rel, content)
+    }
+  }
+  return captured
+}
 export async function resolveClaudeBinary() {
   if (process.env.INSPECTOR_CLI_BIN) return process.env.INSPECTOR_CLI_BIN
   for (const candidate of [join(homedir(), '.local', 'bin', 'claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude']) {
@@ -33,7 +65,7 @@ function snapshotMetadataFor(edits) {
       element: edit.target?.slot || edit.target?.id || edit.target?.tag || 'Element',
       property: edit.property,
       before: edit.before,
-      requested: edit.requested,
+      requested: edit.effectSourceValue ?? edit.requested,
     })),
   }
 }
@@ -144,6 +176,7 @@ export async function runFastCliApply(repoRoot, edits, { stateDir, bindingId, cl
   if (!eligibleEdits.length) {
     return { ok: true, appliedIds: [], skipped: protectedEdits, files: [], snapshotId: null, durationMs: Date.now() - startedAt }
   }
+  const preRunFiles = stateDir && bindingId ? await capturePreRunSourceFiles(repoRoot) : new Map()
   const snapshot = hintedFiles.length && stateDir && bindingId
     ? await createFileSnapshot(stateDir, bindingId, repoRoot, hintedFiles, snapshotMetadataFor(eligibleEdits))
     : null
@@ -180,7 +213,7 @@ export async function runFastCliApply(repoRoot, edits, { stateDir, bindingId, cl
     if (snapshot) {
       const check = await verifySnapshotSyntax(repoRoot, snapshot)
       if (!check.ok) { failedSyntaxFiles = check.failedFiles ?? []; throw Error(check.error) }
-      const originals = new Map(snapshot.files.map(file => [file.path, file.content]))
+      const originals = new Map([...preRunFiles, ...snapshot.files.map(file => [file.path, file.content])])
       // A claimed write to a captured file has a before-image we can check.
       const unchanged = [...reportedFiles].every(([file, content]) => originals.get(file) === content)
       if (unchanged && !parsed.appliedIds.every(id => verifiedSourceLine(id, parsed.alreadyPresent, reportedFiles))) {
@@ -195,15 +228,18 @@ export async function runFastCliApply(repoRoot, edits, { stateDir, bindingId, cl
         snapshotId = null
       } else {
         const finalized = await finalizeFileSnapshot(stateDir, bindingId, repoRoot, snapshot.id, {
-          ...snapshotMetadataFor(appliedEdits), extraFiles: parsed.files,
+          ...snapshotMetadataFor(appliedEdits), extraFiles: parsed.files, preRunFiles,
           workerWrites: workerWrites ?? literalWorkerWrites(appliedEdits, [...reportedFiles.keys()]),
           traced: Boolean(workerWrites),
         })
         if (!finalized) throw Error('Source snapshot not found while finalizing the worker edit.')
       }
     } else if (parsed.appliedIds.length && stateDir && bindingId) {
-      const recorded = await recordAppliedSnapshot(stateDir, bindingId, repoRoot, parsed.files,
-        snapshotMetadataFor(appliedEdits))
+      const recorded = await recordAppliedSnapshot(stateDir, bindingId, repoRoot, parsed.files, {
+        ...snapshotMetadataFor(appliedEdits), preRunFiles,
+        workerWrites: workerWrites ?? literalWorkerWrites(appliedEdits, [...reportedFiles.keys()]),
+        traced: Boolean(workerWrites),
+      })
       snapshotId = recorded.id
     }
 
@@ -276,6 +312,9 @@ export function createSourceApplyManager({ stateDir, onApplied, cliRunner, allow
 
   async function startApply(binding, edits, options = {}) {
     if (!edits.length) return { status: 'idle', directAppliedIds: [], queuedCount: 0, snapshotIds: [] }
+    if (edits.some(edit => effectProperties.includes(edit.property) && !validEffectRecord(edit))) {
+      throw Error('This Effects operation contains an unsupported declaration.')
+    }
     if (jobs.get(binding.id)?.status === 'applying') {
       throw Error('A background source apply is already running for this project')
     }

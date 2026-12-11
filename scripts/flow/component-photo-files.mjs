@@ -18,6 +18,14 @@ export async function readPhotoFile(canvasDir, name) {
   } finally { await file.close() }
 }
 
+// Finds the photographed instance again on a live page: the n-th of total candidates sharing one
+// identity key, with a text fingerprint. Older maps have no locator and stay photo-only.
+function validLocator(locator) {
+  const { matchKind, key, textHash, index, total } = locator ?? {}
+  return [matchKind, key, textHash].every(value => typeof value === 'string' && value.length > 0 && value.length <= 512) &&
+    key.startsWith(matchKind + ':') && Number.isSafeInteger(index) && Number.isSafeInteger(total) && index >= 0 && index < total
+}
+
 async function mappedPhotos(canvasDir) {
   if (!canvasDir) return []
   try {
@@ -40,9 +48,10 @@ async function mappedPhotos(canvasDir) {
 
 export async function readPhotoIndex(canvasDir) {
   const photos = new Map()
-  for (const { image, width, height, source, componentName, frameId, frameLabel, route } of await mappedPhotos(canvasDir)) {
+  for (const { image, width, height, source, componentName, frameId, frameLabel, route, locator } of await mappedPhotos(canvasDir)) {
     photos.set(JSON.stringify([source, componentName]), { source: 'capture',
-      imageUrl: '/__inspector-flow/' + photoRoute + image, width, height, frameId, frameLabel, route })
+      imageUrl: '/__inspector-flow/' + photoRoute + image, width, height, frameId, frameLabel, route,
+      ...(validLocator(locator) && { locator: { matchKind: locator.matchKind, key: locator.key, index: locator.index, total: locator.total, textHash: locator.textHash } }) })
   }
   return photos
 }

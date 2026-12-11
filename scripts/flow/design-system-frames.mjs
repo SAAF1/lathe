@@ -45,20 +45,23 @@ function selectInSpecimen(frame, target, dock) {
   return true
 }
 
-export function inspectSpecimenTarget(frame, target, dock = activeDock) {
-  if (!frame || !target || !dock || !liveSources.has(frame.dataset.previewSource)) return false
-  const doc = frame.contentDocument
-  if (!doc || target === doc.documentElement || target === doc.body) return false
+// Mounts the Inspector inside any same-origin frame of the sheet (a specimen or a live photo card) and
+// selects target there. Every caller shares savedAppHost, so the app's own Inspector always comes back.
+export function inspectLiveFrameTarget(frame, target, dock = activeDock, { onMounted } = {}) {
+  const doc = frame?.contentDocument
+  if (!doc || !target || !dock || target.ownerDocument !== doc || target === doc.documentElement || target === doc.body) return false
   if (!savedAppHost && dock.firstElementChild && !dock.firstElementChild.dataset.specimenInspector) {
     savedAppHost = dock.firstElementChild
   }
   if (frame._specimenHost) return selectInSpecimen(frame, target, dock)
+  frame._pendingTarget = target
   if (frame._mountingInspector) return true
   frame._mountingInspector = true
   doc.addEventListener('workspace-inspector-listening', () => {
     frame._mountingInspector = false
     frame._specimenHost = dock.firstElementChild
-    selectInSpecimen(frame, target, dock)
+    onMounted?.(frame._specimenHost)
+    selectInSpecimen(frame, frame._pendingTarget, dock)
   }, { once: true })
   const script = doc.createElement('script')
   script.type = 'module'
@@ -66,6 +69,10 @@ export function inspectSpecimenTarget(frame, target, dock = activeDock) {
   script.onerror = () => { frame._mountingInspector = false }
   doc.head.append(script)
   return true
+}
+
+export function inspectSpecimenTarget(frame, target, dock = activeDock) {
+  return Boolean(frame && liveSources.has(frame.dataset.previewSource)) && inspectLiveFrameTarget(frame, target, dock)
 }
 
 export function inspectSpecimenAt(frame, clientX, clientY, dock) {
@@ -78,8 +85,8 @@ export function inspectSpecimenAt(frame, clientX, clientY, dock) {
   return inspectSpecimenTarget(frame, target, dock)
 }
 
-export function restoreAppInspector(dock) {
-  if (!savedAppHost) return
+export function restoreAppInspector(dock = activeDock) {
+  if (!savedAppHost || !dock) return
   if (dock.firstElementChild !== savedAppHost) dock.replaceChildren(savedAppHost)
   savedAppHost = null
 }
@@ -89,6 +96,9 @@ export function previewBlock(item, { family = false, onOpenFrame } = {}) {
   if (item?.preview?.source === 'capture') {
     const { imageUrl, width, height, frameId, frameLabel } = item.preview
     const block = ui.element('div', 'ds-preview ds-photo')
+    // Command-click turns this photo into the live component in place (design-system-live-photo.mjs).
+    block.dataset.previewSource = 'capture'
+    block.dataset.photoItemId = item.id
     const image = ui.element('img')
     image.loading = 'lazy'
     image.decoding = 'async'

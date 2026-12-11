@@ -62,7 +62,7 @@
     }
   }
 
-  ui.createStylePreview = (catalogs, originalGridInline) => {
+  ui.createStylePreview = (catalogs, originalInline) => {
     const temporary = new Set()
     const radiusShorthands = new WeakMap()
     const corners = ui.corners.map(({ property }) => property)
@@ -130,9 +130,24 @@
       if (!current.count || next?.canonical !== requested || next.primitive !== current.primitive) {
         throw Error('The grid template changed or can no longer be edited safely.')
       }
-      const gridOriginalInline = originalGridInline(node, property)
+      const gridOriginalInline = originalInline(node, property)
       return { priority: current.priority, gridOriginalInline,
         gridSource: ui.gridTrackSource(node, property, gridOriginalInline), before: current.canonical }
+    }
+    function effectEdit(node, property, requested) {
+      if (!ui.effects.properties.includes(property)) return null
+      const effectOriginalInline = originalInline(node, property)
+      const state = ui.effects.read(node, property, effectOriginalInline)
+      const next = ui.effects.parse(property, requested)
+      if (!ui.effects.supports(node, getComputedStyle(node)) || !state.rows || !next || requested.length > 768) {
+        throw Error('This effect cannot be edited and restored safely.')
+      }
+      return { effectsSource: state.authored.signature, effectOriginalInline, priority: state.authored.priority, before: state.css }
+    }
+    function effectMatches(entry, requested, observed) {
+      const { node, property } = entry
+      return ui.effects.matches(ui.effects.parse(property, requested), ui.effects.parse(property, observed)) &&
+        ui.effects.source(node, property, entry.effectOriginalInline).signature === entry.effectsSource
     }
     function stage(node, property, requested, before) {
       if (!ui.canRestoreStrokeDeclaration(node.style, property)) {
@@ -150,13 +165,18 @@
         throw Error('Use individual sides when padding is already set inline')
       }
       const track = trackEdit(node, property, requested)
-      node.style.setProperty(property, requested, track?.priority)
-      const entry = { ...track, node, property, requested: node.style.getPropertyValue(property), before, prior, priorPriority,
+      const effect = effectEdit(node, property, requested)
+      node.style.setProperty(property, requested, track?.priority ?? effect?.priority)
+      const entry = { node, property, requested: node.style.getPropertyValue(property), before, ...track, ...effect, prior, priorPriority,
         priorRadius, hadInlineStyle }
       temporary.add(entry)
       if (track && (!ui.ownsPreviewDeclaration(entry) || !ui.gridTrackCurrent(entry))) {
         discardTemporary(entry)
         throw Error('The browser kept a different grid template.')
+      }
+      if (effect && (!ui.ownsPreviewDeclaration(entry) || !effectMatches(entry, requested, ui.effects.currentValue(node, property)))) {
+        discardTemporary(entry)
+        throw Error('The browser kept a different effect.')
       }
       return entry
     }
@@ -173,7 +193,8 @@
       function replace(changes) {
         for (const [property, value] of changes) entries.push(stage(node, property, value))
       }
-      return { owns, clear, replace }
+      const effectTakeovers = () => entries.filter(entry => entry.effectsSource && temporary.has(entry) && !ui.ownsPreviewDeclaration(entry))
+      return { owns, clear, replace, effectTakeovers }
     }
     async function apply(node, property, requested, isCurrent, { colorToken, pendingColor, spacingToken, textStyleToken, pendingTextStyle, gridLayout } = {}) {
       const { colorCatalog, spacingCatalog, textStyleCatalog } = catalogs()
@@ -226,13 +247,15 @@
       }
       const dimensions = property === 'width' || property === 'height'
       const beforeSize = dimensions ? measure() : 0
-      node.style.setProperty(property, requested, track?.priority)
+      const effect = effectEdit(node, property, requested)
+      node.style.setProperty(property, requested, track?.priority ?? effect?.priority)
       const declared = node.style.getPropertyValue(property)
       const entry = { node, property, requested: declared, before: baseline, prior, priorPriority, priorRadius, priorParts, hadInlineStyle,
         colorToken, pendingColor, spacingToken, textStyleToken, pendingTextStyle, gridLayout,
-        ...track }
+        ...track, ...effect }
       temporary.add(entry)
-      const readObserved = () => track ? ui.gridTrackState(node, property).canonical : getComputedStyle(node).getPropertyValue(property)
+      const readObserved = () => track ? ui.gridTrackState(node, property).canonical : effect
+        ? ui.effects.currentValue(node, property) : getComputedStyle(node).getPropertyValue(property)
       let observed = readObserved()
       const mode = ['100%', 'fit-content'].includes(requested)
       const changedSize = () => Math.abs(measure() - beforeSize) > 0.5
@@ -244,6 +267,7 @@
       const verified = () => {
         if (track) return ui.ownsPreviewDeclaration(entry) && observed === requested &&
           ui.gridTrackSource(node, property, track.gridOriginalInline) === track.gridSource
+        if (effect) return ui.ownsPreviewDeclaration(entry) && effectMatches(entry, requested, observed)
         if (colorToken) return ui.ownsPreviewDeclaration(entry) && observed === ui.resolveColorVariable(node, colorToken.name)
         if (spacingToken) return ui.ownsPreviewDeclaration(entry) && ui.spacingVariableMatches(node, property, spacingToken.name, observed)
         if (textStyleToken || pendingTextStyle) return ui.ownsPreviewDeclaration(entry) && ui.textStyleMatches(

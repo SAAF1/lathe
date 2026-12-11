@@ -10,7 +10,7 @@ import { discoverComponentCatalog } from './component-catalog.mjs'
 import { auditTokenCatalog, bindingRegistrations, copyTokenPolicy, readTokenPolicy } from './token-policy.mjs'
 import { completeHandoff } from './complete-handoff.mjs'
 import { declaresVariable, journalTarget, textStyleProperties, validRoute, variableName } from './journal-values.mjs'
-import { completedEditIds } from './journal-edits.mjs'
+import { completedEditIds, retireSourceEdits } from './journal-edits.mjs'
 import { journalValidators } from './journal-records.mjs'
 import { applyJournalOperation, journalSnapshot, requireRevision } from './journal-operations.mjs'
 import { buildSourceHandoff } from './source-handoff.mjs'
@@ -406,8 +406,7 @@ async function retireJournalEdits(binding, appliedIds) {
   const journal = await read(file, { version: 2, revision: 0, binding, edits: [] })
   const retired = completedEditIds(journal.edits, appliedIds)
   if (!retired.length) return
-  const retiredSet = new Set(retired)
-  journal.edits = journal.edits.filter(edit => !retiredSet.has(edit.id))
+  journal.edits = retireSourceEdits(journal.edits, retired)
   journal.revision++
   await atomic(file, journal)
   await removeVisualEvidence(root, binding, retired).catch(() => {})
@@ -559,7 +558,7 @@ async function handle(message) {
   await atomic(file, journal)
   if (removed.length) await removeVisualEvidence(root, binding, removed.map(edit => edit.id))
   return { file, ...value,
-    ...(binding.visualEvidence === true && ['save', 'saveTextStyle', 'saveSharedPadding', 'savePairedPadding', 'saveCornerRadii', 'saveFlexLayout', 'saveGap', 'saveStroke'].includes(message.type) ? { visualEvidence: true } : {}),
+    ...(binding.visualEvidence === true && ['save', 'saveTextStyle', 'saveSharedPadding', 'savePairedPadding', 'saveCornerRadii', 'saveFlexLayout', 'saveGap', 'saveStroke', 'saveEffects'].includes(message.type) ? { visualEvidence: true } : {}),
   }
 }
 let helperHost

@@ -206,6 +206,26 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .ds-preview { display: flex; flex-direction: column; gap: 4px; }
 .ds-photo { align-items: flex-start; }
 .ds-photo img { max-width: 100%; max-height: 256px; height: auto; object-fit: contain; object-position: left center; }
+/* A live photo card keeps the photo's exact box; its crop adds a 16px rim that controls and tags sit above. */
+.ds-photo { position: relative; }
+.ds-photo[data-live] { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.ds-photo-actions { display: flex; align-items: center; gap: 10px; max-width: 100%; position: relative; z-index: 2; }
+.ds-photo-actions > .ds-uses { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ds-photo-actions > .ds-photo-close { flex-shrink: 0; }
+.ds-frame[data-live-photo] .ds-frame-tags { flex-wrap: nowrap; min-width: 0; }
+.ds-frame[data-live-photo] .ds-frame-tags > :not(.ds-provenance) { flex-shrink: 0; }
+.ds-frame[data-live-photo] .ds-provenance { display: block; flex: 0 1 auto; min-width: 0; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-photo > .ds-uses, .ds-frame[data-live-photo] > :not(.ds-photo) { position: relative; z-index: 2; }
+.ds-live-photo { position: relative; z-index: 0; }
+.ds-live-photo[data-loading] { position: absolute; top: 0; left: 0; opacity: 0; pointer-events: none; }
+.ds-live-crop {
+  position: absolute; top: -16px; left: -16px; z-index: 0; overflow: clip; border-radius: 8px; pointer-events: none;
+  mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent),
+    linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+  mask-composite: intersect;
+}
+.ds-live-iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; background: white; pointer-events: none; }
+.ds-photo-note { margin: 0; color: var(--li-muted); font-size: 10.5px; }
 .ds-preview-frame { width: fit-content; border-radius: 8px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--li-border); }
 .ds-preview-frame[hidden], .ds-preview[hidden] { display: none; }
 .ds-preview-iframe { display: block; height: 120px; border: 0; background: transparent; }

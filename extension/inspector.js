@@ -339,11 +339,13 @@
   const revertDialog = ui.createRevertDialog(root)
   const { apply, scrub, remove, temporary, discardTemporary } = ui.createStylePreview(() => ({
     colorCatalog, spacingCatalog, textStyleCatalog,
-  }), (node, property) => recovery.originalGridInline(node, property))
+  }), (node, property) => recovery.originalStyleInline(node, property))
   const recovery = ui.createPreviewRecovery({
     apply: applyRestored, remove, canEdit, readFrameState, projectTextStyles: () => textStyleDefinitions,
     removeButtonSize: entry => changeSessionEntry(entry, false),
   })
+  const effectsSession = ui.createEffectsSession({ originalInline: recovery.originalStyleInline,
+    frameState: readFrameState, lastSavedId: () => recovery.lastSavedId })
   const fields = get('fields')
   let renderedSelection
   let expandedCorners = new WeakSet()
@@ -395,17 +397,28 @@
     highlight: id => selection.previewRelated(id ? () => recovery.previewNode(id) : null),
   })
   const sourceApplyUI = ui.createSourceApply?.({
-    host, get, status,
+    host, root, get,
     send: message => send(message),
-    onApplied: async () => { await refreshJournal(); await window.phaseAInspectorReady },
-    locate: () => pendingRows.map(edit => ({
-      node: recovery.previewNode(edit.id), property: edit.property, observed: edit.observed,
-    })).filter(item => item.node),
+    atRest: () => host.isConnected && !busy && !loadingRoute && !numericScrub && !ui.hasOpenPopup(root) &&
+      !root.activeElement?.matches('input, textarea, [contenteditable]:not([contenteditable="false"])') &&
+      !root.querySelector('dialog[open]'),
+    onDispatched: ids => recovery.stageSourceApply(ids),
+    onSettled: () => {
+      recovery.stageSourceApply()
+      recoveryRequested ||= recovery.hasStyleConflict()
+      queueRecovery()
+    },
+    onApplied: rebaseApplied,
+    locate: () => {
+      const version = activeRouteVersion
+      const path = currentRoute
+      return recovery.sourceTargets().map(item => ({ ...item, route: () => isCurrentRoute(path, version) }))
+    },
   })
 
   function syncPending() {
     editsUI.update(pendingRows, savedRoute, previewVisibility)
-    sourceApplyUI?.sync(pendingRows.length)
+    sourceApplyUI?.sync(pendingRows)
     if (host.hasAttribute('data-workspace-toolbar')) host.dispatchEvent(new Event('variables-data-changed', { bubbles: true }))
   }
 
@@ -515,15 +528,45 @@
     }
   }
 
+  async function rebaseApplied(appliedIds) {
+    const ids = new Set(appliedIds)
+    // A write already in progress owns the revision and temporary declaration
+    // until it is acknowledged or rolled back. A focused draft can stay open.
+    while (host.isConnected) {
+      if (loadingRoute || busy || numericScrub) {
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        continue
+      }
+      const path = currentRoute
+      const version = activeRouteVersion
+      const revision = journalRevision
+      const snapshot = await send({ type: 'load', route: path })
+      if (busy || numericScrub || !isCurrentRoute(path, version) || revision !== journalRevision) continue
+      if (!validSnapshot(snapshot)) throw Error('Invalid journal snapshot')
+      const edits = snapshot.edits.filter(edit => edit.route === snapshot.route || edit.template)
+      const pending = new Set(snapshot.pending?.map(edit => edit.id))
+      const retired = new Set([...ids].filter(id => !pending.has(id)))
+      const components = recovery.rebaseApplied(retired, edits)
+      effectsSession.retire(retired)
+      acceptSnapshot(snapshot)
+      journalRevision = snapshot.revision
+      syncPending()
+      renderActions()
+      if (!ui.hasOpenPopup(root) && !root.activeElement?.matches('input, textarea, [contenteditable]')) renderFields({ keepPopup: true })
+      if (components.length) await rewindComponentEntries(components, path, version).catch(() => {})
+      return
+    }
+  }
+
   async function refreshJournal() {
-    if (refreshing || busy || loadingRoute) return
+    if (refreshing || busy || loadingRoute || sourceApplyUI?.isApplying()) return
     const path = currentRoute
     const version = activeRouteVersion
     const startedRevision = journalRevision
     refreshing = true
     try {
       const snapshot = await send({ type: 'load', route: path })
-      if (busy || !isCurrentRoute(path, version) || journalRevision !== startedRevision || snapshot?.revision === journalRevision) return
+      if (busy || sourceApplyUI?.isApplying() || !isCurrentRoute(path, version) || journalRevision !== startedRevision || snapshot?.revision === journalRevision) return
       if (!validSnapshot(snapshot)) throw Error('Invalid journal snapshot')
       if (startedRevision !== null && recovery.matchesSnapshot(snapshot.edits.filter(edit => edit.route === snapshot.route || edit.template))) {
         const changes = new Map()
@@ -602,7 +645,8 @@
 
   function canEdit(node, property) {
     return node.isConnected && !overlayFor(node) && (property === 'button-size'
-      ? Boolean(ui.buttonSize.currentSize(node, buttonSizeKey)) : ui.supported(property, node))
+      ? Boolean(ui.buttonSize.currentSize(node, buttonSizeKey)) : ui.effects.properties.includes(property)
+        ? ui.effects.supports(node, getComputedStyle(node)) : ui.supported(property, node))
   }
   function canScrub({ target, properties }) {
     return properties.every(property => {
@@ -634,11 +678,14 @@
     const valid = () => validTarget() && declaration.owns()
     function cancel() {
       if (numericScrub !== session) return
+      const takeovers = declaration.effectTakeovers()
       declaration.clear()
+      if (takeovers.length) recovery.suspendEffectTakeovers(takeovers, [])
       numericScrub = null
       cleanup()
       selection.syncOutline()
       queueRecovery()
+      sourceApplyUI?.wake()
     }
     const session = {
       valid,
@@ -704,13 +751,13 @@
     const undo = get('undo')
     const compare = get('clear')
     const reset = get('reset')
-    undo.disabled = writesUnavailable || comparing || !recovery.hasSaved
+    undo.disabled = writesUnavailable || comparing || !recovery.hasSaved && !effectsSession.hasLocalUndo()
     compare.disabled = pageActionsUnavailable || (!comparing && !recovery.hasAttached)
     const hasPendingEdits = pendingRows.length > 0 || recovery.hasSaved || hasOlderComponentOverrides
     reset.disabled = writesUnavailable || !hasPendingEdits || !projectWideRevert
     const pageBusy = pageActionsUnavailable ? 'Wait for the current page to finish updating' : ''
     const saveUnavailable = pageBusy || (journalRevision === null ? 'Reload to reconnect to saved edits' : '')
-    const pendingReason = saveUnavailable || (!recovery.hasSaved ? 'No saved edits on this page' : '')
+    const pendingReason = saveUnavailable || (!recovery.hasSaved && !effectsSession.hasLocalUndo() ? 'No saved edits on this page' : '')
     const undoShortcut = undo.getAttribute('aria-keyshortcuts') === 'Meta+Z' ? '⌘Z' : 'Ctrl+Z'
     ui.setTooltip(undo, pendingReason || (comparing ? 'Show previews to undo an edit' : 'Undo last preview (' + undoShortcut + ')'))
     compare.setAttribute('aria-pressed', String(comparing))
@@ -838,7 +885,7 @@
           requireLayoutTarget()
           return commitGrid(node, property, requested, options)
         },
-        originalGridInline: property => recovery.originalGridInline(node, property),
+        originalGridInline: property => recovery.originalStyleInline(node, property),
         commitGridPick: edits => {
           requireLayoutTarget()
           for (const [property, , baseline] of edits) requireGridTrack(node, property, baseline)
@@ -895,6 +942,15 @@
           finally { pendingButtonSize = false }
         },
         commitTextStyle: (targets, name) => commitTextStyle(node, version, targets, name),
+        effectsSnapshot: () => effectsSession.read(node, comparing),
+        nextEffectId: effectsSession.nextId,
+        effectSelected: strokeSelected,
+        effectCurrent: snapshot => strokeSelected() && !comparing && !loadingRoute && !busy &&
+          journalRevision !== null && effectsSession.current(snapshot),
+        commitEffect: (snapshot, id, action) => {
+          requireLayoutTarget()
+          return commitEffect(node, version, strokeSelected, snapshot, id, action)
+        },
         strokeScope: comparing ? null : strokeScope,
         strokeError: comparing ? '' : strokeError,
         strokeSelected,
@@ -953,8 +1009,18 @@
         return { node, ...edit, liveTarget: ui.describePreviewTarget(node), path }
       } finally { pendingButtonSize = false }
     }
+    if (ui.effects.properties.includes(edit.property)) {
+      const source = () => ui.effects.source(node, edit.property, recovery.originalStyleInline(node, edit.property))
+      const authored = source()
+      if (!authored.signature) return null
+      const matchesFingerprint = edit.effectsSource === await ui.templateSourceFingerprint(authored.signature)
+      const matchesPromoted = edit.effectAppliedBaseline !== undefined &&
+        ui.effects.matches(ui.effects.parse(edit.property, edit.effectAppliedBaseline), authored.rows)
+      if ((!matchesFingerprint && !matchesPromoted) || !isCurrent() || authored.signature !== source().signature) return null
+    }
     const entry = await apply(node, edit.property, edit.requested, isCurrent, edit)
     entry.liveTarget = ui.describePreviewTarget(node)
+    entry.effectAppliedBaseline = edit.effectAppliedBaseline
     return temporary.delete(entry) ? entry : null
   }
   const route = () => {
@@ -975,7 +1041,21 @@
   async function write(message, path, version) {
     if (journalRevision === null || !isCurrentRoute(path, version)) throw Error('Reload the page and try again.')
     try {
-      const result = await send({ ...message, expectedRevision: journalRevision })
+      const expectedRevision = journalRevision
+      const result = await send({ ...message, expectedRevision }).catch(async error => {
+        if (error.code !== 'STALE_JOURNAL' || !(message.record?.id || message.records?.length) ||
+            !sourceApplyUI?.isApplying() || !isCurrentRoute(path, version)) throw error
+        const job = await send({ type: 'applyStatus' })
+        const ids = new Set(job?.appliedIds)
+        if (!ids.size) throw error
+        const snapshot = await send({ type: 'load', route: path })
+        const remaining = pendingRows.filter(edit => !ids.has(edit.id))
+        // A source retirement is safe to cross for a new append. Other journal
+        // changes must still fail the normal revision check.
+        if (!isCurrentRoute(path, version) || snapshot?.revision !== expectedRevision + 1 ||
+            JSON.stringify(snapshot.pending) !== JSON.stringify(remaining)) throw error
+        return send({ ...message, expectedRevision: snapshot.revision })
+      })
       if (!Number.isSafeInteger(result?.revision)) throw Error('Reload the page with the updated local helper.')
       if (isCurrentRoute(path, version)) {
         journalRevision = result.revision
@@ -1017,6 +1097,7 @@
       // Edits, saves and Undo can trigger Fast Refresh; later lookups must read fresh bundles.
       ui.remoteSource?.invalidate()
       busy = false
+      sourceApplyUI?.wake()
       panel.setAttribute('aria-busy', 'false')
       if (currentComponent && selection.current?.isConnected) {
         const remote = currentComponent.remote === true
@@ -1037,7 +1118,8 @@
     }
   }
   fields.addEventListener('click', event => {
-    if (!busy || !event.target.closest?.('button')) return
+    const button = event.target.closest?.('button')
+    if (!busy || !button || ui.effectClickCanQueue(button)) return
     event.preventDefault()
     event.stopPropagation()
   }, true)
@@ -1065,6 +1147,10 @@
   })
   const entry = get('entry')
   const closeInspector = get('close-inspector')
+  host.addEventListener('inspector-tab-change', () => {
+    ui.closeMenu()
+    sourceApplyUI?.wake()
+  })
   host.addEventListener('inspector-visibility', () => { if (panel.hidden) numericScrub?.cancel() })
   function toggleInspector(moveFocus = true) {
     const open = panel.hidden
@@ -1251,7 +1337,7 @@
   function requireGridTrack(node, property, { gridBefore, gridPriority, gridSource }) {
     const current = ui.gridTrackState(node, property)
     if (!current.count || current.canonical !== gridBefore || current.priority !== gridPriority ||
-        ui.gridTrackSource(node, property, recovery.originalGridInline(node, property)) !== gridSource) {
+        ui.gridTrackSource(node, property, recovery.originalStyleInline(node, property)) !== gridSource) {
       throw Error('The grid template changed. Review the current grid tracks and try again.')
     }
   }
@@ -1321,57 +1407,85 @@
     return commitStyleGroup(node, version, changes, 'saveFlexLayout')
   }
 
-  async function commitStyleGroup(node, version, changes, type) {
+  async function commitStyleGroup(node, version, changes, type, effectContext) {
+    const effects = Boolean(effectContext)
     const layout = type === 'saveFlexLayout' || type === 'saveGap'
-    const label = type === 'saveGap' ? 'gap' : type === 'saveFlexLayout' ? 'flex layout' : 'corner radii'
+    const label = effects ? 'effect' : type === 'saveGap' ? 'gap' : type === 'saveFlexLayout' ? 'flex layout' : 'corner radii'
     const editRoute = currentRoute
-    const isCurrent = () => isCurrentRoute(editRoute, version) && selection.current === node
+    const isCurrent = () => isCurrentRoute(editRoute, version) && selection.current === node && (!effects || effectContext.stillSelected())
     if (!isCurrent() || comparing || loadingRoute || journalRevision === null || changes.some(([property, value]) =>
       !canEdit(node, property) || !CSS.supports(property, value) || (layout && !ui.canRestoreLayoutDeclaration(node.style, property)))) {
       throw Error('The selected ' + label + ' cannot be edited and restored safely.')
     }
     const target = ui.describePreviewTarget(node)
     const entries = []
-    const sameTarget = () => isCurrent() && ui.matchesPreviewTarget(node, target)
+    const frameState = readFrameState()
+    const sameTarget = () => isCurrent() && ui.matchesPreviewTarget(node, target) && (!effects || readFrameState() === frameState)
     const valid = () => {
       const style = getComputedStyle(node)
       return sameTarget() && (!layout || ui.supportsPhysicalGaps(style)) &&
-        entries.every(entry => ui.ownsPreviewDeclaration(entry) && style.getPropertyValue(entry.property) === entry.observed)
+        entries.every(entry => ui.ownsPreviewDeclaration(entry) && (effects
+          ? ui.effects.matches(ui.effects.parse(entry.property, entry.observed), ui.effects.parse(entry.property, ui.effects.currentValue(node, entry.property, style))) &&
+            ui.effects.source(node, entry.property, entry.effectOriginalInline).signature === entry.effectsSource
+          : style.getPropertyValue(entry.property) === entry.observed))
     }
     const rollback = () => { for (const entry of entries.toReversed()) discardTemporary(entry) }
-    const frameState = readFrameState()
+    const sourceContext = effects ? ui.describeSourceContext(node) : undefined
     const evidence = ++evidenceVersion
     let records, captureEnabled
     try {
       for (const [property, requested] of changes) {
         if (!sameTarget()) throw Error('Selection changed. Try the edit again.')
+        if (effects && ui.effects.read(node, property, recovery.originalStyleInline(node, property)).key !==
+            effectContext.snapshot.state[property].key) throw Error('The effect changed. Try the edit again.')
         const entry = await apply(node, property, requested, sameTarget)
         entry.liveTarget = target
         entries.push(entry)
       }
-      records = await Promise.all(entries.map(async entry => ({
-        ...await editRecord(entry, target, { editRoute, capturedState: frameState }), intent: 'selected occurrence only',
+      records = await Promise.all(entries.map(async (entry, index) => ({
+        ...await editRecord(entry, target, { editRoute, sourceContext, capturedState: frameState ?? null }),
+        ...(effects ? { effectInteraction: effectContext.id, effectSourceValue: changes[index][2] } :
+          { intent: 'selected occurrence only' }),
       })))
       if (!valid() || readFrameState() !== frameState) throw Error('The ' + label + ' target changed. Try the edit again.')
       captureEnabled = (await write({ type, records }, editRoute, version)).visualEvidence === true
     } catch (error) {
+      const takeovers = effects ? entries.filter(entry => !ui.ownsPreviewDeclaration(entry)) : []
       rollback()
+      if (takeovers.length && isCurrentRoute(editRoute, version)) recovery.suspendEffectTakeovers(takeovers, [])
       throw error
     }
     const attached = valid() && readFrameState() === frameState
+    const takeovers = effects ? entries.filter(entry => !ui.ownsPreviewDeclaration(entry)) : []
     if (!attached) rollback()
     if (!isCurrentRoute(editRoute, version)) {
       if (currentRoute === editRoute) window.phaseAInspectorReady = loadRoute()
       return
     }
     if (attached) for (const entry of entries) temporary.delete(entry)
-    records.forEach((record, index) =>
-      recovery.remember({ ...record, group: records[0].id, ...(layout ? { layout: true } : {}) }, attached ? entries[index] : undefined))
+    records.forEach((record, index) => {
+      recovery.remember({ ...record, group: records[0].id, ...(layout ? { layout: true } : {}) }, attached ? entries[index] : undefined)
+    })
+    if (takeovers.length) recovery.suspendEffectTakeovers(takeovers, records.map(record => record.id))
     if (attached && captureEnabled) {
       ui.captureEditEvidence?.(node, panel, records[0], () => evidence === evidenceVersion && valid())
     }
     recoveryRequested ||= !attached
     reportRecovery()
+    return attached ? records[0].id : null
+  }
+
+  async function commitEffect(node, version, stillSelected, snapshot, id, action) {
+    if (!effectsSession.current(snapshot)) throw Error('The effect changed. Reopen its settings and try again.')
+    const rows = ui.effects.change(snapshot, id, action)
+    if (rows === snapshot.rows) return false
+    const changes = ui.effects.commitChanges(snapshot, rows)
+    const group = changes.length ? await commitStyleGroup(node, version, changes, 'saveEffects', { stillSelected, snapshot, id }) : null
+    if ((group || !changes.length) && stillSelected()) {
+      effectsSession.remember(snapshot, rows, group, changes, id)
+      return true
+    }
+    return false
   }
 
   async function commitStroke(node, version, stillSelected, action) {
@@ -1580,11 +1694,14 @@
           ...(target.expectedTag ? { expectedTag: target.expectedTag } : {}),
           ...(target.sourceLocator ? { sourceLocator: target.sourceLocator } : {}) }
       : target
-    const journalValue = value => ui.appearanceJournalValue(entry.property, value)
+    const effect = entry.effectsSource && await ui.templateSourceFingerprint(entry.effectsSource)
+    const journalValue = value => effect ? ui.effects.serialize(entry.property, ui.effects.parse(entry.property, value)) :
+      ui.appearanceJournalValue(entry.property, value)
     return {
       id: crypto.randomUUID(), route: editRoute, target: await ui.previewTargetForJournal(journalTarget), property: entry.property, before: journalValue(entry.before),
       requested: journalValue(entry.requested), observed: journalValue(entry.observed), ...tokenOptions,
       ...(entry.gridLayout ? { gridLayout: true } : {}),
+      ...(effect ? { effectsSource: effect } : {}),
       restore: template || (capturedState !== 'unverified' && ui.findPreviewTarget(journalTarget, entry.node) === entry.node) ? 'unique' : 'ambiguous',
       viewport: { width: innerWidth, height: innerHeight }, frameState, ...(template ? { template } : {}),
       ...(templateSourceFingerprint ? { templateSourceFingerprint } : {}),
@@ -1766,16 +1883,19 @@
   }
 
   get('undo').onclick = () => run(async () => {
+    if (!comparing && effectsSession.undoLocal()) return
     const id = recovery.lastSavedId
     if (!id || comparing) return
     const requestedRoute = currentRoute
     const version = activeRouteVersion
     const entries = recovery.componentEntries(id)
+    const finishEffectUndo = effectsSession.prepareUndo(id)
     const persist = () => write({ type: 'undo', id }, requestedRoute, version)
     if (entries.length) await rewindComponentEntries(entries, requestedRoute, version, persist)
     else await persist()
     if (isCurrentRoute(requestedRoute, version)) {
       recovery.forget(id)
+      finishEffectUndo()
       strokeScope = null
       strokeError = ''
       reportRecovery()
@@ -1784,6 +1904,7 @@
     }
   })
   get('clear').onclick = () => run(async () => {
+    ui.closeMenu()
     if (!comparing) {
       const path = currentRoute
       const version = activeRouteVersion
@@ -1849,6 +1970,7 @@
       else await persist()
       comparing = false
       if (isCurrentRoute(requestedRoute, version)) {
+        effectsSession.clear()
         recovery.clear()
         syncPending()
       } else {
@@ -1937,6 +2059,7 @@
     confirmedButton = null
     status('')
     for (const entry of Array.from(temporary).reverse()) discardTemporary(entry)
+    effectsSession.clear()
     recovery.clear({ keepMountedGridState: true })
     renderActions()
     try {
@@ -2022,7 +2145,12 @@
             record.target.parentElement === selected.parentElement))
       const selectionPaintChanged = records.some(record => selected.contains(record.target) ||
         (record.type === 'attributes' && record.target.contains(selected)))
-      if (templateChanged || legacyChanged || selectionPaintChanged) renderFields({ keepPopup: true })
+      const effectStylesChanged = fields.querySelector('.li-effects-section') && records.some(record =>
+        record.target.parentElement?.closest('style') || record.target instanceof Element && record.target.closest('style, head') ||
+        [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element && node.matches('style, link[rel=stylesheet]')))
+      if (templateChanged || legacyChanged || selectionPaintChanged || effectStylesChanged) {
+        renderFields({ keepPopup: ui.effectPopupCurrent(root) !== false })
+      }
     }
     const styleChanges = records.filter(record => ['style', 'class', 'data-theme'].includes(record.attributeName))
     const node = selection.current
@@ -2061,15 +2189,45 @@
     ))) renderFields({ keepPopup: true })
   }
   function refreshResponsiveLayout() {
-    if (recovery.hasGridEdits && !comparing) {
+    if ((recovery.hasGridEdits || recovery.hasEffectsEdits) && !comparing) {
       recoveryRequested = true
       queueRecovery()
     }
     const node = selection.current
     if (!busy && !loadingRoute && node && (fields.querySelector('.li-grid-layout') || ui.isGrid(getComputedStyle(node)))) renderFields()
-    else refreshResponsiveSpacing()
+    else if (!busy && !loadingRoute && node && fields.querySelector('.li-effects-section')) {
+      renderFields({ keepPopup: ui.effectPopupCurrent(root) !== false })
+    } else refreshResponsiveSpacing()
+  }
+  let effectInteractionFrame
+  function checkEffectInteraction(event) {
+    if (event.composedPath().includes(host) || comparing || effectInteractionFrame ||
+        (!selection.current && !recovery.hasEffectsEdits)) return
+    effectInteractionFrame = requestAnimationFrame(() => {
+      effectInteractionFrame = undefined
+      if (loadingRoute || comparing) return
+      if (recovery.hasEffectsEdits && recovery.hasEffectStateChange()) {
+        recoveryRequested = true
+        queueRecovery()
+      }
+      if (busy || numericScrub) return
+      const node = selection.current
+      if (!node) return
+      const previous = effectsSession.cached(node)
+      if (effectsSession.read(node) !== previous) renderFields({ keepPopup: ui.effectPopupCurrent(root) !== false })
+    })
+  }
+  for (const event of ['focusin', 'focusout', 'pointerover', 'pointerout', 'keydown', 'pointerdown']) {
+    document.addEventListener(event, checkEffectInteraction, true)
+  }
+  for (const event of ['transitionend', 'transitioncancel']) {
+    document.addEventListener(event, change => {
+      if (ui.effects.properties.includes(change.propertyName)) checkEffectInteraction(change)
+    }, true)
   }
   window.addEventListener('focus', () => void refreshJournal())
+  // The workspace asks after another view of this app (a live Design System card) may have saved.
+  document.addEventListener('refresh-inspector-journal', () => void refreshJournal())
   host.addEventListener('inspector-source-changed', () => {
     const node = selection.current
     if (!node?.isConnected || !currentComponent?.directSource) return

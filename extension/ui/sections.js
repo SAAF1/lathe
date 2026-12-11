@@ -189,6 +189,8 @@
     ].filter(Boolean)
     const stroke = ui.strokeSection(context)
     if (stroke) sections.push(stroke)
+    const effects = ui.effectsSection(context)
+    if (effects) sections.push(effects)
     if (palette) sections.push(palette)
     ui.updateInspectorFields(container, sections, context.node)
   }

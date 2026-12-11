@@ -294,7 +294,9 @@ export async function applyDirectSourceEdits(repoRoot, edits, { stateDir, bindin
       changes: appliedEdits.map(edit => ({
         id: edit.id,
         element: edit.target?.slot || edit.target?.id || edit.target?.tag || 'Element',
-        property: edit.property, before: edit.before, requested: edit.requested,
+        property: edit.property,
+        before: edit.before,
+        requested: edit.effectSourceValue ?? edit.requested,
       })),
     },
   )

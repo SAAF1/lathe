@@ -252,3 +252,52 @@ test('syntax recovery in one file preserves a developer edit in a skipped siblin
   assert.equal(await readFile(file, 'utf8'), original)
   assert.equal(await readFile(sibling, 'utf8'), siblingDevEdit)
 })
+
+test('traced AI fallback backups on non-hinted files preserve concurrent developer edits and refuse untraced overwrites', async t => {
+  const { dir, stateDir, binding } = await sourceFixture(t)
+  const pageFile = join(dir, 'Dashboard.tsx')
+  const originalPage = 'export const Dashboard = () => (\n  <main>\n    <Card className="m-2" />\n    <p>Notes</p>\n  </main>\n)\n'
+  const binary = join(dir, 'non-hinted-worker.cjs')
+  const previous = process.env.INSPECTOR_CLI_BIN
+  t.after(() => {
+    if (previous === undefined) delete process.env.INSPECTOR_CLI_BIN
+    else process.env.INSPECTOR_CLI_BIN = previous
+  })
+  await writeFile(binary, `#!${process.execPath}
+const { readFileSync, writeFileSync } = require('node:fs')
+const path = require('node:path').resolve('Dashboard.tsx')
+if (process.env.LATHE_DECIPHER !== '1') process.exit(4)
+const emit = event => console.log(JSON.stringify(event))
+emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', id: 'e1',
+  input: { file_path: path, old_string: 'm-2', new_string: 'm-6' } }] } })
+writeFileSync(path, readFileSync(path, 'utf8').replace('m-2', 'm-6'))
+emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'e1' }] } })
+writeFileSync(path, readFileSync(path, 'utf8').replace('Notes', 'Developer note'))
+emit({ type: 'result', result: JSON.stringify({ appliedIds: ['edit'], skipped: [], files: ['Dashboard.tsx'] }) })
+`, { mode: 0o700 })
+  process.env.INSPECTOR_CLI_BIN = binary
+
+  for (const hinted of [false, true]) {
+    await writeFile(pageFile, originalPage, 'utf8')
+    const edit = { id: 'edit', property: 'margin', before: '8px', requested: '24px', ...(hinted ? { sourceLocation: 'Card.tsx:1' } : {}) }
+    const result = await runFastCliApply(dir, [edit], { stateDir, bindingId: binding.id })
+    assert.equal(result.ok, true, result.error)
+    assert.ok(result.snapshotId)
+    const restored = await popAndRestoreSnapshot(stateDir, binding.id, dir, result.snapshotId)
+    assert.equal(restored.restoredFiles.includes('Dashboard.tsx'), true)
+    assert.equal(await readFile(pageFile, 'utf8'), originalPage.replace('Notes', 'Developer note'))
+  }
+
+  // Report-only runner (no Edit trace) cannot account for an arbitrary rewrite on a non-hinted file, so Undo refuses.
+  await writeFile(pageFile, originalPage, 'utf8')
+  const untraced = await runFastCliApply(dir, [{ id: 'edit', property: 'margin', before: '8px', requested: '24px' }], {
+    stateDir, bindingId: binding.id,
+    cliRunner: async () => {
+      await writeFile(pageFile, originalPage.replace('m-2', 'm-6').replace('Notes', 'Developer note'), 'utf8')
+      return JSON.stringify({ appliedIds: ['edit'], skipped: [], files: ['Dashboard.tsx'] })
+    },
+  })
+  assert.equal(untraced.ok, true)
+  await assert.rejects(popAndRestoreSnapshot(stateDir, binding.id, dir, untraced.snapshotId), /Cannot safely undo/)
+  assert.equal(await readFile(pageFile, 'utf8'), originalPage.replace('m-2', 'm-6').replace('Notes', 'Developer note'))
+})

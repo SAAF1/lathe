@@ -68,7 +68,7 @@ export const assets = new Map([
   ['workspace-sidebar.mjs', ['workspace-sidebar.mjs', 'text/javascript']],
   ...['design-system-sheet', 'design-system-cards', 'design-system-colors', 'design-system-canvas', 'design-system-filter', 'design-system-feedback', 'design-system-sources',
     'design-system-typography', 'design-system-families', 'design-system-boards', 'design-system-model', 'design-system-frames',
-    'design-system-shelves', 'design-system-layers', 'sidebar-split'].map(name =>
+    'design-system-shelves', 'design-system-layers', 'design-system-live-photo', 'component-photo-roots', 'sidebar-split'].map(name =>
     [name + '.mjs', [name + '.mjs', 'text/javascript']]),
   ['design-system-sheet.css', ['design-system-sheet.css', 'text/css']],
   ['design-system-panels.css', ['design-system-panels.css', 'text/css']],

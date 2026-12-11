@@ -17,7 +17,7 @@
     })
     const root = host.attachShadow({ mode: 'closed' })
     const style = document.createElement('style')
-    style.textContent = ui.tokens + ui.styles + ui.panelStyles + ui.spacingStyles
+    style.textContent = ui.tokens + ui.styles + ui.panelStyles + ui.spacingStyles + ui.effectsStyles
     root.append(style)
     let outlineRoot = root
     if (dock) {

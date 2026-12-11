@@ -6,6 +6,7 @@ import { applyJournalOperation } from '../journal-operations.mjs'
 import { journalValidators } from '../journal-records.mjs'
 import { cornerProperties, validValue } from '../journal-values.mjs'
 import { buildSourceHandoff } from '../source-handoff.mjs'
+import { createSourceApplyManager } from '../source-apply-worker.mjs'
 
 const change = (id, before, requested, target) => ({
   id, route: '/orders', property: 'gap', before, requested, observed: requested, target, restore: 'unique',
@@ -210,4 +211,98 @@ test('removing a shared template gap rejects cross-route dependent axis edits an
   assert.equal(validValue('border-top-left-radius', '2001px'), false)
   assert.equal(validValue('letter-spacing', '-20px'), true)
   assert.equal(validValue('letter-spacing', '-21px'), false)
+})
+
+test('Effects accepts bounded literal shadows and single blurs only', () => {
+  const shadow = '-200px 200px 0px -200px rgba(12, 0, 255, 0.25)'
+  const inset = 'inset 1.5px 0px 200px 200px #abcdef80'
+  for (const value of ['none', shadow, `${inset}, ${shadow}`, Array(8).fill(shadow).join(', ')]) {
+    assert.equal(validValue('box-shadow', value), true, value)
+  }
+  for (const value of [Array(9).fill(shadow).join(', '), '0px 4px 4px 0px #1234567',
+    shadow.replace('-200px', '-201px'), shadow.replace('200px', '201px'), shadow.replace('0px', '-1px'),
+    shadow.replace('0px', '201px'), shadow.replace('0px -200px', '0px 201px'),
+    shadow.replace('255', '256'), shadow.replace('0.25', '1.1'), shadow.replace('12', '1e999'),
+    'var(--tw-shadow)', '0px 4px 4px 0px currentColor', `${shadow}; color: red`, `${shadow}, url(evil)`]) {
+    assert.equal(validValue('box-shadow', value), false, value)
+  }
+  for (const property of ['filter', 'backdrop-filter']) {
+    for (const value of ['none', 'blur(0px)', 'blur(5.125px)', 'blur(200px)']) assert.ok(validValue(property, value), value)
+    for (const value of ['blur(-1px)', 'blur(201px)', 'blur(NaNpx)', 'blur(1e999px)', 'blur(4rem)', 'blur(var(--blur))',
+      'brightness(1.1) blur(4px)', 'blur(4px) blur(1px)', 'blur(4px); color: red', 'url(evil)']) {
+      assert.equal(validValue(property, value), false, value)
+    }
+  }
+})
+
+test('moving an effect validates both records before saving and undoes them together', async () => {
+  const journal = { edits: [], revision: 0 }
+  const journalRoute = value => value
+  const context = { validators: journalValidators(journalRoute), journalRoute }
+  const target = { tag: 'div', key: 'card', id: null, slot: null }
+  const record = (property, before, requested) => ({ ...change(randomUUID(), before, requested, target),
+    property, intent: 'feature-template', effectsSource: 'v2:' + 'a'.repeat(64) })
+  const records = [record('box-shadow', '0px 4px 4px 0px #0004', 'none'), record('filter', 'none', 'blur(4px)')]
+  const save = records => applyJournalOperation({ type: 'saveEffects', records }, journal, context)
+  for (const patch of [{ effectsSource: undefined }, { observed: 'blur(0.5px) brightness(0.5)' }, { before: 'url(test)' },
+    { target: { ...target, key: 'other' } }, { route: '/other' }, { frameState: 'b'.repeat(64) },
+    { property: 'box-shadow', requested: 'none', observed: 'none' }]) {
+    await assert.rejects(save([records[0], { ...records[1], ...patch }]), /Invalid (?:edit record|Effects operation)/)
+    assert.deepEqual(journal, { edits: [], revision: 0 })
+  }
+  await save(records)
+  assert.equal(journal.revision, 1)
+  assert.ok(journal.edits.every(edit => edit.group === records[0].id && edit.effectsSource))
+  const [operation] = buildSourceHandoff({}, journal).operations
+  assert.equal(operation.status, 'pending')
+  assert.deepEqual(operation.changes.map(edit => edit.property), ['box-shadow', 'filter'])
+  const unverified = [journal.edits[0], { ...journal.edits[1], requested: 'brightness(0)' }]
+  assert.equal(buildSourceHandoff({}, { ...journal, edits: unverified }).operations[0].status, 'blocked')
+  await assert.rejects(createSourceApplyManager().startApply({}, unverified), /unsupported declaration/)
+  await applyJournalOperation({ type: 'undo', id: records[1].id }, journal, context)
+  assert.deepEqual(journal, { edits: [], revision: 2 })
+})
+
+test('Effect saves and source handoff reject contradictory styles but accept browser rounding', async () => {
+  const journal = { edits: [], revision: 0 }
+  const route = value => value
+  const context = { validators: journalValidators(route), journalRoute: route }
+  const target = { tag: 'div', key: 'card', id: null, slot: null }
+  const record = (property, requested, observed) => ({ ...change(randomUUID(), 'none', requested, target),
+    observed, property, intent: 'feature-template', effectsSource: 'v2:' + 'a'.repeat(64) })
+  const save = record => applyJournalOperation({ type: 'saveEffects', records: [record] }, journal, context)
+  const shadow = '0px 4px 4px 0px rgba(255, 0, 0, 0.1234)'
+  for (const invalid of [
+    record('filter', 'blur(4px)', 'blur(125px)'),
+    { ...record('filter', 'blur(4px)', 'blur(4px)'), effectSourceValue: 'blur(125px)' },
+    { ...record('box-shadow', 'none', 'none'), effectSourceValue: 'url(test)' },
+    record('backdrop-filter', 'blur(4px)', 'none'),
+    record('box-shadow', shadow, 'inset ' + shadow),
+    record('box-shadow', shadow, shadow + ', ' + shadow),
+    record('box-shadow', shadow, shadow.replace('4px', '5px')),
+    record('box-shadow', shadow, shadow.replace('255', '254')),
+    record('box-shadow', shadow, shadow.replace('0.1234', '0.3')),
+  ]) {
+    await assert.rejects(save(invalid), /Invalid edit record/)
+    assert.equal(buildSourceHandoff({}, { ...journal, edits: [invalid] }).operations[0].status, 'blocked')
+    await assert.rejects(createSourceApplyManager().startApply({}, [invalid]), /unsupported declaration/)
+  }
+  assert.deepEqual(journal, { edits: [], revision: 0 })
+  await save(record('box-shadow', shadow, shadow.replace('0.1234', '0.12')))
+  await save(record('box-shadow', '0px 4px 4px 0px #f008', '0px 4px 4px 0px rgba(255, 0, 0, 0.533)'))
+  assert.equal(journal.revision, 2)
+  assert.ok(buildSourceHandoff({}, journal).operations.every(operation => operation.status === 'pending'))
+})
+
+test('the Effects grammar accepts CSS whitespace and rejects non-CSS spaces everywhere', () => {
+  const shadow = '0px 4px 4px 0px rgba(0, 0, 0, 0.25)'
+  assert.equal(validValue('box-shadow', '\f inset 0px\t4px\n4px 0px rgba(0,\r0,\f0,\t0.25),\n' + shadow), true)
+  for (const whitespace of ['\u00a0', '\u2003', '\u2028', '\v']) {
+    assert.equal(validValue('filter', 'blur(' + whitespace + '4px)'), false)
+    assert.equal(validValue('backdrop-filter', 'blur(4px)' + whitespace), false)
+    assert.equal(validValue('box-shadow', shadow.replace('0px ', '0px' + whitespace)), false)
+    assert.equal(validValue('box-shadow', shadow.replace('0, ', '0,' + whitespace)), false)
+    assert.equal(validValue('box-shadow', shadow + ',' + whitespace + shadow), false)
+  }
+  assert.equal(validValue('filter', '\r blur(\t4px\n)\f'), true)
 })

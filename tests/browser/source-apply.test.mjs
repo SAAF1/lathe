@@ -9,7 +9,7 @@ import { createHarness } from './harness.mjs'
 
 test('reopening five pending edits waits for a local edit and Original locks all source actions', async () => {
   const journal = Array.from({ length: 5 }, (_, i) => ({
-    id: 'seed-' + i, route: '/', target: { tag: 'div', id: 'target', slot: null },
+    id: 'seed-' + i, route: '/', target: { tag: 'div', id: i === 0 ? 'target' : 'seed-target-' + i, slot: null },
     property: 'opacity', before: String(1 - i / 10), observed: String(0.9 - i / 10),
     requested: String(0.9 - i / 10), restore: 'unique',
   }))
@@ -234,4 +234,39 @@ export function Promo() {
 
   for (const id of snapshots.reverse()) await popAndRestoreSnapshot(ws.stateDir, ws.bindingId, ws.repoRoot, id)
   assert.equal(await read(), source, 'Undo restores the file byte for byte')
+})
+
+test('Save now clicked during an in-flight edit under manual save queues and runs once settled', async () => {
+  const journal = [{
+    id: 'seed-0', route: '/', target: { tag: 'div', id: 'seed-target-0', slot: null },
+    property: 'opacity', before: '1', observed: '0.9', requested: '0.9', restore: 'unique',
+  }]
+  const h = await createHarness({ journal, pendingEdits: true, holdSave: 1,
+    sourceApplyStatus: { status: 'idle', supported: true, autoSave: false, snapshots: [] } })
+  try {
+    await h.open()
+    await h.app.evaluate(() => {
+      const bridge = window.phaseABridge
+      window.sourceWrites = []
+      window.phaseABridge = message => {
+        if (message.type === 'applyToSource') {
+          window.sourceWrites.push(message.editIds)
+          window.__journal = []
+          window.__revision++
+          return { status: 'applied', appliedIds: message.editIds, snapshots: [] }
+        }
+        return bridge(message)
+      }
+    })
+    await h.select()
+    await h.enter('Corner radius', 12)
+    await h.app.waitForFunction(() => typeof window.__releaseSave === 'function')
+    await h.showEdits()
+    await h.host.locator('#apply-source').click()
+    assert.deepEqual(await h.app.evaluate(() => window.sourceWrites), [])
+    await h.app.evaluate(() => window.__releaseSave())
+    await h.settled()
+    await h.app.waitForFunction(() => window.sourceWrites.length === 1)
+    assert.equal(await h.app.evaluate(() => window.sourceWrites.length), 1)
+  } finally { await h.close() }
 })

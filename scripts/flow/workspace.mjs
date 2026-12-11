@@ -2736,7 +2736,11 @@ sidebar = connectSidebar({
   onHoverSketch: id => sketches?.hoverOutline(id),
   reviewNavigation: review.navigation,
   isReviewOpen: () => review.visible, onCloseReview: () => { if (focusedSection) setFilterLens('canvas'); else setReview(false) },
-  onCloseDesignSystem: () => syncZoomPreset(displayedCamera.scale),
+  onCloseDesignSystem: () => {
+    syncZoomPreset(displayedCamera.scale)
+    // A live Design System card saves through the same journal; File view reloads it before the next edit.
+    if (preview.isConnected) preview.contentDocument?.dispatchEvent(new Event('refresh-inspector-journal'))
+  },
   onOpenFeedback: () => {
     const wasFloating = dock.hasAttribute('data-inspector-floating')
     sidebar?.leaveVariant()

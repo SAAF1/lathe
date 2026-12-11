@@ -1,6 +1,7 @@
-// Evaluated in the app page. Keep references to the original nodes so a rerender
-// cannot redirect a screenshot to a different instance at the same DOM position.
-export function inspectPhotoRoots() {
+// Evaluated in the app page (Playwright serializes it standalone) or imported by the sheet and run
+// against a same-origin iframe. Keep references to the original nodes so a rerender cannot redirect
+// a screenshot to a different instance at the same DOM position.
+export function inspectPhotoRoots(doc = document, win = window) {
   const hostTags = new Set([4, 5, 6, 26, 27])
   const compositeTags = new Set([0, 1, 2, 11, 14, 15])
   const internalWrapper = /^(?:Styled\(|Emotion|WithEmotionCache|ForwardRef|Memo\(|Primitive\.)|^(?:Context|Provider|Consumer|Anonymous)$|^Mui[A-Z][\w]*Root$/
@@ -120,7 +121,7 @@ export function inspectPhotoRoots() {
 
   function visualTarget(node) {
     const rect = node.getBoundingClientRect()
-    const isFullPortal = rect.width >= innerWidth - 4 && rect.height >= innerHeight - 4 &&
+    const isFullPortal = rect.width >= win.innerWidth - 4 && rect.height >= win.innerHeight - 4 &&
       (node.getAttribute('role') === 'presentation' ||
         [...node.classList].some(cls => /^Mui(?:Modal|Popover|Drawer|Dialog)-root$/.test(cls)))
     if (!isFullPortal) return { target: node, isPortalPanel: false }
@@ -149,7 +150,7 @@ export function inspectPhotoRoots() {
       if (child.matches('img') && child.complete && child.naturalWidth > 0) return true
       if (child.matches('svg') && child.children.length > 0) return true
       if (child.matches('canvas,video,input,textarea,select,fieldset,progress,meter')) return true
-      const style = getComputedStyle(child)
+      const style = win.getComputedStyle(child)
       if (hasPaint(style) || hasDirectText(child, style)) return true
     }
     return false
@@ -160,10 +161,10 @@ export function inspectPhotoRoots() {
     if (!node.isConnected || hiddenAnchor?.closest('[hidden],[inert],[aria-hidden="true"],dialog:not([open])') ||
         !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
     const rect = node.getBoundingClientRect()
-    const tallNarrowPanel = isPortalPanel && rect.width <= 520 && rect.height <= innerHeight
-    if (rect.width < 2 || rect.height < 2 || rect.width > Math.min(innerWidth, 1280) ||
-        (!tallNarrowPanel && rect.height > Math.min(innerHeight, 512)) || node.getClientRects().length !== 1) return false
-    const style = getComputedStyle(node)
+    const tallNarrowPanel = isPortalPanel && rect.width <= 520 && rect.height <= win.innerHeight
+    if (rect.width < 2 || rect.height < 2 || rect.width > Math.min(win.innerWidth, 1280) ||
+        (!tallNarrowPanel && rect.height > Math.min(win.innerHeight, 512)) || node.getClientRects().length !== 1) return false
+    const style = win.getComputedStyle(node)
     if (node.matches('div,span,section') && !node.innerText?.trim() &&
         !node.querySelector('img,svg,canvas,video,input,button,select,textarea')) return false
     if (hasPaint(style)) return true
@@ -173,8 +174,28 @@ export function inspectPhotoRoots() {
     return hasVisualDescendant(node)
   }
 
+  // A privacy-safe fingerprint of visible text: never raw text or machine paths.
+  function textHash(text) {
+    let hash = 0x811c9dc5
+    for (const char of String(text ?? '').replace(/\s+/g, ' ').trim()) {
+      hash ^= char.codePointAt(0)
+      hash = Math.imul(hash, 0x01000193) >>> 0
+    }
+    return hash.toString(16).padStart(8, '0')
+  }
+
+  // The same evidence without its debug file path, so capture and a live page count the same set.
+  function locatorKey(evidence) {
+    const { file, source, name, slot, muiClass, fiberName } = evidence
+    if (source && name) return 'inspector:' + JSON.stringify({ source, name })
+    if (file && name) return 'debugSource:' + JSON.stringify({ name, slot: slot ?? null })
+    if (slot) return 'slot:' + JSON.stringify({ slot })
+    if (muiClass) return 'muiClass:' + JSON.stringify({ muiClass })
+    return 'fiberName:' + JSON.stringify({ fiberName })
+  }
+
   const candidates = []
-  for (const node of document.body.querySelectorAll('*')) {
+  for (const node of doc.body.querySelectorAll('*')) {
     const found = identities(node)
     if (!found.length) continue
     const { target, isPortalPanel } = visualTarget(node)
@@ -184,6 +205,15 @@ export function inspectPhotoRoots() {
     const area = Math.round(rect.width * Math.min(rect.height, 512))
     for (const evidence of found) candidates.push({ node, target, isPortalPanel, evidence, hasText, area })
   }
+  const totals = new Map()
+  for (const candidate of candidates) {
+    const key = locatorKey(candidate.evidence)
+    const index = totals.get(key) ?? 0
+    totals.set(key, index + 1)
+    candidate.locator = { matchKind: key.slice(0, key.indexOf(':')), key, index,
+      textHash: textHash(candidate.target.innerText ?? candidate.target.textContent) }
+  }
+  for (const candidate of candidates) candidate.locator.total = totals.get(candidate.locator.key)
 
   async function box(index) {
     const { node, target, isPortalPanel, evidence } = candidates[index]
@@ -194,7 +224,7 @@ export function inspectPhotoRoots() {
     // Chromium checks clipping and visual occlusion, including overlays that
     // pass pointer events through and are invisible to elementFromPoint.
     const visible = await new Promise(done => {
-      const observer = new IntersectionObserver(([entry]) => {
+      const observer = new win.IntersectionObserver(([entry]) => {
         clearTimeout(timeout)
         observer.disconnect()
         const topSliceVisible = entry.intersectionRect.top <= entry.boundingClientRect.top + 1 &&
@@ -207,7 +237,7 @@ export function inspectPhotoRoots() {
     if (!visible || !target.isConnected || !identities(node).some(entry => JSON.stringify(entry) === key)) return null
     const { x, y, width, height, right, bottom } = target.getBoundingClientRect()
     const clippedHeight = tallPanel ? Math.min(height, 512) : height
-    if (x < 0 || y < 0 || right > innerWidth || (tallPanel ? y + clippedHeight > innerHeight : bottom > innerHeight)) return null
+    if (x < 0 || y < 0 || right > win.innerWidth || (tallPanel ? y + clippedHeight > win.innerHeight : bottom > win.innerHeight)) return null
     return { x, y, width, height: clippedHeight }
   }
   return { candidates, box }

@@ -97,14 +97,37 @@ export async function createFileSnapshot(stateDir, bindingId, repoRoot, relative
   return appendSnapshot(stateDir, bindingId, snapshot)
 }
 
+// Guardrail: see docs/decisions/ai-backup-traced-undo.md
+function extraFileEntry(resolved, preRun, afterContent, updates = {}) {
+  const hadBefore = preRun?.has(resolved.relative) ?? false
+  const entry = {
+    path: resolved.relative,
+    existed: hadBefore ? true : afterContent !== null,
+    content: hadBefore ? preRun.get(resolved.relative) : null,
+    afterContent,
+    untracked: !hadBefore,
+  }
+  if (hadBefore) {
+    if (updates.workerWrites) {
+      const expected = replayWorkerWrites(entry, updates.workerWrites)
+      if (updates.traced && expected !== undefined && expected !== entry.content) entry.afterContent = expected
+      entry.workerVerified = expected === entry.afterContent
+    } else {
+      entry.workerVerified = false
+    }
+  }
+  return entry
+}
+
 export async function recordAppliedSnapshot(stateDir, bindingId, repoRoot, relativePaths = [], metadata = {}) {
   const unique = [...new Set(Array.isArray(relativePaths) ? relativePaths : [])]
+  const preRun = metadata.preRunFiles instanceof Map ? metadata.preRunFiles : null
   const files = []
   for (const path of unique) {
     let resolved
     try { resolved = await safeRepoFile(repoRoot, path) } catch { continue }
     const afterContent = await readSourceContents(resolved.absolute)
-    files.push({ path: resolved.relative, existed: afterContent !== null, content: null, afterContent, untracked: true })
+    files.push(extraFileEntry(resolved, preRun, afterContent, metadata))
   }
   const snapshot = {
     state: 'applied',
@@ -151,13 +174,14 @@ async function finalizeFiles(repoRoot, snapshot, updates) {
     }
   }
   if (Array.isArray(updates.extraFiles)) {
+    const preRun = updates.preRunFiles instanceof Map ? updates.preRunFiles : null
     for (const path of updates.extraFiles) {
       let resolved
       try { resolved = await safeRepoFile(repoRoot, path) } catch { continue }
       if (tracked.has(resolved.relative)) continue
       tracked.add(resolved.relative)
       const afterContent = await readSourceContents(resolved.absolute)
-      snapshot.files.push({ path: resolved.relative, existed: afterContent !== null, content: null, afterContent, untracked: true })
+      snapshot.files.push(extraFileEntry(resolved, preRun, afterContent, updates))
     }
   }
   snapshot.state = 'applied'

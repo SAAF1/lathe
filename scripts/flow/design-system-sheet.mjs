@@ -6,6 +6,7 @@ import { inspectSpecimenAt, placePreviews, resetEmptyPreviews, restoreAppInspect
 import { createSheetCanvas } from './design-system-canvas.mjs'
 import { activeFilters, filterChip, matchesFilters, openFilterPopover } from './design-system-filter.mjs'
 import { createDesignSystemLayers } from './design-system-layers.mjs'
+import { createLivePhoto } from './design-system-live-photo.mjs'
 import { boardModel, layerTree } from './design-system-model.mjs'
 import { createShelves } from './design-system-shelves.mjs'
 import { createSourceList } from './design-system-sources.mjs'
@@ -32,7 +33,7 @@ async function request(path, body) {
   return result.value
 }
 
-export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }) {
+export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame, frames = [], appViewport = null, livePhotoInspect = false }) {
   const host = ui.element('section', 'ds-sheet-host')
   host.id = 'design-system-sheet'
   host.hidden = true
@@ -71,8 +72,14 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
   viewport.append(host)
 
   // Command-click on a live Vite specimen or component sheet frame opens that element in the normal right-hand Design panel.
+  // On an in-app photo it turns that card into the live component in place (one card at a time).
   stage.addEventListener('click', event => {
     if (!(event.metaKey || event.ctrlKey)) return
+    if (livePhoto.handleClick(event)) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     const slot = event.target?.closest?.('.ds-preview-frame')
     const frame = slot?.querySelector?.('.ds-preview-iframe')
     if (!frame || !inspectSpecimenAt(frame, event.clientX, event.clientY, dock)) return
@@ -84,6 +91,7 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
   const sources = createSourceList()
   const layers = createDesignSystemLayers({ onReveal: id => revealFrame(id) })
   const shelves = createShelves()
+  const livePhoto = createLivePhoto({ dock, frames, viewport: appViewport, enabled: livePhotoInspect, layers, findItem: id => findItem(id) })
   const state = { sheet: null, error: null, loading: null, query: '', categories: new Set(), verdict: 'all',
     showAppComponents: false, source: null, drill: null, selected: null, mode: 'canvas' }
   try { state.mode = ['grid', 'column'].includes(sessionStorage.getItem(modeKey)) ? 'grid' : 'canvas' } catch {}
@@ -241,6 +249,7 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
     renderSources()
     renderFeedback()
     if (!state.sheet) {
+      livePhoto.close()
       boards.replaceChildren(ui.element('p', 'ds-empty', state.error ?? 'Reading the design system…'))
       return
     }
@@ -260,6 +269,7 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
     const old = [...boards.children]
     boards.append(...next)
     placePreviews(boards, dock, { scrollRoot: stage })
+    livePhoto.reattach(next)
     for (const node of old) node.remove()
     // Shelf widths change only with the visible frames, never with a verdict or a selection.
     const signature = JSON.stringify(model.map(board => [board.id, board.subsections.map(sub => [sub.id, (sub.frames ?? sub.tokens).map(entry => entry.id)])]))
@@ -331,6 +341,7 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame }
       camera.setActive(false)
       document.body.removeAttribute('data-design-system-sheet')
       feedback.setVisible(false)
+      livePhoto.close()
       restoreAppInspector(dock)
       onClose?.()
     },

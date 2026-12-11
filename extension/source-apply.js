@@ -34,12 +34,12 @@
     return `${humanize(changes[0].property)} +${changes.length - 1} more`
   }
 
-  ui.createSourceApply = ({ host, get, send, onApplied, locate }) => {
+  ui.createSourceApply = ({ host, root, get, send, onApplied, onDispatched, onSettled, locate, atRest }) => {
     const scrollEl = get('edits-scroll')
     const pendingSection = get('pending-section')
     const pendingList = get('pending-list')
     const jumpFab = get('jump-to-pending')
-    if (!scrollEl || !pendingSection || !pendingList) return { sync: () => {}, checkStatus: async () => {} }
+    if (!scrollEl || !pendingSection || !pendingList) return null
 
     const historyWrap = ui.element('section', 'li-source-history')
     historyWrap.id = 'source-history'
@@ -91,24 +91,34 @@
       note.toggleAttribute('data-error', error)
     }
 
-    let pendingCount = 0, snapshots = [], supported = false, applying = false, autoSave = true
+    let pending = [], pendingCount = 0, snapshots = [], supported = false, applying = false, autoSave = true
     let pollTimer = null, watchedTargets = [], expandedId = null, userInHistory = false
-    let expectedTargets = 0
+    let localSaveId, armed = false, manualQueued = false, wakeFrame
+    const reconciled = new Set()
     const compare = get('clear')
     const comparing = () => compare?.getAttribute('aria-pressed') === 'true'
 
-    // Both the extension and the canvas submit edits through this document's
-    // bridge. A load can grow Pending too, including while a panel action runs.
-    // Arm auto-save only for the batch acknowledged by a local record write.
+    // Guardrail: see docs/decisions/interaction-gated-autosave.md
+    function wake() {
+      if ((!manualQueued && (!armed || !autoSave)) || wakeFrame !== undefined) return
+      wakeFrame = requestAnimationFrame(() => {
+        wakeFrame = undefined
+        if (supported && (manualQueued || (autoSave && armed)) && pendingCount && !applying && !comparing() && atRest()) void startApply()
+      })
+    }
+    root.addEventListener('inspector-popup-closed', wake)
+    root.addEventListener('focusout', wake)
+    root.addEventListener('close', wake, true)
+    window.addEventListener('pointerup', wake, true)
+    window.addEventListener('pointercancel', wake, true)
+
+    // Only an acknowledged local edit can arm the next batch. Merely opening
+    // the panel or loading changes from another tab never starts a source write.
     const journalBridge = window.phaseABridge
-    let localSaveCount = null
     if (journalBridge) window.phaseABridge = async message => {
-      if (message.type === 'load') localSaveCount = null
       const result = await journalBridge(message)
       const id = message.record?.id ?? message.records?.[0]?.id
-      if (id && result?.pending?.at(-1)?.id === id && result.pending.length > pendingCount) {
-        localSaveCount = result.pending.length
-      }
+      if (id && result?.pending?.at(-1)?.id === id) localSaveId = id
       return result
     }
 
@@ -169,7 +179,7 @@
       } catch (error) {
         emitApplying(false)
         report(error.message || 'Could not undo source edit.', true)
-      } finally { applying = false; sync(pendingCount) }
+      } finally { applying = false; sync() }
     }
     undoLastBtn.onclick = () => { const latest = snapshots[snapshots.length - 1]; if (latest) void undoSnapshot(latest, undoLastBtn) }
 
@@ -233,19 +243,25 @@
       else requestAnimationFrame(syncJumpFab)
     }
 
-    function sync(count = pendingCount) {
-      const localIncrease = supported && count === localSaveCount
-      if (localIncrease || count < pendingCount) localSaveCount = null
-      pendingCount = count
+    function sync(rows = pending) {
+      pending = rows
+      pendingCount = pending.length
+      const key = row => row.interaction ?? row.id
+      const interactions = pending.filter((row, index) => !index || key(row) !== key(pending[index - 1])).length
+      if (!pendingCount) manualQueued = false
+      if (interactions < AUTO_SAVE_THRESHOLD) armed = false
+      if (localSaveId && pending.some(row => row.id === localSaveId)) {
+        armed ||= interactions >= AUTO_SAVE_THRESHOLD
+        localSaveId = undefined
+      }
       renderHistory()
       const showBar = supported && (pendingCount > 0 || applying || Boolean(note.textContent))
       bar.hidden = !showBar
       if (!showBar) return
 
-      const filled = Math.min(pendingCount, AUTO_SAVE_THRESHOLD)
+      const filled = Math.min(interactions, AUTO_SAVE_THRESHOLD)
       stepDots.forEach((dot, idx) => dot.toggleAttribute('data-filled', idx < filled))
-      stepsWrap.hidden = !pendingCount && !applying
-      const remaining = Math.max(0, AUTO_SAVE_THRESHOLD - pendingCount)
+      const remaining = Math.max(0, AUTO_SAVE_THRESHOLD - interactions)
       autoLabel.textContent = applying ? 'Saving…'
         : !autoSave ? 'Manual save'
         : remaining > 0 ? `Saves in ${remaining} edit${remaining === 1 ? '' : 's'}` : 'Ready to save'
@@ -254,39 +270,73 @@
       applyBtn.hidden = !pendingCount && !applying
       applyBtn.disabled = applying || comparing() || !pendingCount
       applyBtn.textContent = applying ? 'Saving…' : 'Save now'
-
-      if (autoSave && localIncrease && pendingCount >= AUTO_SAVE_THRESHOLD && !applying && !comparing()) {
-        void startApply()
-      }
+      wake()
     }
 
     function stopPolling() { if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null } }
-    async function verifySettled() {
-      if (!expectedTargets || pendingCount >= expectedTargets || watchedTargets.length !== expectedTargets) return false
-      await new Promise(resolve => setTimeout(resolve, 260))
-      for (const { node, property, observed } of watchedTargets) {
-        if (!node?.isConnected || typeof observed !== 'string' || !observed.trim()) return false
-        if (getComputedStyle(node).getPropertyValue(property).trim() !== observed.trim()) return false
+
+    async function verifySettled(appliedIds) {
+      const applied = new Set(appliedIds)
+      const targets = new Map()
+      for (const item of watchedTargets) {
+        if (!applied.has(item.id)) continue
+        if (!targets.has(item.node)) targets.set(item.node, new Map())
+        targets.get(item.node).set(item.property, item)
       }
-      return true
+      const checks = Array.from(targets.values()).flatMap(properties => [...properties.values()])
+      if (!checks.length) return false
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const remaining = locate()
+        let checked = 0
+        const ok = checks.every(({ node, property, expected, route, skip }) => {
+          if (!node.isConnected || !route()) return false
+          if (skip || typeof expected !== 'string') return true
+          if (remaining.some(item => item.node === node && item.property === property)) { checked++; return true }
+          checked++
+          const style = getComputedStyle(node)
+          if (ui.effects.properties.includes(property)) {
+            const requested = ui.effects.parse(property, expected)
+            const computed = ui.effects.parse(property, ui.effects.currentValue(node, property, style))
+            if (ui.effects.matches(requested, computed)) return true
+            const rows = ui.effects.read(node, property, { value: node.style.getPropertyValue(property),
+              priority: node.style.getPropertyPriority(property) }, style).rows
+            return ui.effects.matches(requested, rows)
+          }
+          const observed = style.getPropertyValue(property).trim()
+          if (observed === expected) return true
+          if (!/(?:^|-)color$|^(?:fill|stroke)$/.test(property)) return false
+          const color = ui.normalizeSolidColor(expected)
+          return color !== null && color === ui.normalizeSolidColor(observed)
+        })
+        if (ok && checked > 0) return true
+        await new Promise(resolve => setTimeout(resolve, 160))
+      }
+      return false
+    }
+
+    async function reconcile(result) {
+      const ids = (result?.appliedIds ?? []).filter(id => !reconciled.has(id))
+      if (!ids.length) return
+      await onApplied(ids)
+      for (const id of ids) reconciled.add(id)
     }
 
     async function finishJob(result) {
       stopPolling()
       if (Array.isArray(result?.snapshots)) snapshots = result.snapshots
-      await onApplied()
+      const appliedIds = result?.appliedIds ?? []
+      await reconcile(result)
+      onSettled()
       if (result?.status !== 'applied') {
         applying = false
-        expectedTargets = 0
         watchedTargets = []
         emitApplying(false)
         report(result?.error || 'Could not confirm the source save.', true)
-        sync(pendingCount)
+        sync()
         return
       }
-      const verified = await verifySettled()
+      const verified = await verifySettled(appliedIds)
       applying = false
-      expectedTargets = 0
       watchedTargets = []
       const seconds = typeof result.durationMs === 'number' ? ` (${(result.durationMs / 1000).toFixed(1)}s)` : ''
       const skipped = Array.isArray(result.skipped) ? result.skipped.length : 0
@@ -300,7 +350,7 @@
         report(verified ? `Saved${seconds}` : 'Source updated — reload if the app did not hot-refresh.', !verified)
       }
       host?.dispatchEvent(new CustomEvent('inspector-source-changed', { bubbles: true }))
-      sync(pendingCount)
+      sync()
     }
 
     function schedulePoll() {
@@ -309,47 +359,62 @@
         try {
           const result = await send({ type: 'applyStatus' })
           if (Array.isArray(result?.snapshots)) snapshots = result.snapshots
-          if (result?.status === 'applying') schedulePoll()
+          if (result?.status === 'applying') { await reconcile(result); schedulePoll() }
           else await finishJob(result)
         } catch (error) {
           applying = false
-          expectedTargets = 0
+          onSettled()
           watchedTargets = []
           stopPolling()
           emitApplying(false)
           report(error.message || 'Lost connection while saving.', true)
-          sync(pendingCount)
+          sync()
         }
       }, 800)
     }
 
     async function startApply() {
-      if (!supported || applying || comparing() || !pendingCount) return
+      if (!supported || applying || comparing() || !pendingCount || !atRest()) return
+      const editIds = pending.map(edit => edit.id)
       applying = true
-      sync(pendingCount)
+      armed = false
+      manualQueued = false
+      reconciled.clear()
+      sync()
       emitApplying(true)
       report('Saving changes to code…')
       try {
-        expectedTargets = pendingCount
-        watchedTargets = typeof locate === 'function' ? locate() : []
-        const result = await send({ type: 'applyToSource' })
+        watchedTargets = locate()
+        onDispatched(editIds)
+        const result = await send({ type: 'applyToSource', editIds })
         if (Array.isArray(result?.snapshots)) snapshots = result.snapshots
         if (result?.status === 'applying') {
+          await reconcile(result)
           report(`Saving ${result.queuedCount} edit${result.queuedCount === 1 ? '' : 's'}…`)
           schedulePoll()
         } else { await finishJob(result) }
       } catch (error) {
         applying = false
-        expectedTargets = 0
+        onSettled()
         watchedTargets = []
         emitApplying(false)
         report(error.message || 'Could not save changes to code.', true)
-        sync(pendingCount)
+        sync()
       }
     }
 
-    applyBtn.onclick = () => void startApply()
+    applyBtn.onclick = () => {
+      if (!supported || applying || comparing() || !pendingCount) return
+      if (!atRest()) {
+        manualQueued = true
+        report('Will save once the current edit finishes…')
+        wake()
+        return
+      }
+      void startApply()
+    }
     async function checkStatus({ clearError = false } = {}) {
+      if (applying) return
       try {
         const result = await send({ type: 'applyStatus' })
         supported = result?.supported === true
@@ -363,18 +428,19 @@
         } else if (clearError && !applying) {
           report('')
         }
-        sync(pendingCount)
-      } catch { supported = false; sync(pendingCount) }
+        sync()
+      } catch { supported = false; sync() }
     }
 
     if (compare) new MutationObserver(() => {
+      if (comparing()) manualQueued = false
       const locked = applying || comparing()
       applyBtn.disabled = locked || !pendingCount
       undoLastBtn.disabled = locked
       for (const button of historyList.querySelectorAll('.li-source-undo-icon')) button.disabled = locked
     }).observe(compare, { attributes: true, attributeFilter: ['aria-pressed'] })
     window.addEventListener('pagehide', stopPolling)
-    sync(0)
-    return { sync, checkStatus, isSupported: () => supported }
+    sync()
+    return { sync, checkStatus, wake, isApplying: () => applying, isSupported: () => supported }
   }
 })()

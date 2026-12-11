@@ -235,9 +235,6 @@
   }
 
   ui.previewPartValue = (entry, property) => entry.property === 'gap' ? gapPart(entry.requested, property) : entry.requested
-  const previewBaseline = (node, property) => ui.gridTrackProperties.includes(property)
-    ? ui.gridTrackState(node, property).canonical : getComputedStyle(node).getPropertyValue(property)
-
   const borderShorthand = /^border-(width|color)$/
   const borderLonghand = /^border-(top|right|bottom|left)-(width|color)$/
   const borderSides = ['top', 'right', 'bottom', 'left']
@@ -356,8 +353,10 @@
     const conflicts = new Set()
     const gridTakeovers = new Map()
     const suspendedTracks = new Map()
+    const suspendedEffects = new Map()
     let templateConflicts = new WeakMap()
     const original = new Map()
+    let sourceEndpoints = new Map()
     let savedRouteKey
     let liveRoute
     const inState = (edit, state) => !edit?.frameState || edit.frameState === state
@@ -367,11 +366,20 @@
     const templateLayers = id => Array.from(templateIndex.get(id)?.values() ?? [])
     const conflicted = (edit, node) => templateConflicts.get(node)?.has(edit.property)
 
-    function originalGridInline(node, property) {
+    function originalStyleInline(node, property) {
       const stack = inlineStacks.get(node)?.get(property)
       const first = stack?.[0]
       return first && ownsDeclaration(stack.at(-1)) ? { value: first.prior, priority: first.priorPriority } :
         { value: node.style.getPropertyValue(property), priority: node.style.getPropertyPriority(property) }
+    }
+
+    function previewBaseline(node, property) {
+      if (ui.gridTrackProperties.includes(property)) return ui.gridTrackState(node, property).canonical
+      if (ui.effects.properties.includes(property)) {
+        const state = ui.effects.read(node, property, originalStyleInline(node, property))
+        return state.css ?? state.current
+      }
+      return getComputedStyle(node).getPropertyValue(property)
     }
 
     function suspendTrack(id, entry) {
@@ -380,6 +388,7 @@
 
     function canReplay(node, edit) {
       if (!canEdit(node, edit.property)) return false
+      if (ui.effects.properties.includes(edit.property)) return Boolean(edit.effectsSource)
       if (edit.gridLayout) {
         if (!ui.gridLayoutSupports(node, edit.property)) return false
         if (ui.gapAxes.includes(edit.property)) {
@@ -467,10 +476,10 @@
       return match ? borderSides.map(side => 'border-' + side + '-' + match[1]) : null
     }
 
-    function detach(id, preserveDeclaration = false, preservedParts) {
+    function detach(id, preserveDeclaration = false, preservedParts, covered = false) {
       const entry = attached.get(id)
       if (!entry) return
-      if (!sessionEntry(entry)) {
+      if (!sessionEntry(entry) && !covered) {
         if (preservedParts?.size) remove(entry, preservedParts)
         else if (!preserveDeclaration || shorthandParts(entry.property)) remove(entry)
       }
@@ -496,6 +505,17 @@
 
     function lostPreview(entry) {
       const { node, property } = entry
+      if (entry.effectsSource) {
+        if (!ownsDeclaration(entry)) return true
+        if (!node.isConnected) return false
+        const style = getComputedStyle(node)
+        const authored = ui.effects.source(node, property, entry.effectOriginalInline, style)
+        const promoted = sourceEndpoints.get(node)?.get(property) ?? entry.effectAppliedBaseline
+        const sourceMatches = authored.signature === entry.effectsSource || (promoted !== undefined &&
+          ui.effects.matches(ui.effects.parse(property, promoted), authored.rows))
+        return !ui.effects.supports(node, style) || !sourceMatches ||
+          !ui.effects.matches(ui.effects.parse(property, entry.observed), ui.effects.parse(property, ui.effects.currentValue(node, property, style)))
+      }
       if (node.isConnected && entry.gridLayout && !ui.gridLayoutSupports(node, property)) return true
       if (ui.gridTrackProperties.includes(property)) {
         return !ownsDeclaration(entry) || (node.isConnected && !ui.gridTrackCurrent(entry))
@@ -557,8 +577,8 @@
         records.some(record => record.target.contains(entry.node))) && lostPreview(entry))
     }
 
-    function reconcileConflicts(entries = topEntries()) {
-      const lost = entries.filter(entry => !sessionEntry(entry) && lostPreview(entry))
+    function reconcileConflicts(entries = topEntries(), takeovers = []) {
+      const lost = [...entries.filter(entry => !sessionEntry(entry) && lostPreview(entry)), ...takeovers]
       if (!lost.length) return
       const suppressed = new Map()
       const appOwned = new Map()
@@ -579,7 +599,7 @@
               mark(appOwned, entry.node, part, 0)
             }
           }
-        } else if (!ownsDeclaration(entry)) mark(appOwned, entry.node, entry.property, 0)
+        } else if (takeovers.includes(entry) || !ownsDeclaration(entry)) mark(appOwned, entry.node, entry.property, 0)
         else if (entry.node.isConnected && ui.gridTrackProperties.includes(entry.property)) {
           mark(suspended, entry.node, entry.property, 0)
         }
@@ -598,16 +618,16 @@
         const pair = templateIndex.get(pairs.get(layer.templateEditId))?.get(layer.node)
         if (pair) mark(suppressed, layer.node, pair[1].property, positions.get(pair[0]))
       }
-      // Unwind atomic layout and radius groups together when the app takes
+      // Unwind atomic style groups together when the app takes
       // over a member, including overlapping groups in the same stack.
-      if (lost.some(entry => cornerProperties.includes(entry.property) || ui.gapAxes.includes(entry.property) ||
+      if (lost.some(entry => entry.effectsSource || cornerProperties.includes(entry.property) || ui.gapAxes.includes(entry.property) ||
           ['gap', 'flex-direction', 'justify-content', 'align-content'].includes(entry.property))) {
         const gapGroups = new Set(Array.from(saved.values()).filter(edit => edit.group &&
           (edit.property === 'gap' || ui.gapAxes.includes(edit.property))).map(edit => edit.group))
         const atomicGroups = new Map()
         for (const [index, [id, layer]] of layers.entries()) {
           const edit = saved.get(editId(id, layer))
-          if (!isGroupedRadius(edit) && !edit?.layout && !gapGroups.has(edit?.group)) continue
+          if (!isGroupedRadius(edit) && !edit?.layout && !edit?.effectsSource && !gapGroups.has(edit?.group)) continue
           if (!atomicGroups.has(layer.node)) atomicGroups.set(layer.node, new Map())
           const byOperation = atomicGroups.get(layer.node)
           if (!byOperation.has(edit.group)) byOperation.set(edit.group, [])
@@ -640,8 +660,15 @@
           templateConflicts.get(layer.node).add(layer.property)
         } else if (suspended.get(layer.node)?.has(layer.property)) suspendTrack(id, layer)
         else if (layer.gridLayout && ownedByApp?.has(layer.property)) gridTakeovers.set(id, layer.node)
-        else conflicts.add(id)
+        else if (layer.effectsSource && !ownedByApp?.size) {
+          suspendedEffects.set(id, { node: layer.node, target: layer.liveTarget, before: layer.before, source: layer.effectsSource })
+        } else conflicts.add(id)
       }
+    }
+
+    function effectCanResume(effect, property) {
+      return matchesTarget(effect?.node, effect?.target) &&
+        ui.effects.source(effect.node, property, originalStyleInline(effect.node, property)).signature === effect.source
     }
 
     function clearAttached() {
@@ -659,6 +686,7 @@
       }
       templateConflicts = new WeakMap()
       original.clear()
+      suspendedEffects.clear()
     }
 
     function load(edits, routeKey, path) {
@@ -670,7 +698,7 @@
       for (const id of conflicts) {
         if (!saved.has(id)) conflicts.delete(id)
       }
-      for (const records of [gridTakeovers, suspendedTracks]) {
+      for (const records of [gridTakeovers, suspendedTracks, suspendedEffects]) {
         for (const id of records.keys()) if (!saved.has(id)) records.delete(id)
       }
     }
@@ -694,6 +722,7 @@
         original.delete(member)
         gridTakeovers.delete(member)
         suspendedTracks.delete(member)
+        suspendedEffects.delete(member)
         conflicts.delete(member)
       }
     }
@@ -746,8 +775,16 @@
     // Conversely, an edit made at 8 while 12 was hidden must still win when
     // 12 is shown again. Only extend the chain from a verified live baseline.
     function matchesBaseline(edit, node, actual, expected) {
-      const normalize = value => typeof value === 'string' ? ui.appearanceJournalValue(edit.property, value) : value
-      if (normalize(actual) === normalize(expected)) return true
+      const normalize = value => {
+        if (typeof value !== 'string') return value
+        if (edit.effectsSource) {
+          const rows = ui.effects.parse(edit.property, value)
+          if (rows) return ui.effects.serialize(edit.property, rows)
+        }
+        return ui.appearanceJournalValue(edit.property, value)
+      }
+      if (normalize(actual) === normalize(expected) || (edit.effectsSource &&
+          ui.effects.matches(ui.effects.parse(edit.property, expected), ui.effects.parse(edit.property, actual)))) return true
       const reachable = new Set([normalize(actual)])
       const stack = inlineStacks.get(node)?.get(edit.property)
       const top = stack?.at(-1)
@@ -871,7 +908,7 @@
             break
           }
           const suspended = suspendedTracks.get(edit.id)
-          const exact = exactNodes.get(edit.id) ?? suspended
+          const exact = exactNodes.get(edit.id) ?? suspended ?? suspendedEffects.get(edit.id)
           if (edit.restore === 'session' && (!exact || !matchesTarget(exact.node, exact.target))) {
             complete = false
             break
@@ -888,7 +925,7 @@
               ? ui.buttonSize.currentSize(node, edit.target.key)
               : previewBaseline(node, edit.property)
             if (!canReplay(node, edit) || (suspended && suspended === exact && exactMatch &&
-                ui.gridTrackSource(node, edit.property, originalGridInline(node, edit.property)) !== suspended.gridSource) ||
+                ui.gridTrackSource(node, edit.property, originalStyleInline(node, edit.property)) !== suspended.gridSource) ||
                 !matchesBaseline(edit, node, before, exactMatch ? exact.before ?? edit.before : edit.before)) {
               complete = false
               break
@@ -922,6 +959,7 @@
           attach(id, entry)
           original.delete(id)
           suspendedTracks.delete(id)
+          suspendedEffects.delete(id)
           gridTakeovers.delete(id)
         }
         reconcileConflicts(applied.map(([, entry]) => entry))
@@ -995,6 +1033,64 @@
         const node = await resolveSavedNode(edit, targetCurrent)
         return saved.get(id) === edit ? node : null
       },
+      sourceTargets() {
+        return Array.from(operations().values()).flatMap(group => group.flatMap(edit => {
+          const node = this.previewNode(edit.id)
+          if (!node || edit.template || edit.route !== savedRouteKey) return []
+          return [{ id: edit.legacyRadius ? edit.group : edit.id, node, property: edit.property,
+            expected: edit.effectSourceValue ?? edit.observed, skip: group.length > 1 }]
+        }))
+      },
+      stageSourceApply(ids) {
+        sourceEndpoints = new Map()
+        if (!ids) return
+        const selected = new Set(ids)
+        for (const [id, entry] of attached) {
+          const edit = saved.get(id)
+          if (!edit?.effectsSource || !selected.has(edit.group ?? id)) continue
+          if (!sourceEndpoints.has(entry.node)) sourceEndpoints.set(entry.node, new Map())
+          sourceEndpoints.get(entry.node).set(entry.property, edit.effectSourceValue ?? edit.requested)
+        }
+      },
+      rebaseApplied(ids, edits) {
+        const next = new Map(edits.flatMap(physicalRadiusEdits).map(edit => [edit.id, edit]))
+        const retired = new Set([...saved.values()].filter(edit => !next.has(edit.id) &&
+          (ids.has(edit.id) || edit.legacyRadius && ids.has(edit.group))).map(edit => edit.id))
+        const layers = [...attached]
+        const lost = new Set(topEntries().filter(entry => !ownsDeclaration(entry) && !shorthandParts(entry.property)))
+        const removed = []
+        for (const [key, entry] of layers) {
+          const id = editId(key, entry)
+          if (!retired.has(id)) {
+            const rebased = next.get(id)
+            if (rebased?.effectAppliedBaseline !== undefined && saved.has(id)) {
+              saved.set(id, rebased)
+              entry.effectAppliedBaseline = rebased.effectAppliedBaseline
+              entry.before = rebased.before
+            }
+            continue
+          }
+          const stack = inlineStacks.get(entry.node).get(entry.property)
+          const newer = stack[stack.indexOf(entry) + 1]
+          const appOwned = lost.has(stack.at(-1))
+          if (newer && !appOwned && newer.prior === entry.requested && newer.priorPriority === (entry.priority ?? '')) {
+            for (const field of ['prior', 'priorPriority', 'priorParts', 'priorRadius', 'hadInlineStyle']) newer[field] = entry[field]
+          }
+          if (sessionEntry(entry)) removed.push(entry)
+          const preservedParts = new Set(shorthandParts(entry.property)?.filter(part =>
+            inlineStacks.get(entry.node).get(part)?.some(layer => ownsDeclaration(layer))) ?? [])
+          detach(key, appOwned, preservedParts, Boolean(newer))
+        }
+        for (const id of retired) {
+          saved.delete(id)
+          original.delete(id)
+          gridTakeovers.delete(id)
+          suspendedTracks.delete(id)
+          suspendedEffects.delete(id)
+          conflicts.delete(id)
+        }
+        return removed
+      },
       matchesSnapshot(edits) {
         const physical = edits.flatMap(physicalRadiusEdits)
         return physical.length === saved.size && physical.every(edit => saved.get(edit.id)?.before === edit.before)
@@ -1005,6 +1101,7 @@
       get hasSaved() { return Boolean(this.lastSavedId) },
       get hasRecords() { return saved.size > 0 },
       get hasScopedEdits() { return hasScopedEdits() },
+      get hasEffectsEdits() { return Array.from(saved.values()).some(edit => edit.effectsSource) },
       get hasGridEdits() { return Array.from(saved.values()).some(edit => edit.gridLayout || ui.gridTrackProperties.includes(edit.property)) },
       get hasTemplateEdits() { return Array.from(saved.values()).some(edit => edit.template) },
       changedBaseline(id, node) {
@@ -1018,7 +1115,7 @@
         const state = currentState()
         return Array.from(saved.values()).some(edit => !edit.previewHidden && (edit.template
           ? templateNodes(edit).some(node => sameTemplateSource(edit, node) !== false && !templateIndex.get(edit.id)?.has(node))
-          : inState(edit, state) && !attached.has(edit.id)))
+          : inState(edit, state) && !attached.has(edit.id) && !suspendedEffects.has(edit.id)))
       },
       get hasConflicts() {
         return [...conflicts].some(id => !saved.get(id)?.previewHidden) ||
@@ -1027,7 +1124,7 @@
       get lastSavedId() {
         const edit = Array.from(saved.values()).findLast(edit => edit.route === savedRouteKey ||
           (edit.template && templateNodes(edit).some(node => sameTemplateSource(edit, node) !== false)))
-        return edit?.legacyRadius ? edit.group : edit?.id
+        return edit?.legacyRadius || edit?.effectsSource ? edit.group : edit?.id
       },
       get needsRestore() {
         if (hasStyleConflict()) return true
@@ -1046,12 +1143,18 @@
             if (entry) return !sessionEntry(entry) && !isAttached(edit, entry)
             const suspended = suspendedTracks.get(edit.id)
             if (matchesTarget(suspended?.node, suspended?.target)) {
-              return ui.gridTrackSource(suspended.node, edit.property, originalGridInline(suspended.node, edit.property)) === suspended.gridSource
+              return ui.gridTrackSource(suspended.node, edit.property, originalStyleInline(suspended.node, edit.property)) === suspended.gridSource
             }
+            const effect = suspendedEffects.get(edit.id)
+            if (matchesTarget(effect?.node, effect?.target)) return effectCanResume(effect, edit.property)
             return !conflicts.has(edit.id) && edit.restore === 'unique' &&
               candidatesFor(edit.target).some(node => gridTakeovers.get(edit.id) !== node)
           })
         })
+      },
+      hasEffectStateChange() {
+        return topEntries().some(entry => entry.effectsSource && lostPreview(entry)) ||
+          Array.from(suspendedEffects).some(([id, effect]) => effectCanResume(effect, saved.get(id).property))
       },
       hasStyleConflict,
       hasTargetClassChange(records) {
@@ -1065,7 +1168,11 @@
         else attach(edit.id, entry)
         reconcileConflicts([entry, ...peers])
       },
-      originalGridInline,
+      originalStyleInline,
+      suspendEffectTakeovers(entries, ids) {
+        reconcileConflicts(topEntries(), entries)
+        for (const id of ids) conflicts.add(id)
+      },
       rememberInterruptedGrid(edit, entry, owned) {
         saved.set(edit.id, { ...edit, route: savedRouteKey })
         if (owned) suspendTrack(edit.id, entry)

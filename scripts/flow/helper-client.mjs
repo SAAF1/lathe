@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-const ALWAYS_ALLOWED = new Set('ping load check colorCatalog spacingCatalog textStyleCatalog fontFamilyCatalog variablesCatalog inspectComponentCallSite locateSource save saveTextStyleDefinition saveButtonSize saveComponentProperty saveSharedPadding savePairedPadding saveSelectionPaint saveStroke saveTextStyle saveCornerRadii saveFlexLayout saveGap setPreviewVisibility removeEdit undo reset resetAll applyStatus'.split(' '))
+const ALWAYS_ALLOWED = new Set('ping load check colorCatalog spacingCatalog textStyleCatalog fontFamilyCatalog variablesCatalog inspectComponentCallSite locateSource save saveTextStyleDefinition saveButtonSize saveComponentProperty saveSharedPadding savePairedPadding saveSelectionPaint saveStroke saveEffects saveTextStyle saveCornerRadii saveFlexLayout saveGap setPreviewVisibility removeEdit undo reset resetAll applyStatus'.split(' '))
 const DIRECT_WRITE_OPS = new Set(['applyToSource', 'undoSourceSnapshot', 'applyComponentProp'])
 
 const failure = (status, message, code) => Object.assign(Error(message), { status, code })

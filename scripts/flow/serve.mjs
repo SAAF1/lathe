@@ -453,6 +453,8 @@ async function serve(request, response) {
         map.comparison = link
         map.proposalEvents = comparison?.role !== 'proposal'
         map.designSystem = Boolean(reviewApi)
+        // A photo card can turn into its live component only where the app itself runs on this origin.
+        map.livePhotoInspect = Boolean(editor && reviewApi && (proxyMode || sourceMode))
         if (link?.role === 'proposal') {
           for (const frame of map.frames) delete frame.image
         }
