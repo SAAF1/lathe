@@ -103,6 +103,18 @@ test('families join canonical local definitions through barrels, count file unio
   assert.deepEqual([card.uses, card.files], [25, 8])
   assert.equal(family('@mui/material::Cardboard').category, 'Uncategorized')
   assert.equal(family('@mui/material::ThemeProvider').isUtility, true)
+  const { sheet: utilSheet } = await fixture(t, {
+    'src/components/Box.tsx': 'export const Box = () => <div/>',
+    'app.tsx': `import { Box as LocalBox } from './src/components/Box'
+      import { Box, Grid, Stack, Slide } from '@mui/material'
+      import { Outlet } from 'react-router-dom'
+      export const App = () => <><LocalBox/><Box/><Grid/><Stack/><Slide/><Outlet/></>`,
+  })
+  const utilOf = id => utilSheet.families.find(f => f.id === id)?.isUtility
+  assert.deepEqual(
+    [utilOf('@mui/material::Box'), utilOf('@mui/material::Grid'), utilOf('@mui/material::Stack'), utilOf('@mui/material::Slide'), utilOf('react-router-dom::Outlet'), utilOf('file:src/components/Box.tsx')],
+    [true, true, true, true, true, false],
+  )
   const byLabel = name => sheet.families.find(f => f.label === name)
   assert.equal(byLabel('Mystery').category, 'Uncategorized')
   assert.equal(byLabel('Entry').category, 'Inputs & Forms')

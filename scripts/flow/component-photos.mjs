@@ -14,15 +14,20 @@ export async function createPhotoCapture(output, frames) {
   const audit = await readFile(join(root, 'audit.json'), 'utf8').then(JSON.parse).catch(() => null)
   const definitions = audit?.scans?.find(scan => scan.photoRoots)?.photoRoots ?? []
   const packageRoots = audit?.scans?.find(scan => scan.packagePhotoRoots)?.packagePhotoRoots ?? []
+  const uniqueRoots = audit?.scans?.find(scan => scan.uniqueComponentRoots)?.uniqueComponentRoots ?? []
   const slots = new Map(definitions.flatMap(def => def.markers.map(slot => [slot, def])))
   // Match a MUI root class only when one imported package claims it; two claimants yield none.
   const muiCounts = new Map()
   for (const def of packageRoots) muiCounts.set(def.muiClass, (muiCounts.get(def.muiClass) ?? 0) + 1)
   const muiRoots = new Map(packageRoots.filter(def => muiCounts.get(def.muiClass) === 1).map(def => [def.muiClass, def]))
+  // Match a composite fiber name only when a single component in the repo owns that name.
+  const fiberCounts = new Map()
+  for (const def of uniqueRoots) fiberCounts.set(def.name, (fiberCounts.get(def.name) ?? 0) + 1)
+  const fiberRoots = new Map(uniqueRoots.filter(def => fiberCounts.get(def.name) === 1).map(def => [def.name, def]))
   const photos = new Map()
   const order = new Map(frames.map((frame, i) => [frame.id, i]))
   const preferExisting = (key, frame) => order.get(photos.get(key)?.frameId) <= order.get(frame.id)
-  function resolveIdentity({ file, source, name, slot, muiClass }) {
+  function resolveIdentity({ file, source, name, slot, muiClass, fiberName }) {
     if (source && name) return { source, name }
     if (file && name) {
       const path = (file.startsWith('file://') ? fileURLToPath(file) : file).replaceAll('\\', '/').replace(/^\.\//, '')
@@ -37,22 +42,33 @@ export async function createPhotoCapture(output, frames) {
       return def
     }
     if (slot) return slots.get(slot)
-    return muiClass ? muiRoots.get(muiClass) ?? null : null
+    if (muiClass) return muiRoots.get(muiClass) ?? null
+    if (fiberName) {
+      const exact = fiberRoots.get(fiberName)
+      if (exact) return exact
+      // Try stripping bundler dedupe suffixes (Button2, Button$1) only when exact finds nothing.
+      const stripped = fiberName.replace(/\$?\d+$/, '')
+      if (stripped !== fiberName) return fiberRoots.get(stripped) ?? null
+    }
+    return null
   }
   async function capture(page, encoder, frame, viewport, verify) {
     await page.setViewportSize(viewport)
     if (!await verify()) return
     const inspection = await page.evaluateHandle(inspectPhotoRoots)
     try {
-      const evidence = await inspection.evaluate(({ candidates }) => candidates.map(c => c.evidence))
-      for (const [index, entry] of evidence.entries()) {
+      const raw = await inspection.evaluate(({ candidates }) =>
+        candidates.map((c, index) => ({ index, evidence: c.evidence, hasText: c.hasText, area: c.area })))
+      // Prefer instances with visible text and larger area (so a TableCell captures a text cell, not a bare checkbox).
+      const ranked = raw.sort((a, b) => Number(b.hasText) - Number(a.hasText) || b.area - a.area || a.index - b.index)
+      for (const { index, evidence: entry } of ranked) {
         try {
           const def = resolveIdentity(entry)
           if (!def) continue
           const key = JSON.stringify([def.source, def.name])
           if (preferExisting(key, frame)) continue
           await inspection.evaluate(async ({ candidates }, i) => {
-            candidates[i].node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+            candidates[i].target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
             await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
           }, index)
           const box = await inspection.evaluate((probe, i) => probe.box(i), index)

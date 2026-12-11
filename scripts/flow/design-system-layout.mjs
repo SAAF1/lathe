@@ -1,6 +1,7 @@
 // Read-only projections over the full inventory. Member IDs remain the verdict targets.
 import { posix as path } from 'node:path'
 import { iconsGroup } from './design-system-groups.mjs'
+import { isLayoutOrUtility } from './layer-component-hint.mjs'
 
 const actions = 'Actions', inputs = 'Inputs & Forms', overlays = 'Overlays & Containers'
 const navigation = 'Navigation & Layout', feedback = 'Feedback & Display'
@@ -15,6 +16,7 @@ const segments = new Map(categories.flatMap(([category, names]) => names.map(nam
 const stems = new Map(categories.flatMap(([category,, names]) => names.map(name => [name, category])))
 const compound = /(?:Header|Content|Title|Description|Footer|Actions|Media|Item|Trigger|List|Group|Label|Separator|Icon|Body|Row|Cell)$/
 const localFile = /\.[cm]?[jt]sx?$/
+const libraryPlumbing = new Set(['Outlet', 'Slide', 'Fade', 'Grow', 'Zoom'])
 const squash = s => s.toLowerCase().replace(/[^a-z0-9]/g, '')
 const byId = (a, b) => a.id.localeCompare(b.id)
 const stemOf = file => path.basename(file).replace(localFile, '').replace(/^index$/, path.basename(path.dirname(file)))
@@ -132,7 +134,8 @@ export function designSystemLayout(sections, evidence, wrappers) {
       const folder = local && folders(source).reverse().map(f => segments.get(f.toLowerCase())).find(Boolean)
       families.push({ id, sourceGroup, label, primaryItemId: primary.id, memberIds: members.map(i => i.id),
         ...totals(members, evidence.files), builtOn, category: folder || shape || stemCategory(label),
-        folderGroup: folderGroup(source, sourceGroup), isUtility: label.endsWith('Provider') || ['CssBaseline', 'GlobalStyles'].includes(label),
+        folderGroup: folderGroup(source, sourceGroup),
+        isUtility: label.endsWith('Provider') || (!local && (isLayoutOrUtility(label) || libraryPlumbing.has(label))),
         axes: familyAxes(def, new Set([root, ...memberNames])) })
     }
   }

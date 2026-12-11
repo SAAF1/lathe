@@ -70,7 +70,8 @@ export function observePage(doc = document, mode = 'page', find) {
   const label = node => {
     const references = node.getAttribute('aria-labelledby')?.trim().split(/\s+/) ?? []
     const named = references.map(id => doc.getElementById(id)?.textContent?.trim()).filter(Boolean).join(' ')
-    return (named || node.getAttribute('aria-label') || node.innerText || node.title || '').trim().replace(/\s+/g, ' ').slice(0, 100)
+    const imgAlt = node.querySelector('img[alt]')?.getAttribute('alt')
+    return (named || node.getAttribute('aria-label') || node.innerText || imgAlt || node.title || '').trim().replace(/\s+/g, ' ').slice(0, 100)
   }
   const main = doc.querySelector('main, [role="main"]')
   const heading = () => (main?.querySelector('h1, h2') || doc.querySelector('h1'))?.innerText.trim() || doc.title
@@ -92,6 +93,8 @@ export function observePage(doc = document, mode = 'page', find) {
     '[data-open][data-side]',
     '[data-open][data-slot$="-popup"]',
     '[data-open][data-slot$="-content"]',
+    '.MuiPopover-paper',
+    '.MuiModal-root > .MuiDrawer-paper',
   ]
   const collectSurfaceNodes = () => {
     const nodes = new Set(doc.querySelectorAll(surfaceSelectors.join(', ')))
@@ -170,12 +173,19 @@ export function observePage(doc = document, mode = 'page', find) {
   if (mode === 'surfaces' || mode === 'surfaces-v2' || withText) return { surfaces }
   const links = [...doc.querySelectorAll('a[href]')].filter(visible).map(node => ({ href: node.href, label: label(node) }))
   // Controlled dialogs, drawers, command palettes and disclosures may use ordinary buttons anywhere on the page.
-  const openAction = /^(create|add|invite|import|new|filter|settings|customize|configure|edit|open|show|toggle|search|command|diff|terminal|preview|share|export|connect|pair|manage|switch|select|choose|view|more|details|info|help|shortcuts|keyboard|theme|appearance|sidebar|panel|inspector|review|plan|schedule|workflow)\b/i
+  const openAction = /^(create|add|invite|import|new|filters?|sort|settings|customize|configure|edit|open|show|toggle|search|command|diff|terminal|preview|share|export|connect|pair|manage|switch|select|choose|view|more|details|info|help|shortcuts|keyboard|theme|appearance|sidebar|panel|inspector|review|plan|schedule|workflow|languages?|notifications?|account|profile|menu)\b/i
+  const isBannerIconTrigger = node => {
+    const banner = node.closest('header, [role="banner"]')
+    if (!banner || banner.closest('main, article, section, aside, dialog')) return false
+    const text = (node.innerText ?? '').trim()
+    if (!text) return Boolean(node.getAttribute('aria-label') || node.querySelector('img[alt]'))
+    return /^\d+$/.test(text) && Boolean(node.querySelector('svg, img'))
+  }
   const isTrigger = node =>
     node.matches('[role="tab"], button[aria-haspopup], button[popovertarget], button[aria-controls][aria-expanded="false"]') ||
     node.hasAttribute('aria-keyshortcuts') ||
     node.getAttribute('aria-pressed') === 'false' ||
-    (openAction.test(label(node)) && !node.closest('form'))
+    ((openAction.test(label(node)) || isBannerIconTrigger(node)) && !node.closest('form'))
   const triggers = [...doc.querySelectorAll('[role="tab"], button')]
     .filter(isTrigger)
     .filter(node => visible(node) && !node.closest('th') && !node.disabled && node.getAttribute('aria-disabled') !== 'true' &&

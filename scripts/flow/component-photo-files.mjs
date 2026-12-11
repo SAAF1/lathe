@@ -33,7 +33,7 @@ async function mappedPhotos(canvasDir) {
       const frame = mapped.get(frameId)
       return frame && frame.route === route && frame.label === frameLabel &&
         typeof image === 'string' && image.length === 69 && imageName.test(image) &&
-        Number.isFinite(width) && width > 0 && width <= 768 && Number.isFinite(height) && height > 0 && height <= 512
+        Number.isFinite(width) && width > 0 && width <= 1280 && Number.isFinite(height) && height > 0 && height <= 512
     })
   } catch { return [] }
 }

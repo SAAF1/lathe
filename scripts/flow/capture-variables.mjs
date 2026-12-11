@@ -8,11 +8,15 @@ import { discoverComponentCatalog } from '../../component-catalog.mjs'
 import { standaloneAuditCatalog } from '../../token-policy.mjs'
 import { captureContext, captureGuard } from './capture-context.mjs'
 import { verifyCaptureState } from './capture-previews.mjs'
-import { scanComponentUsage } from './component-usage.mjs'
+import { iconPackages, scanComponentUsage } from './component-usage.mjs'
+import { componentDefinitions } from './design-system-definitions.mjs'
 import { isLayoutOrUtility } from './layer-component-hint.mjs'
 
 const modules = ['ui/authored-styles', 'ui/text-style-values', 'ui/color-bindings', 'ui/solid-color-picker', 'ui/spacing-gap', 'variables-audit']
 const muiPackage = /^@mui\/(?:material|lab|joy|x-)/
+const localFile = /\.[cm]?[jt]sx?$/
+// Overlay wrappers that clone/pass through their child trigger with no DOM of their own when closed.
+const triggerWrappers = new Set(['Tooltip'])
 
 export async function prepareAuditCapture(repo) {
   const catalogs = await standaloneAuditCatalog(repo)
@@ -22,18 +26,37 @@ export async function prepareAuditCapture(repo) {
   const { definitions } = await discoverComponentCatalog(repo, { includeVisualRoots: true }).catch(() => ({ definitions: [] }))
   const photoRoots = definitions.map(({ source, name, markers }) => ({ source, name, markers,
     fileHash: createHash('sha256').update(join(repo, source)).digest('hex') }))
-  const packagePhotoRoots = (() => {
-    try {
-      return scanComponentUsage(repo).components
-        .filter(({ source, name }) => muiPackage.test(source) && /^[A-Z][\w]*$/.test(name) && !isLayoutOrUtility(name))
-        .map(({ source, name }) => ({ source, name, muiClass: 'Mui' + name + '-root' }))
-    } catch { return [] }
+  const used = (() => {
+    try { return scanComponentUsage(repo).components } catch { return [] }
   })()
-  return { catalogs, scripts, photoRoots, packagePhotoRoots }
+  const resolveDef = (() => {
+    try { return componentDefinitions(repo) } catch { return null }
+  })()
+  const packagePhotoRoots = used
+    .filter(({ source, name }) => muiPackage.test(source) && /^[A-Z][\w]*$/.test(name) && !isLayoutOrUtility(name))
+    .map(({ source, name }) => ({ source, name, muiClass: 'Mui' + name + '-root' }))
+  // Match React composite fibers by name only when that name belongs to a single component in the repo.
+  // Follow local barrel re-exports so index.ts + implementation.tsx count as one component, not a duplicate.
+  const seen = new Map()
+  for (const entry of [...definitions, ...used]) {
+    const { source, name } = entry
+    if (!source || !name || !/^[A-Z][\w]*$/.test(name) || iconPackages.has(source)) continue
+    const resolved = localFile.test(source) && resolveDef ? resolveDef(entry) : null
+    const canonicalSource = resolved?.source ?? source
+    const canonicalName = resolved?.name ?? name
+    if (!/^[A-Z][\w]*$/.test(canonicalName)) continue
+    seen.set(canonicalSource + '\0' + canonicalName, { source: canonicalSource, name: canonicalName })
+  }
+  const counts = new Map()
+  for (const { name } of seen.values()) counts.set(name, (counts.get(name) ?? 0) + 1)
+  const uniqueComponentRoots = [...seen.values()]
+    .filter(({ source, name }) => counts.get(name) === 1 && !triggerWrappers.has(name) &&
+      !name.endsWith('Provider') && (localFile.test(source) || !isLayoutOrUtility(name)))
+  return { catalogs, scripts, photoRoots, packagePhotoRoots, uniqueComponentRoots }
 }
 
 export async function createAuditCapture(context, repo, prepared) {
-  const { catalogs, scripts, photoRoots, packagePhotoRoots } = prepared ?? await prepareAuditCapture(repo)
+  const { catalogs, scripts, photoRoots, packagePhotoRoots, uniqueComponentRoots } = prepared ?? await prepareAuditCapture(repo)
   // Keep the scanner's namespace local to this disposable capture session.
   await context.addInitScript({ content: `(() => {
     const window = { LocalhostInspector: {} };
@@ -48,7 +71,7 @@ export async function createAuditCapture(context, repo, prepared) {
       return scan
     }, { info: { id: frame.route, label: frame.label, frameId: frame.id }, catalogs })
     // SPA navigation may have occurred between the earlier check and the scan.
-    return await verifyCaptureState(page, frame, origin) ? { ...result, photoRoots, packagePhotoRoots } : null
+    return await verifyCaptureState(page, frame, origin) ? { ...result, photoRoots, packagePhotoRoots, uniqueComponentRoots } : null
   }
 }
 
@@ -57,9 +80,11 @@ export function compactAuditScans(scans) {
   // All routes use the same source catalog. Keep a single copy for standalone photo capture.
   const photoRoots = scans.find(scan => scan.photoRoots)?.photoRoots
   const packagePhotoRoots = scans.find(scan => scan.packagePhotoRoots)?.packagePhotoRoots
-  return scans.map(({ photoRoots: _roots, packagePhotoRoots: _pkgRoots, ...scan }, index) => ({
+  const uniqueComponentRoots = scans.find(scan => scan.uniqueComponentRoots)?.uniqueComponentRoots
+  return scans.map(({ photoRoots: _roots, packagePhotoRoots: _pkgRoots, uniqueComponentRoots: _unique, ...scan }, index) => ({
     ...scan, ...(index === 0 && photoRoots ? { photoRoots } : {}),
     ...(index === 0 && packagePhotoRoots?.length ? { packagePhotoRoots } : {}),
+    ...(index === 0 && uniqueComponentRoots?.length ? { uniqueComponentRoots } : {}),
     entries: (scan.entries ?? []).filter(entry => {
       if (entry.occurrences?.length) return true
       if (seenZero.has(entry.id)) return false
