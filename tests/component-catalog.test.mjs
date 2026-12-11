@@ -18,7 +18,7 @@ test('discovers rendered slots and public variants, and refreshes changed source
     function Row() { return <div data-slot="row"/> }
   `)
   const first = await discoverComponentCatalog(root)
-  assert.deepEqual(first.definitions, [{ name: 'Plaque', source: 'unrelated-name.tsx', fields: ['caption','tone'], markers: ['fixture'], options: { tone: ['quiet','loud'] } }])
+  assert.deepEqual(first.definitions, [{ name: 'Plaque', source: 'unrelated-name.tsx', fields: ['caption','tone'], markers: ['fixture'], strings: ['caption'], options: { tone: ['quiet','loud'] } }])
   assert.equal((await discoverComponentCatalog(root)).revision, first.revision)
   const other = join(root, 'second.jsx')
   await writeFile(other, 'function Other() { return <div data-slot="fixture"/> }')
@@ -159,4 +159,21 @@ test('event handlers and unresolved Omit keys do not establish visual options', 
   `)
   const { definitions: [item] } = await discoverComponentCatalog(root)
   assert.deepEqual(item.options, { pill: [false, true] })
+})
+
+test('lists free-text props (string or ReactNode) only when a component declares some', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'component-strings-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(join(root, 'tile.tsx'), `
+    type Props = { heading: string, caption?: React.ReactNode, count: number, tone: 'a' | 'b',
+      hint: 'a' | (string & {}), mixed: string | number, children?: React.ReactNode }
+    function Tile({ heading, caption, count, tone, hint, mixed, children }: Props) {
+      return <div className={tone} title={hint}>{heading}{caption}{count}{mixed}{children}</div>
+    }
+    function Counter({ count }: { count: number }) { return <b>{count}</b> }
+  `)
+  const { definitions } = await discoverComponentCatalog(root)
+  const byName = Object.fromEntries(definitions.map(def => [def.name, def]))
+  assert.deepEqual(byName.Tile.strings, ['caption', 'heading'])
+  assert.equal('strings' in byName.Counter, false)
 })

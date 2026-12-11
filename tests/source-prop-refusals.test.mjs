@@ -224,3 +224,41 @@ test('rejects denied props, numeric options, duplicate and non-literal booleans'
   }
   assert.deepEqual(await listSnapshots(ws.stateDir, ws.bindingId), [])
 })
+
+test('free-text props refuse omitted, unsafe, stale and blocked edits with zero disk writes', async t => {
+  const ws = await makeWorkspace({})
+  t.after(ws.cleanup)
+  const catalog = file => [{ name: 'Badge', source: file, options: { tone: ['a', 'b'] }, strings: ['label', 'type'] }]
+  const page = attrs => 'function Badge() { return <i/> }\nexport function Page({ items, rest, name }) { return <Badge' + attrs + '/> }'
+  const mapped = 'function Badge() { return <i/> }\nexport function Page({ items }) { return items.map(i => <Badge key={i} label="Old"/>) }'
+  for (const [label, edit, expected, code = page(' tone="a" label="Old" caption="Old"'), file = 'Page.tsx'] of [
+    ['omitted', { authored: 'omitted' }, 'prop-not-found', page('')],
+    ['absent attribute', {}, 'prop-not-found', page('')],
+    ['denied', { prop: 'type' }, 'unsupported-prop'],
+    ['off-list dropdown', { prop: 'tone', before: 'a' }, 'invalid-prop-option'],
+    ...['\n', '\r', ' ', ' ', '\u0007', '\ud800'].map(ch => [JSON.stringify(ch), { requested: 'a' + ch + 'b' }, 'invalid-prop-value']),
+    ['501 characters', { requested: 'x'.repeat(501) }, 'invalid-prop-value'],
+    ['multiline literal', { before: 'a\nb' }, 'prop-not-found', page(' label="a\nb"')],
+    ['dynamic expression', {}, 'dynamic-prop-expression', page(' label={name}')],
+    ['template literal', {}, 'dynamic-prop-expression', page(' label={`Old`}')],
+    ['stale before', { before: 'Older' }, 'stale-prop-value'],
+    ['stale hash', { fileSha256: 'stale' }, 'stale-file-version'],
+    ['.map()', {}, 'inside-repeated-map', mapped],
+    ['spread', {}, 'uses-spread-props', page(' {...rest} label="Old"')],
+    ['protected root', {}, 'protected-ui-root', undefined, 'src/components/ui/Page.tsx'],
+    ['not a text prop', { prop: 'caption' }, 'unverified-component-options'],
+  ]) {
+    await writeFile(join(ws.repoRoot, file), code)
+    const request = { file, ...locateLineCol(code, '<Badge'), componentName: 'Badge', prop: 'label',
+      authored: 'present', before: 'Old', requested: 'New', ...edit }
+    const result = await applyComponentPropEdit(ws.repoRoot, request, { ...ws, catalogDefs: catalog(file) })
+    assert.equal(result.reason, expected, label)
+    assert.equal(await readFile(join(ws.repoRoot, file), 'utf8'), code, label)
+  }
+  assert.deepEqual(await listSnapshots(ws.stateDir, ws.bindingId), [])
+  const multiline = page(' label="a\nb"')
+  await writeFile(join(ws.repoRoot, 'Page.tsx'), multiline)
+  const inspected = await inspectComponentCallSite(ws.repoRoot, { file: 'Page.tsx', ...locateLineCol(multiline, '<Badge'), componentName: 'Badge' },
+    { catalogDefs: catalog('Page.tsx') })
+  assert.equal(inspected.props.label, undefined, 'multiline literals are not offered')
+})

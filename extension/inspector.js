@@ -57,6 +57,7 @@
     'stale-file-version': 'Source file changed on disk. Reselect and try again.',
     'stale-prop-value': 'Source changed on disk. Reselect and try again.',
     'component-tag-mismatch': 'Source tag no longer matches. Reselect and try again.',
+    'invalid-prop-value': 'Text must be one line of up to 500 characters.',
   }
   const directReadOnlyLabels = {
     'uses-spread-props': 'Uses spread props',
@@ -83,6 +84,8 @@
     a.columnBase === b.columnBase && a.componentName === b.componentName
   const liveComponentProps = node => ui.locateSource?.(node)?.component?.props ?? ui.remoteSource?.liveProps(node) ?? null
   const booleanOptions = [{ value: true, label: 'True' }, { value: false, label: 'False' }]
+  // Text props proven visible on a selected element stay editable after a save changes or clears the page text.
+  const provenTextProps = new WeakMap()
   async function inspectDirectSourceComponent(node) {
     let callSite = react18CallSite(node)
     let remote = false
@@ -115,6 +118,14 @@
     for (const [id, prop] of Object.entries(site.props)) {
       const unavailableReason = siteBlock ?? (prop.reason && (directReadOnlyLabels[prop.reason] ?? 'Read only'))
       if (unavailableReason && prop.authored === 'omitted') continue
+      if (prop.text === true) {
+        const provenKey = callSite.file + '\0' + callSite.componentName + '\0' + id
+        const proven = provenTextProps.get(node) ?? new Set()
+        if (!proven.has(provenKey) && !ui.textEditing?.shows?.(node, prop.value)) continue
+        provenTextProps.set(node, proven.add(provenKey))
+        properties.push({ id, value: prop.value, rawValue: prop.value, authored: prop.authored, text: true, unavailableReason, options: [] })
+        continue
+      }
       const value = prop.authored === 'omitted' ? prop.defaultValue : prop.value
       // An unknown boolean default (TypeScript-only options) shows Default and offers explicit True and False.
       const unknownBoolean = value === undefined && prop.options?.length === 2 && prop.options.includes(true) && prop.options.includes(false)

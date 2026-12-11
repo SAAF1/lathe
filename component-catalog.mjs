@@ -239,9 +239,9 @@ export function componentContracts(source, file, onContract, resolveImport, insp
     inspectRoot?.(name, roots, renderRoots)
     if (fields.size || markers.size || (module.exports.has(name) && visualRoot)) {
       const editable = Object.fromEntries([...options].filter(([field]) => fields.has(field)))
-      const contract = { name, source: file, fields: [...fields].sort(), markers: [...markers].sort(),
-        ...(defaults.size ? { defaults: Object.fromEntries(defaults) } : {}),
-        ...(Object.keys(editable).length ? { options: editable } : {}) }
+      const strings = [...shape.strings].filter(prop => prop !== 'children' && !options.has(prop)).sort()
+      const contract = { name, source: file, fields: [...fields].sort(), markers: [...markers].sort(), ...(strings.length ? { strings } : {}),
+        ...(defaults.size ? { defaults: Object.fromEntries(defaults) } : {}), ...(Object.keys(editable).length ? { options: editable } : {}) }
       if (!fields.size && !markers.size) Object.defineProperty(contract, 'exportedVisualOnly', { value: true })
       result.push(contract)
       if (fields.size || markers.size) onContract?.(contract, fn, roots, renderRoots)

@@ -33,9 +33,14 @@ async function typedDefinition(typeOptions, resolved, opening) {
   const name = jsxTag(opening.name)
   if (!name || !/^[A-Z]/.test(name)) return null
   const typed = await typeOptions({ file: resolved.absolute, line: opening.loc.start.line, column: opening.loc.start.column }).catch(() => null)
-  if (!typed?.available || typed.tag !== name || !typed.options || !Object.keys(typed.options).length) return null
-  return { name, source: 'typescript', typescript: true, options: typed.options, defaults: {} }
+  if (!typed?.available || typed.tag !== name || !typed.options) return null
+  if (!Object.keys(typed.options).length && !typed.text?.length) return null
+  return { name, source: 'typescript', typescript: true, options: typed.options, text: typed.text ?? [], defaults: {} }
 }
+
+const multiline = /[\r\n\u2028\u2029]/
+// Free-text props: TypeScript lists authored string-typed attributes, the local catalog lists declared ones.
+const textProps = def => [...(def.text ?? []), ...(def.strings ?? [])]
 
 function optionType(options) {
   if (!Array.isArray(options) || !options.length) return null
@@ -115,6 +120,13 @@ export async function inspectComponentCallSite(repoRoot, request, options = {}) 
     const defaultValue = def.typescript ? undefined : type === 'boolean' ? def.defaults?.[name] === true : def.defaults?.[name]
     props[name] = { authored: current.authored, value: current.value, defaultValue, options: reason ? [] : options, reason }
   }
+  // Only text already written at the call site as a single-line literal; omitted or dynamic text is not offered.
+  for (const name of textProps(def)) {
+    if (names.has(name) || denied(name) || props[name]) continue
+    const current = readProp(opening, name, 'string')
+    if (current.authored !== 'present' || typeof current.value !== 'string' || multiline.test(current.value)) continue
+    props[name] = { authored: 'present', value: current.value, defaultValue: undefined, options: [], text: true, reason: block }
+  }
   return { ok: true, fileSha256, reason: block, definition: { name: def.name, source: def.source, ...(def.typescript ? { typed: true } : {}) }, props }
 }
 
@@ -131,12 +143,13 @@ export async function applyComponentPropEdit(repoRoot, request, {
 
   const site = await analyzeCallSite(repoRoot, request, { protectedDirs, requireFastRefreshSafe, catalogDefs, typeOptions })
   if (site.error) return fail(site.error)
-  const { resolved, code, fileSha256, opening, inMap, def } = site
+  const { code, fileSha256, opening, inMap, def } = site
   if ((requireFileHash || request.fileSha256 !== undefined) && fileSha256 !== request.fileSha256) return fail('stale-file-version')
   if (inMap) return fail('inside-repeated-map')
   if (opening.attributes.some(attr => attr.type === 'JSXSpreadAttribute')) return fail('uses-spread-props')
   const options = def.options?.[prop]
   const type = optionType(options)
+  if (!type && textProps(def).includes(prop)) return applyTextProp(site, request, { stateDir, bindingId, repoRoot })
   if (!type) return fail('unverified-component-options')
   const limit = Array.isArray(allowedOptions) || allowedOptions instanceof Set ? allowedOptions : allowedOptions?.[prop]
   for (const list of [options, limit, request.validOptions]) {
@@ -152,18 +165,43 @@ export async function applyComponentPropEdit(repoRoot, request, {
   const knownDefault = def.typescript ? undefined : type === 'boolean' ? def.defaults?.[prop] === true : def.defaults?.[prop]
   const edit = editJsxProp(code, opening, prop, current, requested, knownDefault)
   if (edit.error) return fail(edit.error)
-  const { nextCode } = edit
-  if (nextCode === code) return { ok: true, applied: false, authored, value: requested, fileSha256 }
+  if (edit.nextCode === code) return { ok: true, applied: false, authored, value: requested, fileSha256 }
 
   const label = edit.authored === 'omitted'
     ? `Remove ${componentName} ${prop}`
     : typeof requested === 'boolean'
       ? `${requested ? 'Enable' : 'Disable'} ${componentName} ${prop}`
       : `Set ${componentName} ${prop}="${requested}"`
+  return writeSnapshotted(site, edit, request, label, { stateDir, bindingId, repoRoot })
+}
+
+// A free-text edit replaces one authored single-line literal in place; "" is written explicitly, never removed.
+async function applyTextProp(site, request, config) {
+  const { code, fileSha256, opening } = site
+  const { requested, authored, before, componentName, prop } = request
+  if (authored !== 'present' || typeof before !== 'string') return fail('prop-not-found')
+  if (typeof requested !== 'string' || requested.length > 500 ||
+      /[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(requested) ||
+      !requested.isWellFormed()) return fail('invalid-prop-value')
+  const current = readProp(opening, prop, 'string')
+  if (current.reason) return fail(current.reason)
+  if (current.authored !== 'present' || multiline.test(current.value)) return fail('prop-not-found')
+  if (before !== current.value) return fail('stale-prop-value')
+  const edit = editJsxProp(code, opening, prop, current, requested, undefined)
+  if (edit.error) return fail(edit.error)
+  if (edit.nextCode === code) return { ok: true, applied: false, authored, value: requested, fileSha256 }
+  const chars = [...requested]
+  const shown = chars.length > 40 ? chars.slice(0, 39).join('') + '…' : requested
+  const label = requested === '' ? `Clear ${componentName} ${prop}` : `Set ${componentName} ${prop}="${shown}"`
+  return writeSnapshotted(site, edit, request, label, config)
+}
+
+async function writeSnapshotted({ resolved, code }, { nextCode, authored }, request, label, { stateDir, bindingId, repoRoot }) {
+  const { requested, before, componentName, prop } = request
   const snapshot = await createFileSnapshot(stateDir, bindingId, repoRoot, [resolved.relative], {
     label,
     mode: 'direct-prop',
-    changes: [{ element: componentName, property: prop, before: authored === 'present' ? before : '(default)', requested }],
+    changes: [{ element: componentName, property: prop, before: request.authored === 'present' ? before : '(default)', requested }],
   })
   if (snapshot.files[0].content !== code) {
     await removeSnapshot(stateDir, bindingId, snapshot.id)
@@ -178,6 +216,6 @@ export async function applyComponentPropEdit(repoRoot, request, {
   await finalizeFileSnapshot(stateDir, bindingId, repoRoot, snapshot.id)
   return {
     ok: true, applied: true, file: resolved.relative, snapshotId: snapshot.id,
-    fileSha256: sha256(nextCode), authored: edit.authored, value: requested,
+    fileSha256: sha256(nextCode), authored, value: requested,
   }
 }

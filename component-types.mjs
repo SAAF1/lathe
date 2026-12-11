@@ -112,7 +112,7 @@ function literalKeys(type) {
 }
 
 export function classifyComponentProps(annotation, module, resolveImport) {
-  const content = new Set(), choices = new Map(), text = new Set(), booleans = new Set()
+  const content = new Set(), choices = new Map(), text = new Set(), booleans = new Set(), strings = new Set()
   let hostProps = false
   const seen = new Set()
   function lookup(name, scope, exported = false, bucket = 'declarations') {
@@ -219,6 +219,8 @@ export function classifyComponentProps(annotation, module, resolveImport) {
         if (filter && !filter(name)) return
         if (slot(value, scope)) content.add(name)
         if (value?.type === 'TSStringKeyword' || value?.type === 'TSNumberKeyword') text.add(name)
+        // Free text a call site may author as a string literal: exactly string or React's ReactNode.
+        if (value?.type === 'TSStringKeyword' || (value?.type === 'TSTypeReference' && reactType(value, scope) === 'ReactNode')) strings.add(name)
         if (value?.type === 'TSBooleanKeyword') booleans.add(name)
         const resolved = resolveValueChoices(value, scope)
         if (resolved?.length) choices.set(name, resolved)
@@ -261,5 +263,5 @@ export function classifyComponentProps(annotation, module, resolveImport) {
     } finally { seen.delete(type) }
   }
   shape(annotation, module)
-  return { content, choices, text, booleans, hostProps }
+  return { content, choices, text, booleans, strings, hostProps }
 }

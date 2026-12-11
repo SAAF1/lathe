@@ -100,7 +100,9 @@ export function curateTypeProps(result, max = maxTypeProps) {
     (prop.kind === 'enum' || prop.kind === 'boolean') && Array.isArray(prop.options))
   // String choices read as Figma variants; booleans follow. Declaration order is kept within each group.
   const ordered = [...kept.filter(prop => prop.kind === 'enum'), ...kept.filter(prop => prop.kind === 'boolean')].slice(0, max)
-  return { available: true, tag: result.tag, options: Object.fromEntries(ordered.map(prop => [prop.name, prop.options])) }
+  // Free-text rows come only from authored attributes, so they never count against the cap.
+  const text = [...new Set((Array.isArray(result.text) ? result.text : []).filter(name => typeof name === 'string' && !noise(name)))]
+  return { available: true, tag: result.tag, options: Object.fromEntries(ordered.map(prop => [prop.name, prop.options])), text }
 }
 
 // One worker per bound project. A rebind (new binding id or app directory for an origin) retires the old one.

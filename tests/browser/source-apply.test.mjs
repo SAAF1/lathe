@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { applyComponentPropEdit, inspectComponentCallSite } from '../../source-prop-apply.mjs'
+import { popAndRestoreSnapshot } from '../../source-snapshots.mjs'
 import { locateLineCol, makeWorkspace } from '../support/source-prop-fixture.mjs'
 import { createHarness } from './harness.mjs'
 
@@ -147,4 +148,87 @@ export function Checkout({ shipping }) {
   await toggle.click()
   await toggle.waitFor({ state: 'detached' })
   assert.deepEqual(writes, [billing.line])
+})
+
+test('a visibly rendered text prop edits source on Enter, ignores Escape, survives clearing, and restores a refused value', async t => {
+  const file = 'src/pages/Promo.tsx'
+  const source = `import { Banner } from '../components/Banner'
+export function Promo() {
+  return <Banner title="Other target" trackingCode="abc" />
+}`
+  const site = locateLineCol(source, '<Banner')
+  const ws = await makeWorkspace({
+    [file]: source,
+    'src/components/Banner.tsx': `export function Banner({ title, trackingCode }: { title?: string, trackingCode?: string }) {
+      return <button data-code={trackingCode}>{title}</button>
+    }`,
+  })
+  t.after(ws.cleanup)
+  const h = await createHarness({ sourceApplyStatus: { status: 'idle', supported: true, snapshots: [] } })
+  t.after(h.close)
+  const snapshots = []
+  await h.page.exposeFunction('promoPropRequest', async ({ type, request }) => {
+    if (type === 'inspectComponentCallSite') return inspectComponentCallSite(ws.repoRoot, request)
+    const result = await applyComponentPropEdit(ws.repoRoot, request, ws)
+    if (result.snapshotId) snapshots.push(result.snapshotId)
+    return result
+  })
+  await h.app.evaluate(({ file, line, column }) => {
+    const root = { tag: 3, stateNode: {} }
+    root.stateNode.current = root
+    const props = { title: 'Other target', trackingCode: 'abc' }
+    const component = { tag: 0, type: function Banner() {}, return: root, memoizedProps: props,
+      _debugSource: { fileName: file, lineNumber: line, columnNumber: column } }
+    document.querySelector('#other').__reactFiber$test = { tag: 5, return: component }
+    const bridge = window.phaseABridge
+    window.phaseABridge = async message => {
+      if (!['inspectComponentCallSite', 'applyComponentProp'].includes(message.type)) return bridge(message)
+      // A refusal from the helper, then a Fast Refresh that hands the component its saved prop.
+      if (message.type === 'applyComponentProp' && window.refuseNext) {
+        window.refuseNext = false
+        return { ok: false, applied: false, reason: 'stale-file-version' }
+      }
+      const result = await window.promoPropRequest(message)
+      if (result.applied) props[message.request.prop] = message.request.requested
+      return result
+    }
+  }, { file, ...site })
+  const read = () => readFile(join(ws.repoRoot, file), 'utf8')
+  const commit = async value => {
+    await title.fill(value)
+    await title.press('Enter')
+    await h.settled()
+  }
+
+  await h.open()
+  await h.select('#other')
+  const title = h.host.getByRole('textbox', { name: 'Title', exact: true })
+  await title.waitFor()
+  assert.equal(await title.inputValue(), 'Other target')
+  assert.equal(await h.host.getByText('Tracking code').count(), 0, 'an authored string the page does not show gets no row')
+
+  await title.fill('Draft')
+  await title.press('Escape')
+  await h.settled()
+  assert.equal(await title.inputValue(), 'Other target')
+  assert.equal(await read(), source, 'Escape writes nothing')
+
+  await commit('Pay now')
+  assert.equal(snapshots.length, 1, 'Enter commits once')
+  assert.equal(await read(), source.replace('title="Other target"', 'title="Pay now"'))
+  assert.equal(await title.inputValue(), 'Pay now', 'the row stays after the page text no longer matches')
+
+  await h.app.evaluate(() => { window.refuseNext = true })
+  await commit('Refused')
+  assert.match(await h.host.locator('#status[data-error]').innerText(), /changed on disk/)
+  assert.equal(await title.inputValue(), 'Pay now', 'a refused save restores the source value')
+  assert.equal(snapshots.length, 1)
+
+  await commit('')
+  assert.equal(await read(), source.replace('title="Other target"', 'title=""'), 'clearing writes an explicit empty string')
+  assert.equal(await title.inputValue(), '')
+  assert.equal(await title.isEditable(), true, 'a cleared prop stays editable')
+
+  for (const id of snapshots.reverse()) await popAndRestoreSnapshot(ws.stateDir, ws.bindingId, ws.repoRoot, id)
+  assert.equal(await read(), source, 'Undo restores the file byte for byte')
 })

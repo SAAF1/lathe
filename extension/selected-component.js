@@ -24,6 +24,19 @@
     }
     return found
   }
+  // A source text prop is offered only when the page visibly shows its value: as rendered text or a field placeholder.
+  function shows(node, value) {
+    const trimmed = typeof value === 'string' ? value.trim() : ''
+    if (!trimmed || !node?.isConnected) return false
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode()) {
+      const text = walker.currentNode
+      if (text.data.trim() === trimmed && editable(text) && !text.parentElement.closest('[aria-hidden="true"],[hidden]')) return true
+    }
+    return [node, ...node.querySelectorAll('input,textarea')].some(field => ['input', 'textarea'].includes(field.localName) &&
+      field.placeholder === value && !field.closest('[aria-hidden="true"],[hidden]') &&
+      field.getClientRects().length > 0 && getComputedStyle(field).visibility === 'visible')
+  }
   function targetFor(text) {
     let mount = ids.get(text)
     if (!mount) {
@@ -89,7 +102,7 @@
       editor.setSelectionRange(caret.startOffset, caret.startOffset)
     }, true)
   }
-  ui.textEditing = { singleLabel, targetFor, bind, resolve: id => nodes.get(id)?.deref() }
+  ui.textEditing = { singleLabel, shows, targetFor, bind, resolve: id => nodes.get(id)?.deref() }
 })();
 (() => {
   const ui = window.LocalhostInspector

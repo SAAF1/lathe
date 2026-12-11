@@ -59,6 +59,35 @@
       const optionValue = option => typeof option === 'object' && option !== null ? option.value : option
       const matched = options.find(option => optionValue(option) === prop.value)
       const value = matched === undefined ? String(prop.value ?? (component.directSource ? 'Default' : 'None')) : optionLabel(matched)
+      if (prop.text && component.directSource && !prop.unavailableReason) {
+        const before = prop.value
+        const input = ui.element('input', 'li-component-value')
+        input.type = 'text'
+        input.setAttribute('aria-label', label)
+        input.defaultValue = before
+        input.maxLength = 500
+        input.disabled = context.disabled
+        input.title = 'Saves directly to source · Undo in History'
+        input.onchange = e => {
+          const field = e.currentTarget
+          const next = field.value
+          if (next === before) return
+          void context.run(async () => {
+            // A refused save puts the source value back in the mounted field.
+            try { await context.previewComponentProperty(context.node, component, prop, next, false) } catch (error) {
+              field.value = before
+              throw error
+            }
+          })
+        }
+        input.onkeydown = e => {
+          if (e.isComposing) return
+          if (e.key === 'Escape') e.currentTarget.value = before
+          if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.currentTarget.blur() }
+        }
+        addProperty(label, input)
+        continue
+      }
       if (!options.length || !(component.sourcePreview || component.directSource || prop.registeredSlot) || prop.unavailableReason) {
         const summary = ui.element('span', 'li-component-value', prop.unavailableReason || value)
         summary.title = prop.unavailableReason || label + ' · Read only'

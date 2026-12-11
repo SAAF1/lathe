@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
-import { applyComponentPropEdit } from '../source-prop-apply.mjs'
+import { applyComponentPropEdit, inspectComponentCallSite } from '../source-prop-apply.mjs'
 import { makeWorkspace, locateLineCol } from './support/source-prop-fixture.mjs'
 import { createHash } from 'node:crypto'
-import { popAndRestoreSnapshot } from '../source-snapshots.mjs'
+import { listSnapshots, popAndRestoreSnapshot } from '../source-snapshots.mjs'
 
 const sha256 = text => createHash('sha256').update(text, 'utf8').digest('hex')
 
@@ -271,4 +271,53 @@ test('visual booleans preserve literal syntax, remove defaults, and undo to the 
   await writeFile(path, humanEdit)
   await assert.rejects(popAndRestoreSnapshot(ws.stateDir, ws.bindingId, ws.repoRoot, result.snapshotId), /Cannot safely undo/)
   assert.equal(await readFile(path, 'utf8'), humanEdit)
+})
+
+test('authored free-text props round-trip quoted and expression literals, and Undo byte for byte', async t => {
+  const page = `import { Card } from '../components/Card'
+export function Page() {
+  return (
+    <main>
+      <Card title="Hello" />
+      <Card title={'Hello'} subtitle={"Hi"} />
+      <Card />
+    </main>
+  )
+}
+`
+  const ws = await makeWorkspace({
+    'src/components/Card.tsx': `import type { ReactNode } from 'react'
+export function Card({ title, subtitle, trackingCode }: { title?: string, subtitle?: ReactNode, trackingCode?: string }) {
+  return <h2 data-code={trackingCode}>{title}{subtitle}</h2>
+}`,
+    'src/pages/Page.tsx': page,
+  })
+  t.after(ws.cleanup)
+  const file = join(ws.repoRoot, 'src/pages/Page.tsx')
+  const values = [`He said "hi" & 'bye'`, '<b>{x}</b>', 'back\\slash', 'a &amp; b', '🎉 party', '  padded  ', '']
+  for (const snippet of ['<Card title="Hello"', "<Card title={'Hello'}"]) {
+    const site = { file: 'src/pages/Page.tsx', ...locateLineCol(page, snippet), componentName: 'Card' }
+    const inspected = await inspectComponentCallSite(ws.repoRoot, site)
+    assert.deepEqual(inspected.props.title, { authored: 'present', value: 'Hello', defaultValue: undefined, options: [], text: true, reason: null })
+    assert.equal(inspected.props.trackingCode, undefined, 'omitted text props are never offered')
+    let before = 'Hello'
+    let fileSha256 = inspected.fileSha256
+    const snapshots = []
+    for (const requested of values) {
+      const result = await applyComponentPropEdit(ws.repoRoot, { ...site, prop: 'title', authored: 'present', before, requested, fileSha256 }, ws)
+      assert.equal(result.applied, true, JSON.stringify({ requested, result }))
+      const read = await inspectComponentCallSite(ws.repoRoot, site)
+      assert.equal(read.props.title.value, requested, 'reads back exactly')
+      snapshots.push(result.snapshotId)
+      before = requested
+      fileSha256 = result.fileSha256
+    }
+    assert.ok((await readFile(file, 'utf8')).includes(snippet.startsWith('<Card title="') ? '<Card title="" />' : "<Card title={''}"), '"" is written explicitly')
+    for (const id of snapshots.reverse()) await popAndRestoreSnapshot(ws.stateDir, ws.bindingId, ws.repoRoot, id)
+    assert.equal(await readFile(file, 'utf8'), page)
+  }
+  const subtitle = { file: 'src/pages/Page.tsx', ...locateLineCol(page, "<Card title={'Hello'}"), componentName: 'Card' }
+  const result = await applyComponentPropEdit(ws.repoRoot, { ...subtitle, prop: 'subtitle', authored: 'present', before: 'Hi', requested: 'x'.repeat(45) }, ws)
+  assert.equal(result.applied, true, 'ReactNode props are free text too')
+  assert.equal((await listSnapshots(ws.stateDir, ws.bindingId))[0].label, `Set Card subtitle="${'x'.repeat(39)}…"`)
 })

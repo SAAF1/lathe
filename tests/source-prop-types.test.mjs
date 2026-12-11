@@ -121,6 +121,8 @@ test('curation keeps design props only and caps the list', () => {
   assert.equal(Object.keys(curated.options).length, 12)
   assert.ok(Object.keys(curated.options).every(name => name.startsWith('axis')), 'string choices come first')
   assert.deepEqual(Object.keys(curateTypeProps({ available: true, tag: 'X', props: props.slice(0, 12) }).options), ['block'])
+  const text = ['label', 'name', 'label', 'className', 'aria-label', 'onTitle', 'title']
+  assert.deepEqual(curateTypeProps({ available: true, tag: 'X', props, text }).text, ['label', 'title'], 'free text skips noise, dedupes, and is not capped with options')
 })
 
 test('React 19 dropdowns need a unique, non-repeated, root-host call site', async () => {
@@ -158,6 +160,20 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   label?: string
 }
 export declare function Button(props: ButtonProps): React.JSX.Element
+export interface FieldProps extends React.HTMLAttributes<HTMLDivElement> {
+  label?: React.ReactNode
+  placeholder?: string
+  tone?: 'quiet' | 'loud'
+  hint?: 'auto' | (string & {})
+  loose?: any
+  mixed?: 'auto' | string
+  name?: string
+  trackingCode?: string
+  note?: string
+  count?: number
+}
+export declare function Field(props: FieldProps): React.JSX.Element
+export declare function Caption(props: { text: string }): React.JSX.Element
 export declare function Many(props: { ${Array.from({ length: 14 }, (_, i) => `axis${i}?: 'a' | 'b'`).join('; ')} }): React.JSX.Element
 `
 const pageSource = `import { Button as KitButton, Many } from 'ui-kit'
@@ -184,7 +200,7 @@ async function typedWorkspace() {
     'node_modules/ui-kit/index.d.ts': kitTypes,
     'node_modules/ui-kit/Button.tsx': 'export const Button = () => <button className="kit" />\n',
     'packages/app/package.json': '{"name":"app"}',
-    'packages/app/tsconfig.json': JSON.stringify({ compilerOptions: { jsx: 'react-jsx', module: 'esnext', moduleResolution: 'bundler', strict: true, skipLibCheck: true, noEmit: true }, include: ['src'] }),
+    'packages/app/tsconfig.json': JSON.stringify({ compilerOptions: { target: 'es2022', jsx: 'react-jsx', module: 'esnext', moduleResolution: 'bundler', strict: true, skipLibCheck: true, noEmit: true }, include: ['src'] }),
     'packages/app/src/theme.d.ts': `import 'ui-kit'\ndeclare module 'ui-kit' {\n  interface ButtonVariantOverrides { dashed: true }\n}\n`,
     'packages/app/src/local/Button.tsx': `export function Button({ kind }: { kind?: 'primary' | 'secondary'; children?: React.ReactNode }) {\n  return <button data-kind={kind} />\n}\n`,
     'packages/app/src/Page.tsx': pageSource,
@@ -310,6 +326,48 @@ test('TypeScript options never unlock .map() rows or writes into node_modules', 
     assert.equal(tone.reason, 'protected-ui-root')
     assert.equal(await readFile(vendor, 'utf8'), before)
     assert.equal(await readFile(ws.file, 'utf8'), pageSource)
+  } finally {
+    registry.disposeAll()
+    await rm(ws.dir, { recursive: true, force: true })
+  }
+})
+
+const formSource = `import { Caption, Field } from 'ui-kit'
+
+export function Form({ code }: { code: string }) {
+  return (
+    <form>
+      <Field label="Email" placeholder={"you@example.com"} tone="quiet" hint="free" loose="x" mixed="auto" name="email"
+        note={code} count={3} title="Host" id="multi" trackingCode={\`tpl\`} />
+      <Caption text="Hello" />
+    </form>
+  )
+}
+`
+
+test('TypeScript lists authored free-text props by type and a text-only component is editable', { skip: skipTypes, timeout: 60_000 }, async () => {
+  const ws = await typedWorkspace()
+  const form = join(ws.app, 'src/Form.tsx')
+  await writeFile(form, formSource)
+  const registry = createPropTypesRegistry()
+  const typeOptions = registry.optionsFor({ id: 'typed', origin: 'http://127.0.0.1:5995', source: ws.app, repoRoot: ws.dir })
+  try {
+    const field = await typeOptions({ file: form, ...position(formSource, '<Field') })
+    // mixed ('auto' | string) reduces to string, so only the live page check keeps it from showing unrendered.
+    assert.deepEqual(field.text, ['label', 'placeholder', 'mixed'], 'no literal union, string & {}, any, denied, dynamic, template or host attribute')
+    assert.deepEqual(field.options, { tone: ['quiet', 'loud'] })
+
+    const at = position(formSource, '<Caption')
+    const caption = { file: 'src/Form.tsx', line: at.line, column: at.column + 1, componentName: 'Caption' }
+    const inspected = await inspectComponentCallSite(ws.app, caption, { typeOptions })
+    assert.equal(inspected.ok, true, JSON.stringify(inspected))
+    assert.deepEqual({ ...inspected.props }, { text: { authored: 'present', value: 'Hello', defaultValue: undefined, options: [], text: true, reason: null } })
+    const edit = await applyComponentPropEdit(ws.app, { ...caption, fileSha256: inspected.fileSha256, prop: 'text', authored: 'present', before: 'Hello', requested: 'Hi "there"' },
+      { stateDir: ws.stateDir, bindingId: 'typed', typeOptions, requireFileHash: true })
+    assert.equal(edit.applied, true, JSON.stringify(edit))
+    assert.equal(await readFile(form, 'utf8'), formSource.replace('text="Hello"', 'text="Hi &quot;there&quot;"'))
+    await popAndRestoreSnapshot(ws.stateDir, 'typed', ws.app, edit.snapshotId)
+    assert.equal(await readFile(form, 'utf8'), formSource)
   } finally {
     registry.disposeAll()
     await rm(ws.dir, { recursive: true, force: true })

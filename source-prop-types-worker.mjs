@@ -1,7 +1,8 @@
 // Read-only TypeScript prop-schema worker. source-prop-types.mjs forks it once per bound project so the
 // target repo's own `typescript` package and its program never share a process with the helper's pairing
 // key or source writes. It answers one question: which string-literal unions and booleans does the real
-// JSX call site at (file, line, column) accept? It never writes files.
+// JSX call site at (file, line, column) accept, and which of its authored string literals are free text?
+// It never writes files.
 // Usage: node source-prop-types-worker.mjs <app-root> <repo-ceiling>
 import { statSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -163,6 +164,30 @@ function describe(checker, symbol, opening) {
   return null
 }
 
+const builtin = (program, symbol) => {
+  const sources = (symbol.declarations ?? []).map(declaration => declaration.getSourceFile())
+  return !sources.length || sources.every(source => program.isSourceFileDefaultLibrary(source) || builtinTypings.test(source.fileName))
+}
+
+// Authored single-line string literals (prop="..." or prop={"..."}) whose declared type admits plain `string`
+// (string or ReactNode, never any, a literal union or `string & {}`). The Inspector only offers them when the
+// page visibly shows the value.
+function authoredText(program, checker, type, opening) {
+  const text = []
+  for (const attribute of opening.attributes.properties) {
+    if (!ts.isJsxAttribute(attribute) || !ts.isIdentifier(attribute.name)) continue
+    const init = attribute.initializer
+    const literal = init && ts.isJsxExpression(init) ? init.expression : init
+    if (!literal || !ts.isStringLiteral(literal) || /[\r\n\u2028\u2029]/.test(literal.text)) continue
+    const symbol = type.getProperty(attribute.name.text)
+    if (!symbol || builtin(program, symbol)) continue
+    const declared = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(symbol, opening))
+    const parts = declared.isUnion() ? declared.types : [declared]
+    if (parts.some(part => (part.flags & ts.TypeFlags.String) !== 0)) text.push(symbol.getName())
+  }
+  return text
+}
+
 function query({ file, line, column }) {
   loadTypeScript()
   if (unavailable) return { available: false, reason: unavailable }
@@ -184,12 +209,12 @@ function query({ file, line, column }) {
   if (!type) return { available: false, reason: 'no-props-type' }
   const props = []
   for (const symbol of type.getProperties()) {
-    const sources = (symbol.declarations ?? []).map(declaration => declaration.getSourceFile())
-    if (!sources.length || sources.every(source => program.isSourceFileDefaultLibrary(source) || builtinTypings.test(source.fileName))) continue
+    if (builtin(program, symbol)) continue
     const described = describe(checker, symbol, opening)
     if (described) props.push({ name: symbol.getName(), ...described })
   }
-  return { available: true, tag: opening.tagName.getText(sourceFile), config: relative(ceiling, configPath).split(sep).join('/'), props }
+  return { available: true, tag: opening.tagName.getText(sourceFile), config: relative(ceiling, configPath).split(sep).join('/'), props,
+    text: authoredText(program, checker, type, opening) }
 }
 
 process.on('message', message => {
