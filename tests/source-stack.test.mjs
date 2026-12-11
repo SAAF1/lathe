@@ -106,9 +106,11 @@ test('journal fields keep unique matches as relative locations and ambiguous mat
   // P1-B refusals only describe; they never become a call site or a journal location.
   const inner = { located: false, reason: 'inner-library-element', hop: 1, enclosingName: 'Button' }
   assert.deepEqual([plain(ui.remoteSource.journalFields(inner)), ui.remoteSource.callSite(inner)], [{}, null])
-  assert.equal(ui.remoteSource.notice(inner).description, 'Inner part of Button — select Parent (Shift+Enter) to edit props')
-  assert.equal(ui.remoteSource.notice({ ...inner, enclosingName: '<img onerror>' }).description, 'Inner part of component — select Parent (Shift+Enter) to edit props')
-  assert.equal(ui.remoteSource.notice({ located: false, reason: 'unsupported-host' }).description, 'Component props need Proxy-Canvas')
+  assert.equal(ui.remoteSource.notice(inner).description, 'Part of Button — press Shift+Enter to edit')
+  assert.equal(ui.remoteSource.notice({ ...inner, enclosingName: 'MuiListItemTextRoot' }).name, 'ListItemText')
+  assert.equal(ui.remoteSource.notice({ ...inner, enclosingName: 'MuiListItemTextRoot' }).description, 'Part of ListItemText — press Shift+Enter to edit')
+  assert.equal(ui.remoteSource.notice({ ...inner, enclosingName: '<img onerror>' }).description, 'Part of a component — press Shift+Enter to edit')
+  assert.equal(ui.remoteSource.notice({ located: false, reason: 'unsupported-host' }).description, 'Open via Proxy to edit component settings')
   assert.equal(ui.remoteSource.notice({ located: false, reason: 'no-creator-stack' }), null)
 
   assert.equal(validSourceLocator(unique.sourceLocator, unique), true)

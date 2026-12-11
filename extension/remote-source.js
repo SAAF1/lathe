@@ -78,10 +78,12 @@
   // A read-only Component note for refusals the user can act on. It never yields a call site or sourceLocation.
   function notice(result) {
     if (result?.located !== false) return null
-    if (result.reason === 'unsupported-host') return { name: 'Component', description: 'Component props need Proxy-Canvas' }
+    if (result.reason === 'unsupported-host') return { name: 'Component', description: 'Open via Proxy to edit component settings' }
     if (result.reason !== 'inner-library-element') return null
-    const name = typeof result.enclosingName === 'string' && /^[A-Z][\w$.]{0,60}$/.test(result.enclosingName) ? result.enclosingName : null
-    return { name: name ?? 'Component', description: 'Inner part of ' + (name ?? 'component') + ' — select Parent (Shift+Enter) to edit props' }
+    const raw = typeof result.enclosingName === 'string' && /^[A-Z][\w$.]{0,60}$/.test(result.enclosingName) ? result.enclosingName : null
+    // Strip MUI's internal Styled wrapper naming (e.g. MuiListItemTextRoot -> ListItemText) for display only.
+    const name = raw ? raw.replace(/^Mui([A-Z][\w]*)Root$/, '$1') : null
+    return { name: name ?? 'Component', description: 'Part of ' + (name ?? 'a component') + ' — press Shift+Enter to edit' }
   }
 
   ui.remoteSource = { ensure, peek, settle, invalidate, journalFields, callSite, liveProps, notice }

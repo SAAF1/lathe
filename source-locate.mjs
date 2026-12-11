@@ -164,7 +164,9 @@ export function createSourceLocator({ fetchImpl = fetch, now = () => performance
         // must not claim the enclosing component's call site as its own sourceLocation. The enclosing name is a
         // display hint only.
         if (hop > 0 && fiber.tag === 5) {
-          const enclosingName = request.fibers.slice(hop + 1).find(next => next.tag !== 5)?.names[0] ?? null
+          const above = request.fibers.slice(hop + 1).filter(next => next.tag !== 5)
+          const publicHop = above.find(next => next.names[0] && !/^(?:Styled\(|Emotion|Mui[A-Z][\w]*Root$)/.test(next.names[0]))
+          const enclosingName = (publicHop ?? above[0])?.names[0] ?? null
           return refuse('inner-library-element', { ...label, enclosingName, skipped })
         }
         let resolved

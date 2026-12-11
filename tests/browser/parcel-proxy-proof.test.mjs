@@ -252,12 +252,12 @@ test('real Parcel 2.13 + React 18.3.1 + Tailwind v4 proxied round trip: CSS edit
     // 4. HONEST UPFRONT ABSTENTION PROOF: dynamic-btn, spread-btn, and repeated .map() row button show read-only labels and leave disk untouched!
     await inspector.locator('#design-tab').click()
     await cmdClick('[data-testid="dynamic-btn"]')
-    await inspector.getByText('Driven by code').first().waitFor()
-    assert.equal(await inspector.getByText('Driven by code').count(), 2)
+    await inspector.getByText('Set by app data').first().waitFor()
+    assert.equal(await inspector.getByText('Set by app data').count(), 2)
     assert.equal(await inspector.getByRole('button', { name: 'Size', exact: true }).count(), 0)
 
     await cmdClick('[data-testid="spread-btn"]')
-    await inspector.getByText('Uses spread props').first().waitFor()
+    await inspector.getByText('Controlled by parent').first().waitFor()
     assert.equal(await inspector.getByRole('button', { name: 'Variant', exact: true }).count(), 0)
 
     await cmdClick('[data-testid="row-alpha"] button')

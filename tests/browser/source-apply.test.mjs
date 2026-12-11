@@ -220,7 +220,7 @@ export function Promo() {
 
   await h.app.evaluate(() => { window.refuseNext = true })
   await commit('Refused')
-  assert.match(await h.host.locator('#status[data-error]').innerText(), /changed on disk/)
+  assert.match(await h.host.locator('#status[data-error]').innerText(), /file changed/i)
   assert.equal(await title.inputValue(), 'Pay now', 'a refused save restores the source value')
   assert.equal(snapshots.length, 1)
 
