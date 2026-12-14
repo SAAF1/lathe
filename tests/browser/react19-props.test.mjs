@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fixtureReady, startDevApp } from './fixtures/dev-app.mjs'
 
-// Disposable React 19.3 + MUI 5.18 + components-common + webpack 5 proof app with its own TypeScript 5.9.
-const fixtureDir = process.env.LATHE_REACT19_FIXTURE || '/tmp/lathe-ab-props-proof'
+// Disposable React 19.3 + MUI 5.18 + shared-ui + webpack 5 proof app with its own TypeScript 5.9.
+const fixtureDir = process.env.LATHE_REACT19_FIXTURE || '/tmp/lathe-react19-props-proof'
 const ready = fixtureReady(fixtureDir, ['package.json', 'webpack.config.js', 'tsconfig.json', 'node_modules/webpack-dev-server',
   'node_modules/typescript', 'src/pages/Dashboard.tsx', 'src/theme-augment.d.ts'])
 const skip = !ready && 'React 19 webpack fixture not present at ' + fixtureDir
@@ -25,7 +25,7 @@ async function fingerprint(dir) {
     }
   }
   await walk('src')
-  for (const file of ['node_modules/@mui/material/Button/Button.d.ts', 'node_modules/components-common/dist/index.d.ts', 'node_modules/components-common/dist/index.js']) {
+  for (const file of ['node_modules/@mui/material/Button/Button.d.ts', 'node_modules/shared-ui/dist/index.d.ts', 'node_modules/shared-ui/dist/index.js']) {
     files[file] = sha(await readFile(join(dir, file)))
   }
   return files
@@ -100,7 +100,7 @@ import.meta.webpackHot?.accept('./App', render);
   assert.ok((await menuOptions('Color')).includes('brand'))
   assert.equal((await inspector.getByRole('button', { name: 'Color', exact: true }).textContent()).trim(), 'Default')
 
-  // components-common <PrimaryButton>: the kit's own Tone union.
+  // shared-ui <PrimaryButton>: the kit's own Tone union.
   await cmdClick(page.getByRole('button', { name: 'Delete', exact: true }))
   await inspector.getByRole('button', { name: 'Tone', exact: true }).waitFor({ timeout: 30_000 })
   assert.deepEqual((await rows()).sort(), ['Full width', 'Size', 'Tone'])

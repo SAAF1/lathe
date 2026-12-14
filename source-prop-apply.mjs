@@ -7,7 +7,7 @@ import { editJsxProp, findOpening, parseJsx, readProp } from './source-prop-jsx.
 import { createFileSnapshot, finalizeFileSnapshot, removeSnapshot, verifyAndGuardSnapshot } from './source-snapshots.mjs'
 import { checkFastRefreshSafeModule } from './source-direct-apply.mjs'
 
-const PROTECTED_RE = /(?:^|\/)(?:node_modules|components\/ui|packages\/ui|lib\/ui-components|components-common)(?:\/|$)/i
+const PROTECTED_RE = /(?:^|\/)(?:node_modules|components\/ui|packages\/ui|lib\/ui-components|shared-ui)(?:\/|$)/i
 const fail = reason => ({ ok: false, reason, applied: false })
 const sha256 = text => createHash('sha256').update(text, 'utf8').digest('hex')
 

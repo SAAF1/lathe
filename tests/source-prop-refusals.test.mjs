@@ -104,7 +104,7 @@ export function ButtonDemo() {
     'src/components/ui/button.tsx': uiButtonCode,
     'packages/ui/button.tsx': uiButtonCode,
     'lib/ui-components/Button.tsx': uiButtonCode,
-    'src/components-common/Button.tsx': uiButtonCode,
+    'src/shared-ui/Button.tsx': uiButtonCode,
     'src/design-system/Button.tsx': uiButtonCode,
   })
 
@@ -128,7 +128,7 @@ export function ButtonDemo() {
       'src/components/ui/button.tsx',
       'packages/ui/button.tsx',
       'lib/ui-components/Button.tsx',
-      'src/components-common/Button.tsx',
+      'src/shared-ui/Button.tsx',
       'src/design-system/Button.tsx',
     ]) {
       const res = await applyComponentPropEdit(ws.repoRoot, {

@@ -146,7 +146,7 @@ test('protected shared UI roots and symlinked protectedDirs are terminal and nev
     'src/components/ui/Button.tsx',
     'packages/ui/Card.tsx',
     'lib/ui-components/Input.tsx',
-    'src/components-common/Modal.tsx',
+    'src/shared-ui/Modal.tsx',
   ]
   for (const rel of paths) {
     await mkdir(join(repoDir, rel, '..'), { recursive: true })

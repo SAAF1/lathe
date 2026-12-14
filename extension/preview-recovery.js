@@ -135,7 +135,7 @@
     let expectedTag
     if (!sourceLocation && typeof ui.locateSource === 'function') {
       const located = ui.locateSource(node)
-      const sharedUi = /(?:^|\/)(?:components\/ui|packages\/ui|lib\/ui-components|components-common)(?:\/|$)/i
+      const sharedUi = /(?:^|\/)(?:components\/ui|packages\/ui|lib\/ui-components|shared-ui)(?:\/|$)/i
       const pick = located?.provider === 'react18-fiber'
         ? (located.host && !sharedUi.test(located.host.file) ? located.host : located.component)
         : located

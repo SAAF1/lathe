@@ -7,7 +7,7 @@ import MagicString from 'magic-string'
 import { createFileSnapshot, finalizeFileSnapshot, removeSnapshot, verifyAndGuardSnapshot } from './source-snapshots.mjs'
 import { applyTailwindTokens, tailwindUpdateForEdit } from './tailwind-class-map.mjs'
 
-export const defaultProtectedUiPattern = /(?:^|\/)(?:components\/ui|packages\/ui|lib\/ui-components|components-common)(?:\/|$)/i
+export const defaultProtectedUiPattern = /(?:^|\/)(?:components\/ui|packages\/ui|lib\/ui-components|shared-ui)(?:\/|$)/i
 const componentWrappers = new Set(['memo', 'forwardRef', 'lazy', 'observer', 'styled'])
 
 const resolveReal = path => { try { return realpathSync(path) } catch { return resolve(path) } }
