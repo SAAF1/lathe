@@ -27,7 +27,7 @@ test('open serves a disposable live Vite app, verifies reuse, doctor selects, an
   const port = String(socket.address().port)
   await new Promise(done => socket.close(done))
   const child = spawn(process.execPath, ['scripts/flow/open.mjs', root, '--port', port], {
-    env: { ...process.env, INSPECTOR_CANVAS_HOME: join(root, 'bindings') },
+    env: { ...process.env, INSPECTOR_CANVAS_HOME: join(root, 'bindings'), INSPECTOR_NO_AI: '1' },
   })
   const closed = once(child, 'exit')
   t.after(async () => { child.kill(); await closed })

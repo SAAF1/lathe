@@ -68,14 +68,14 @@ test('open keeps each project’s edits across port reuse, verifies IPv6 with do
     }
     // --page-only keeps the bare-origin page mode this test inspects (helper + page proxy children).
     const flags = ['--page-only', ...(defaultBusy ? ['--port', String(proxyPort)] : [])]
-    const launcher = await start(t, [open, target, ...(i === 0 ? ['--app', app] : []), ...flags, ...(i === 2 ? ['--allow-ai'] : [])], { env })
+    const launcher = await start(t, [open, target, ...(i === 0 ? ['--app', app] : []), ...flags, ...(i === 2 ? ['--no-ai'] : [])], { env })
     const ready = JSON.parse(launcher.line)
     proxyPort ??= 5485
     assert.deepEqual(ready, { ok: true, mode: 'proxy', url: 'http://127.0.0.1:' + proxyPort, port: proxyPort,
-      targetUrl: target, appRoot: app, reused: false, editingPosture: { aiFallback: i === 2 ? 'allowed' : 'disabled', directSourceWrite: 'disabled' },
+      targetUrl: target, appRoot: app, reused: false, editingPosture: { aiFallback: i === 2 ? 'disabled' : 'allowed', directSourceWrite: 'disabled' },
       capabilities: { componentProps: true, directSourceWrite: false } })
     const status = await message(ready.url, 'applyStatus')
-    assert.equal(status.allowAiFallback, i === 2)
+    assert.equal(status.allowAiFallback, i !== 2)
     assert.equal(status.allowDirectWrite, false)
     const hash = createHash('sha256').update(app).digest('hex').slice(0, 16)
     const bindings = JSON.parse(await readFile(join(env.INSPECTOR_STATE_DIR, 'projects', hash, 'bindings.json')))

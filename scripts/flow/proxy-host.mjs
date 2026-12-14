@@ -38,7 +38,7 @@ async function loadPinnedBinding(stateDir, targetHost, targetPort) {
 export async function startProxyHost(options = {}) {
   const {
     listenPort = 0, listenHost = 'localhost', targetPort, targetHost: requestedHost,
-    stateDir, helperPort = 5188, allowDirectWrite = false, noAi = true, manualSave = false,
+    stateDir, helperPort = 5188, allowDirectWrite = false, noAi = false, manualSave = false,
     serveAsset = defaultServeAsset, canvasRequest, blockedApi = [],
   } = options
   if (!LOOPBACK_HOSTS.has(listenHost)) throw Error(`listenHost must be a loopback address, got: ${listenHost}`)
@@ -121,7 +121,6 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (Object.hasOwn(valueFlags, arg)) { const [key, cast] = valueFlags[arg]; opts[key] = cast(argv[++i]) }
-    else if (arg === '--allow-ai') opts.noAi = false
     else if (Object.hasOwn(boolFlags, arg)) opts[boolFlags[arg]] = true
     else throw Error(`Unknown argument: ${arg}`)
   }

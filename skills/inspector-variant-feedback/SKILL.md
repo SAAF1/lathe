@@ -13,12 +13,13 @@ For feedback or a pasted voice transcript, read the review trail and look up the
 
 ```sh
 node scripts/flow/canvas.mjs marks trail "/path/to/app-or-canvas"
+node scripts/flow/canvas.mjs marks transcripts "/path/to/app-or-canvas"
 node scripts/flow/canvas.mjs context list "/path/to/app-or-canvas"
 node scripts/flow/canvas.mjs section list "/path/to/app-or-canvas"
 node scripts/flow/canvas.mjs marks list "/path/to/app-or-canvas" VARIANT_ID
 ```
 
-Look up spoken callsigns such as Amber or Cedar in both the screen’s marks (`marks.json`) and the canvas’s `sketches.json`. For an untimed transcript, follow the trail in order. A `focus` event identifies the screen, `select_element` describes the selected control, and `add` identifies a screen mark. Follow `sketch_add`, `sketch_update` and `sketch_delete` by sketch ID to identify drawings, including ones that have since disappeared. If the trail is truncated, use `--limit 500` to read more history.
+Look up spoken callsigns such as Amber or Cedar in both the screen’s marks (`marks.json`) and the canvas’s `sketches.json`. For an untimed transcript, follow the trail in order. A `focus` event identifies the screen, `select_element` describes the selected control, and `add` identifies a screen mark. Follow `sketch_add`, `sketch_update` and `sketch_delete` by sketch ID to identify drawings, including ones that have since disappeared. If the trail is truncated, use `--limit 500` to read more history. For automatic voice-feedback capture setup or saved raw transcripts, see `docs/VOICE-FEEDBACK.md`.
 
 Match those events to the designer’s words and the section context. For a comment about a piece of a screen, use the containing variant. If two targets still fit, name both and ask which the designer meant before recording a response. Opening a screen, asking what is available or listing work leaves the inbox alone.
 

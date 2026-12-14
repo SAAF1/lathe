@@ -104,7 +104,8 @@ function listenPort(values) {
   return port
 }
 
-const disableAi = values => !values['allow-ai'] || process.env.INSPECTOR_NO_AI === '1'
+// Guardrail: see docs/decisions/ai-on-by-default.md
+const disableAi = values => Boolean(values['no-ai']) || process.env.INSPECTOR_NO_AI === '1'
 
 function installCommand(entry) {
   const { repoRoot } = entry
@@ -121,9 +122,9 @@ async function run() {
     'approve-commands': { type: 'boolean' }, 'allow-direct-write': { type: 'boolean' }, stream: { type: 'boolean' },
     'bootstrap-url': { type: 'string' }, check: { type: 'boolean' }, json: { type: 'boolean' },
     'sign-in': { type: 'string' }, headless: { type: 'boolean' }, 'page-only': { type: 'boolean' },
-    app: { type: 'string' }, repo: { type: 'string' }, canvas: { type: 'string' }, port: { type: 'string' }, 'allow-ai': { type: 'boolean' },
+    app: { type: 'string' }, repo: { type: 'string' }, canvas: { type: 'string' }, port: { type: 'string' }, 'no-ai': { type: 'boolean' },
   } })
-  if (positionals.length !== 1) throw Error('Usage: open <app-dir | url> [--app <dir>] [--repo <dir>] [--canvas <dir>] [--port <port>] [--stream] [--page-only] [--allow-ai] [--allow-direct-write] | open <repo> --check [--json] | open <repo> --sign-in <url> --data synthetic')
+  if (positionals.length !== 1) throw Error('Usage: open <app-dir | url> [--app <dir>] [--repo <dir>] [--canvas <dir>] [--port <port>] [--stream] [--page-only] [--allow-direct-write] | open <repo> --check [--json] | open <repo> --sign-in <url> --data synthetic')
   if (values.build) values.build = JSON.parse(values.build)
   if (/^\s*[\[{]/.test(values.api ?? '')) values.api = JSON.parse(values.api)
   // --data synthetic is an explicit override; child servers and captures inherit it.
@@ -206,6 +207,7 @@ async function run() {
     child = spawn(process.execPath, [join(repo, 'scripts/flow/serve.mjs'), '--source', project, String(port), canvas], {
       stdio: ['ignore', 2, 2], env: { ...process.env, INSPECTOR_NO_AI: noAi ? '1' : '0',
         INSPECTOR_ALLOW_DIRECT_WRITE: values['allow-direct-write'] ? '1' : '0',
+        INSPECTOR_TEMPORARY_CANVAS: temporary ? '1' : '0',
         INSPECTOR_SKIP_CAPTURE: '1', INSPECTOR_STORYBOOK_URLS: JSON.stringify(config.storybook ?? null),
         INSPECTOR_COMPONENTS_URL: config.componentsUrl ?? '' },
     })

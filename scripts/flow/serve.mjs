@@ -5,6 +5,7 @@ import { createReviewApi, readJsonBody, reply } from './review-api.mjs'
 import { createComponentPreviews } from './design-system-previews.mjs'
 import { componentSheetSource } from './kitchen-sink.mjs'
 import { sketchAssetStore, sketchStore } from './sketch-store.mjs'
+import { claudeHookStatus, voiceFeedbackStartupLine } from './prompt-dropbox.mjs'
 import { startPromptWatcher } from './prompt-watcher.mjs'
 import { queueVariantCapture } from './variant-capture-queue.mjs'
 import { createServer } from 'node:http'
@@ -57,7 +58,8 @@ if (proxyMode && (!process.env.INSPECTOR_CANVAS_HELPER_STATE || !process.env.INS
 const upstreamPort = proxyMode && Number(process.env.INSPECTOR_UPSTREAM_PORT)
 const helperOptions = {
   helperPort: Number(process.env.INSPECTOR_HELPER_PORT || 5188),
-  noAi: process.env.INSPECTOR_NO_AI !== '0',
+  // Guardrail: see docs/decisions/ai-on-by-default.md
+  noAi: process.env.INSPECTOR_NO_AI === '1',
   allowDirectWrite: process.env.INSPECTOR_ALLOW_DIRECT_WRITE === '1',
 }
 const appRoot = resolve(builtApp)
@@ -128,12 +130,17 @@ if (reviewApi) {
   // the small membership index once, before advertising the listening server.
   await reviewRows().catch(() => {})
   if (editor && process.env.INSPECTOR_SKIP_PROMPT_WATCH !== '1') {
+    const allowAi = !helperOptions.noAi
+    const temporary = process.env.INSPECTOR_TEMPORARY_CANVAS === '1'
     startPromptWatcher({
       canvasDir: mapRoot,
       appRoot,
-      allowAi: !helperOptions.noAi,
+      allowAi,
       onUpdated: notifyReviewUpdated,
     })
+    void claudeHookStatus().then(status => {
+      console.error(voiceFeedbackStartupLine({ status, allowAi, temporary }))
+    }).catch(() => {})
   }
 }
 

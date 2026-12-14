@@ -17,7 +17,7 @@ export async function freePort() {
 export async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'inspector-universal-')))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const env = { ...process.env, INSPECTOR_STATE_DIR: join(root, 'state'), INSPECTOR_CANVAS_HOME: join(root, 'links') }
+  const env = { ...process.env, INSPECTOR_STATE_DIR: join(root, 'state'), INSPECTOR_CANVAS_HOME: join(root, 'links'), INSPECTOR_NO_AI: '1' }
   const upstream = await freePort(), port = await freePort()
   const origin = 'http://localhost:' + port
   const target = 'http://127.0.0.1:' + upstream

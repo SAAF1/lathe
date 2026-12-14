@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { resolveClaudeBinary } from '../../source-apply-worker.mjs'
 import { listVariantContexts } from './context-docs.mjs'
+import { parseDecipherJson } from './prompt-decipher-format.mjs'
+import { claudeHookStatus } from './prompt-dropbox.mjs'
 import { readVariantMarks } from './variant-marks.mjs'
 
 const STATE_FILE = 'voice-capture-state.json'
@@ -102,7 +104,7 @@ export async function loadCanvasTargetIndex(canvasDir) {
 
 // The prompt goes over stdin, so long dictations never hit argv limits.
 // LATHE_DECIPHER keeps this call from re-entering the drop-box hook.
-export async function runClaudeDecipher(promptText, { timeoutMs = 45_000, model = process.env.INSPECTOR_FAST_MODEL || 'claude-haiku-5-5' } = {}) {
+export async function runClaudeDecipher(promptText, { timeoutMs = 45_000, model = process.env.INSPECTOR_FAST_MODEL || 'haiku' } = {}) {
   const bin = await resolveClaudeBinary()
   const child = spawn(bin, [
     '-p', '--model', model, '--no-session-persistence',
@@ -136,4 +138,41 @@ export function sanitizeDecipherError(error) {
   if (error instanceof SyntaxError || /relevant field/.test(error?.message ?? '')) return 'Decipher returned invalid JSON.'
   const message = String(error?.message ?? '')
   return /^Prompt decipher (timed out|exited with [\w ]+)\.$/.test(message) ? message : 'Prompt decipher failed.'
+}
+
+const CHECK_PROMPT = 'Reply with ONLY this exact JSON and no other text: {"relevant":false,"notes":[],"unplaced":[]}'
+
+// Proves the installed hook and the live Claude CLI (binary, auth, flags, model)
+// using fixed synthetic text so returning the CLI's stderr tail never leaks user speech.
+export async function checkVoiceDecipher({ stateDir, settingsPath, decipherRunner = runClaudeDecipher } = {}) {
+  const status = await claudeHookStatus({ stateDir, settingsPath })
+  const cliBin = await resolveClaudeBinary()
+  const model = process.env.INSPECTOR_FAST_MODEL || 'haiku'
+  const result = {
+    ok: false,
+    installed: status.installed,
+    hookExists: status.hookExists,
+    settingsPath: status.settingsPath,
+    cliBin,
+    model,
+    cliOk: false,
+  }
+  try {
+    parseDecipherJson(await decipherRunner(CHECK_PROMPT, { model, timeoutMs: 30_000 }))
+    result.cliOk = true
+  } catch (error) {
+    result.error = sanitizeDecipherError(error)
+    const stderrTail = String(error?.stderr ?? '').trim().slice(-400)
+    if (stderrTail) result.stderrTail = stderrTail
+    result.hint = error?.code === 'ENOENT'
+      ? 'Install Claude Code CLI and sign in, or set INSPECTOR_CLI_BIN.'
+      : 'Verify `claude` is signed in and accepts the configured model (override with INSPECTOR_FAST_MODEL / INSPECTOR_DEEP_MODEL if needed).'
+  }
+  if (!result.installed || !result.hookExists) {
+    result.hint = result.hint
+      ? `${result.hint} Also run npm run voice:setup to install the hook.`
+      : 'Hook is not installed. Run npm run voice:setup.'
+  }
+  result.ok = Boolean(result.installed && result.hookExists && result.cliOk)
+  return result
 }

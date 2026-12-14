@@ -24,7 +24,8 @@ export function promptInboxPaths(stateDir) {
 }
 
 export function defaultClaudeSettingsPath() {
-  return process.env.LATHE_CLAUDE_SETTINGS || join(homedir(), '.claude', 'settings.json')
+  if (process.env.LATHE_CLAUDE_SETTINGS) return process.env.LATHE_CLAUDE_SETTINGS
+  return join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json')
 }
 
 function shellQuote(value) {
@@ -217,4 +218,12 @@ export async function claudeHookStatus({ stateDir, settingsPath = defaultClaudeS
     activeCanvases: activeCanvases.length,
     pendingCount: pending.length,
   }
+}
+
+export function voiceFeedbackStartupLine({ status, allowAi = true, temporary = false } = {}) {
+  const notes = []
+  if (!status?.installed || !status?.hookExists) notes.push('hook not installed — run npm run voice:setup')
+  if (!allowAi) notes.push('AI off (INSPECTOR_NO_AI=1) — prompts saved raw')
+  if (temporary) notes.push('temporary canvas — notes are deleted on exit')
+  return notes.length ? `[lathe] Voice feedback: ${notes.join('; ')}.` : '[lathe] Voice feedback: ready.'
 }

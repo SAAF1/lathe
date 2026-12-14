@@ -6,7 +6,7 @@ const DIRECT_WRITE_OPS = new Set(['applyToSource', 'undoSourceSnapshot', 'applyC
 
 const failure = (status, message, code) => Object.assign(Error(message), { status, code })
 
-export function helperClient(stateDir, binding, { helperPort = 5188, allowDirectWrite = false, noAi = true, manualSave = false } = {}) {
+export function helperClient(stateDir, binding, { helperPort = 5188, allowDirectWrite = false, noAi = false, manualSave = false } = {}) {
   if (!Number.isInteger(helperPort) || helperPort < 1 || helperPort > 65535) throw Error('Expected a valid helper port')
   return async function handle(message) {
     // Guardrail: see docs/decisions/direct-write-opt-in.md

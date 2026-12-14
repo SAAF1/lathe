@@ -284,10 +284,17 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     await addFlow(directory, id, anchor, null, manifest, source, config, build)
   }
   else if (command === 'add-flow' && (args.length === 5 || args.length === 6)) await addFlow(...args)
-  else if (command === 'hook' && args.length === 1 && ['install', 'uninstall', 'status'].includes(args[0])) {
-    const { claudeHookStatus, installClaudeHook, uninstallClaudeHook } = await import('./prompt-dropbox.mjs')
-    const fn = args[0] === 'install' ? installClaudeHook : args[0] === 'uninstall' ? uninstallClaudeHook : claudeHookStatus
-    console.log(JSON.stringify(await fn(), null, 2))
+  else if (command === 'hook' && args.length === 1 && ['install', 'uninstall', 'status', 'check'].includes(args[0])) {
+    if (args[0] === 'check') {
+      const { checkVoiceDecipher } = await import('./prompt-decipher-io.mjs')
+      const result = await checkVoiceDecipher()
+      console.log(JSON.stringify(result, null, 2))
+      if (!result.ok) process.exitCode = 1
+    } else {
+      const { claudeHookStatus, installClaudeHook, uninstallClaudeHook } = await import('./prompt-dropbox.mjs')
+      const fn = args[0] === 'install' ? installClaudeHook : args[0] === 'uninstall' ? uninstallClaudeHook : claudeHookStatus
+      console.log(JSON.stringify(await fn(), null, 2))
+    }
   }
   else if (command === 'context' || command === 'section' || command === 'marks') {
     const resolveDir = async target => {
@@ -312,5 +319,5 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       : undefined
     await add(...args.slice(0, 6), args[6], options.get('--section'), options.get('--note'), undefined, context)
   }
-  else throw Error('Usage: canvas.mjs activity CANVAS_OR_APP | respond CANVAS_OR_APP ID [ID ...] | context|section|marks <subcommand> CANVAS_OR_APP ... | components PROJECT (--used-in SOURCE_FILE | --find COMPONENT_NAME) | export CANVAS ZIP BUILT_ORIGINAL [PORTABLE_INSPECTOR_STATE_JSON] | import ZIP NEW_CANVAS | init CANVAS MAP [APP_DIRECTORY] | refresh CANVAS NEW_MAP | bind CANVAS APP_DIRECTORY | attach-source CANVAS ID EDITABLE_SOURCE | add-flow CANVAS ID ANCHOR BUILT_PREVIEW MANIFEST_JSON [EDITABLE_SOURCE] | add CANVAS ID ANCHOR LABEL BUILT_PREVIEW ROUTE [EDITABLE_SOURCE] [--section NAME] [--note TEXT] [--context FILE] [--derived-from ID]')
+  else throw Error('Usage: canvas.mjs activity CANVAS_OR_APP | respond CANVAS_OR_APP ID [ID ...] | hook install|uninstall|status|check | context|section|marks <subcommand> CANVAS_OR_APP ... | components PROJECT (--used-in SOURCE_FILE | --find COMPONENT_NAME) | export CANVAS ZIP BUILT_ORIGINAL [PORTABLE_INSPECTOR_STATE_JSON] | import ZIP NEW_CANVAS | init CANVAS MAP [APP_DIRECTORY] | refresh CANVAS NEW_MAP | bind CANVAS APP_DIRECTORY | attach-source CANVAS ID EDITABLE_SOURCE | add-flow CANVAS ID ANCHOR BUILT_PREVIEW MANIFEST_JSON [EDITABLE_SOURCE] | add CANVAS ID ANCHOR LABEL BUILT_PREVIEW ROUTE [EDITABLE_SOURCE] [--section NAME] [--note TEXT] [--context FILE] [--derived-from ID]')
 }

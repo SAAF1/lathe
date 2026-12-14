@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { runClaudeDecipher } from '../scripts/flow/prompt-decipher.mjs'
+import { checkVoiceDecipher } from '../scripts/flow/prompt-decipher-io.mjs'
 import {
-  claudeHookStatus, createCanvasHeartbeat, installClaudeHook, promptInboxPaths, sweepStaleInbox, uninstallClaudeHook,
+  claudeHookStatus, createCanvasHeartbeat, defaultClaudeSettingsPath, installClaudeHook,
+  promptInboxPaths, sweepStaleInbox, uninstallClaudeHook, voiceFeedbackStartupLine,
 } from '../scripts/flow/prompt-dropbox.mjs'
 import { drainPendingPrompts } from '../scripts/flow/prompt-watcher.mjs'
 import { recordVariantFocus } from '../scripts/flow/variant-feedback.mjs'
@@ -130,9 +132,9 @@ test('a second idle canvas on the same repo leaves the prompt for the canvas wit
     await mkdir(paths.claimedDir, { recursive: true })
     await writeFile(join(paths.pendingDir, '01.json'), JSON.stringify({ prompt_id: 'pm1', cwd: repo, prompt: 'This header is loud.' }))
 
-    assert.deepEqual(await drainPendingPrompts({ canvasDir: idle, appRoot: repo, stateDir }), [])
+    assert.deepEqual(await drainPendingPrompts({ canvasDir: idle, appRoot: repo, stateDir, allowAi: false }), [])
     assert.deepEqual(await readdir(paths.pendingDir), ['01.json'])
-    const [claimed] = await drainPendingPrompts({ canvasDir: active, appRoot: repo, stateDir })
+    const [claimed] = await drainPendingPrompts({ canvasDir: active, appRoot: repo, stateDir, allowAi: false })
     assert.equal(claimed.status, 'raw-saved')
     assert.deepEqual(await readdir(paths.pendingDir), [])
   } finally {
@@ -184,4 +186,49 @@ process.stdin.on('data', chunk => { input += chunk }).on('end', () => {
   process.env.INSPECTOR_CLI_BIN = bin
   const prompt = 'Huge dictation '.repeat(20_000)
   assert.equal(JSON.parse(await runClaudeDecipher(prompt)).result, String(prompt.length))
+})
+
+test('defaultClaudeSettingsPath honors CLAUDE_CONFIG_DIR, startup line reports caveats, and checkVoiceDecipher surfaces CLI errors', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'lathe-voice-check-'))
+  const prevConfigDir = process.env.CLAUDE_CONFIG_DIR
+  const prevSettings = process.env.LATHE_CLAUDE_SETTINGS
+  t.after(async () => {
+    if (prevConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = prevConfigDir
+    if (prevSettings === undefined) delete process.env.LATHE_CLAUDE_SETTINGS
+    else process.env.LATHE_CLAUDE_SETTINGS = prevSettings
+    await rm(root, { recursive: true, force: true })
+  })
+  delete process.env.LATHE_CLAUDE_SETTINGS
+  process.env.CLAUDE_CONFIG_DIR = join(root, 'work-claude')
+  assert.equal(defaultClaudeSettingsPath(), join(root, 'work-claude', 'settings.json'))
+
+  assert.equal(voiceFeedbackStartupLine({ status: { installed: true, hookExists: true }, allowAi: true, temporary: false }), '[lathe] Voice feedback: ready.')
+  const warn = voiceFeedbackStartupLine({ status: { installed: false, hookExists: false }, allowAi: false, temporary: true })
+  assert.match(warn, /npm run voice:setup/)
+  assert.match(warn, /INSPECTOR_NO_AI=1/)
+  assert.match(warn, /temporary canvas/)
+
+  const stateDir = join(root, 'state')
+  const settingsPath = join(root, 'settings.json')
+  await installClaudeHook({ stateDir, settingsPath })
+
+  const ok = await checkVoiceDecipher({
+    stateDir, settingsPath,
+    decipherRunner: async () => JSON.stringify({ result: '{"relevant":false,"notes":[],"unplaced":[]}' }),
+  })
+  assert.equal(ok.ok, true)
+  assert.equal(ok.cliOk, true)
+
+  const fail = await checkVoiceDecipher({
+    stateDir, settingsPath,
+    decipherRunner: async () => {
+      const error = Error('Prompt decipher exited with code 1.')
+      error.stderr = 'Error: model not allowed on enterprise gateway'
+      throw error
+    },
+  })
+  assert.equal(fail.ok, false)
+  assert.equal(fail.cliOk, false)
+  assert.match(fail.stderrTail, /enterprise gateway/)
 })

@@ -22,8 +22,8 @@ const DEFAULT_MAX_AGE_MS = 30 * 60_000
 const CLOCK_SKEW_MS = 5_000
 const LONG_PROMPT_WORDS = 1500
 const DENSE_GESTURE_COUNT = 15
-const FAST_MODEL = 'claude-haiku-5-5'
-const DEEP_MODEL = 'claude-sonnet-5-5'
+const FAST_MODEL = 'haiku'
+const DEEP_MODEL = 'sonnet'
 // Same generic human author the Feedback rail renders as the reviewer.
 const VOICE_AUTHOR = { name: 'Reviewer', role: 'human', initials: 'RV' }
 const GESTURE_ACTIONS = new Set([
@@ -34,14 +34,13 @@ const GESTURE_ACTIONS = new Set([
 // Short reviews stay on Haiku (~3-5s); long or gesture-dense monologues step up
 // to Sonnet so late mind-changes and cross-screen references stay accurate.
 export function selectDecipherModel(verbatimPrompt, gestureCount = 0) {
-  if (process.env.INSPECTOR_FAST_MODEL) {
-    return { model: process.env.INSPECTOR_FAST_MODEL, timeoutMs: 45_000 }
-  }
   const words = (String(verbatimPrompt ?? '').trim().match(/\S+/g) ?? []).length
-  if (words > LONG_PROMPT_WORDS || gestureCount > DENSE_GESTURE_COUNT) {
-    return { model: process.env.INSPECTOR_DEEP_MODEL || DEEP_MODEL, timeoutMs: 90_000 }
+  const deep = words > LONG_PROMPT_WORDS || gestureCount > DENSE_GESTURE_COUNT
+  if (deep) {
+    if (process.env.INSPECTOR_DEEP_MODEL) return { model: process.env.INSPECTOR_DEEP_MODEL, timeoutMs: 90_000 }
+    if (!process.env.INSPECTOR_FAST_MODEL) return { model: DEEP_MODEL, timeoutMs: 90_000 }
   }
-  return { model: FAST_MODEL, timeoutMs: 45_000 }
+  return { model: process.env.INSPECTOR_FAST_MODEL || FAST_MODEL, timeoutMs: 45_000 }
 }
 
 function promptTiming(payload) {
@@ -81,7 +80,7 @@ async function decipherWithRetry(decipherRunner, prompt, options) {
 }
 
 export async function processInboxPrompt(canvasDir, payload, {
-  appRoot, repoRoot, allowAi = false, dryRun = false, singleActiveCanvas = false,
+  appRoot, repoRoot, allowAi = true, dryRun = false, singleActiveCanvas = false,
   maxGestureAgeMs = DEFAULT_MAX_AGE_MS, decipherRunner = runClaudeDecipher, onUpdated,
 } = {}) {
   const verbatimPrompt = stripSystemReminders(payload?.prompt)
@@ -117,7 +116,7 @@ export async function processInboxPrompt(canvasDir, payload, {
     gestures, notes: [], unplaced: [], commentsPosted: [], commentsFailed: [],
   }
 
-  if (!allowAi) {
+  if (!allowAi || process.env.INSPECTOR_NO_AI === '1') {
     record.status = 'raw-saved-ai-disabled'
     if (!dryRun) {
       await saveVoiceTranscript(canvasDir, record)

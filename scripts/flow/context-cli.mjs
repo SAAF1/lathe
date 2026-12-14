@@ -154,12 +154,12 @@ export async function runContextCli(command, args, resolveCanvasDir) {
       return { transcripts: await listVoiceTranscripts(directory, { limit }) }
     }
     if (subcommand === 'ingest') {
-      const { positional, options } = parseFlags(rest, new Set(['--app']), new Set(['--dry-run', '--allow-ai']))
-      if (positional.length) throw Error('Usage: canvas.mjs marks ingest CANVAS_OR_APP [--app DIR] [--dry-run] [--allow-ai]')
+      const { positional, options } = parseFlags(rest, new Set(['--app']), new Set(['--dry-run', '--no-ai']))
+      if (positional.length) throw Error('Usage: canvas.mjs marks ingest CANVAS_OR_APP [--app DIR] [--dry-run] [--no-ai]')
       const results = await drainPendingPrompts({
         canvasDir: directory,
         appRoot: options.get('--app') ?? target,
-        allowAi: Boolean(options.get('--allow-ai')) && process.env.INSPECTOR_NO_AI !== '1',
+        allowAi: !options.get('--no-ai') && process.env.INSPECTOR_NO_AI !== '1',
         dryRun: Boolean(options.get('--dry-run')),
       })
       return { processed: results.length, results }

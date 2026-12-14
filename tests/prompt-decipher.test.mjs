@@ -133,7 +133,7 @@ test('each gesture must be inside the 30-minute window, even on a first run, and
     await appendGesture(canvasDir, now - 45_000, { action: 'delete', variantId: 'var-b', variantLabel: 'Ticket details', markId: 'gone', callsign: 'Delta' })
     const recent = await appendGesture(canvasDir, now - 30_000, { action: 'focus', variantId: 'var-b', variantLabel: 'Ticket details' })
 
-    const result = await processInboxPrompt(canvasDir, { prompt_id: 'p-age', cwd: repoDir, prompt: 'This screen feels busy.', receivedAt: new Date(now).toISOString() }, { appRoot: repoDir })
+    const result = await processInboxPrompt(canvasDir, { prompt_id: 'p-age', cwd: repoDir, prompt: 'This screen feels busy.', receivedAt: new Date(now).toISOString() }, { appRoot: repoDir, allowAi: false })
     assert.equal(result.status, 'raw-saved')
     assert.deepEqual(result.record.gestures.map(g => g.action), ['focus'])
     assert.equal(result.record.trailWindow.fromEventId, drawn.eventId)
@@ -143,7 +143,7 @@ test('each gesture must be inside the 30-minute window, even on a first run, and
     // Only ancient gestures: nothing to pair with.
     const staleCanvas = await makeTempCanvas(join(root, 'stale'))
     await appendGesture(staleCanvas, now - 2 * 86_400_000, { action: 'focus', variantId: 'var-a' })
-    const stale = await processInboxPrompt(staleCanvas, { prompt_id: 'p-stale', cwd: repoDir, prompt: 'This is cramped.', receivedAt: new Date(now).toISOString() }, { appRoot: repoDir })
+    const stale = await processInboxPrompt(staleCanvas, { prompt_id: 'p-stale', cwd: repoDir, prompt: 'This is cramped.', receivedAt: new Date(now).toISOString() }, { appRoot: repoDir, allowAi: false })
     assert.equal(stale.reason, 'no-recent-gestures')
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -193,7 +193,7 @@ test('a failing decipher retries once, then keeps the raw words and the bookmark
     await writeFile(join(canvasDir, 'review-marks.jsonl'), '')
     await appendGesture(canvasDir, Date.parse(lastEventAt) - 1000, { action: 'focus', variantId: 'var-a' })
     const fresh = await appendGesture(canvasDir, later, { action: 'focus', variantId: 'var-b', variantLabel: 'Ticket details' })
-    const after = await processInboxPrompt(canvasDir, { prompt_id: 'p-rotated', cwd: repoDir, prompt: 'Tighter please.', receivedAt: new Date(later + 1000).toISOString() }, { appRoot: repoDir })
+    const after = await processInboxPrompt(canvasDir, { prompt_id: 'p-rotated', cwd: repoDir, prompt: 'Tighter please.', receivedAt: new Date(later + 1000).toISOString() }, { appRoot: repoDir, allowAi: false })
     assert.equal(after.record.trailWindow.fromEventId, fresh.eventId)
     assert.equal(after.record.trailWindow.eventCount, 1)
   } finally {
@@ -207,12 +207,15 @@ test('selectDecipherModel keeps short reviews on Haiku and escalates long or ges
   delete process.env.INSPECTOR_FAST_MODEL
   delete process.env.INSPECTOR_DEEP_MODEL
   try {
-    assert.deepEqual(selectDecipherModel('Tighten the header padding on Falcon.', 4), { model: 'claude-haiku-5-5', timeoutMs: 45_000 })
+    assert.deepEqual(selectDecipherModel('Tighten the header padding on Falcon.', 4), { model: 'haiku', timeoutMs: 45_000 })
     const longMonologue = Array.from({ length: 1600 }, (_, i) => `word${i}`).join(' ')
-    assert.deepEqual(selectDecipherModel(longMonologue, 3), { model: 'claude-sonnet-5-5', timeoutMs: 90_000 })
-    assert.deepEqual(selectDecipherModel('Quick summary across many screens.', 16), { model: 'claude-sonnet-5-5', timeoutMs: 90_000 })
-    process.env.INSPECTOR_FAST_MODEL = 'custom-model'
-    assert.deepEqual(selectDecipherModel(longMonologue, 20), { model: 'custom-model', timeoutMs: 45_000 })
+    assert.deepEqual(selectDecipherModel(longMonologue, 3), { model: 'sonnet', timeoutMs: 90_000 })
+    assert.deepEqual(selectDecipherModel('Quick summary across many screens.', 16), { model: 'sonnet', timeoutMs: 90_000 })
+    process.env.INSPECTOR_FAST_MODEL = 'custom-fast'
+    assert.deepEqual(selectDecipherModel(longMonologue, 20), { model: 'custom-fast', timeoutMs: 45_000 })
+    process.env.INSPECTOR_DEEP_MODEL = 'custom-deep'
+    assert.deepEqual(selectDecipherModel('Short note.', 2), { model: 'custom-fast', timeoutMs: 45_000 })
+    assert.deepEqual(selectDecipherModel(longMonologue, 20), { model: 'custom-deep', timeoutMs: 90_000 })
     assert.equal(stripSystemReminders('<system-reminder>\nInternal\n</system-reminder>\n\n<pasted_content id="8124">\nTighten Harbor.\n</pasted_content id="8124">'), 'Tighten Harbor.')
   } finally {
     if (prevFast === undefined) delete process.env.INSPECTOR_FAST_MODEL

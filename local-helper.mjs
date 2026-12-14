@@ -114,7 +114,6 @@ if (mode === 'bind') {
     else if (flag === '--protected' && rest[i + 1]) protectedDirs.push(rest[++i])
     else if (flag === '--replace') replace = true
     else if (flag === '--no-ai') allowAi = false
-    else if (flag === '--allow-ai') allowAi = true
     else throw Error('Expected bind <port> <app-dir> [--repo <repo-root>] [--replace] [--no-ai]')
   }
   if (!port || !path) throw Error('Expected bind <port> <app-dir> [--repo <repo-root>] [--replace] [--no-ai]')
@@ -128,7 +127,8 @@ if (mode === 'bind') {
   const replacing = Boolean(existing && replace)
   const binding = (!existing || replacing) ? { id: randomUUID(), origin, source } : existing
   if (repo) binding.repoRoot = await realpath(repo)
-  if (allowAi !== undefined) binding.allowAiFallback = allowAi
+  if (allowAi === false) binding.allowAiFallback = false
+  else delete binding.allowAiFallback
   if (protectedDirs.length) binding.protectedDirs = await Promise.all(protectedDirs.map(dir => realpath(dir)))
   const listenerCommand = await verify(binding)
   if (listenerCommand) binding.listenerCommand = listenerCommand

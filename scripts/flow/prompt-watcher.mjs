@@ -27,7 +27,7 @@ async function readPendingFile(file) {
 }
 
 export async function drainPendingPrompts({
-  canvasDir, appRoot, repoRoot, stateDir, allowAi = false, dryRun = false,
+  canvasDir, appRoot, repoRoot, stateDir, allowAi = true, dryRun = false,
   maxGestureAgeMs, decipherRunner, onUpdated, now = Date.now(),
 } = {}) {
   const paths = promptInboxPaths(stateDir)
@@ -96,7 +96,7 @@ export async function drainPendingPrompts({
 }
 
 export function startPromptWatcher({
-  canvasDir, appRoot, stateDir, allowAi = false, onUpdated,
+  canvasDir, appRoot, stateDir, allowAi = true, onUpdated,
   pollIntervalMs = POLL_INTERVAL_MS, heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS, decipherRunner,
 } = {}) {
   let stopped = false

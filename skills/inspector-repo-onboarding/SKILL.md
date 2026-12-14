@@ -90,6 +90,7 @@ After screens capture cleanly, check the `Components` line of `open.mjs "<repo>"
   ```
   If the bundler requires naming extra HTML entries on its dev command, include `lathe-kitchen-sink.html` in the start command; Proxy-Canvas auto-detects the sheet once served.
 - If the app has no `index.html` (for example SSR frameworks) or wraps primitives in custom runtime providers, keep the default 2× captured screen photos or point `componentsUrl` at a dedicated local showcase route if the user wants one.
+- **Voice feedback (optional):** If the user wants spoken Claude review prompts pinned onto the canvas automatically, run `npm run voice:setup` once, restart Claude sessions, and bind a saved canvas (see `docs/VOICE-FEEDBACK.md`).
 
 ## Completion bar
 
