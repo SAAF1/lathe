@@ -2,9 +2,10 @@
 
 Lathe brings a Figma-style visual design inspector, flow canvas, and design-system review workspace directly to a running local web app. Command-click an element, adjust spacing, layout, typography, colors, or component props, and judge the result inside the real interactive app.
 
-Everything runs **100% locally on `localhost`** with no cloud service, no telemetry, and AI code-writing disabled by default.
+The workspace and servers run locally on `localhost` with no Lathe cloud service and no telemetry; voice notes and complex edit fallbacks invoke your configured `claude` CLI (disable with `INSPECTOR_NO_AI=1`).
 
 - **How it works:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Voice feedback setup (Claude drop-box):** [docs/VOICE-FEEDBACK.md](docs/VOICE-FEEDBACK.md)
 - **Security & dependencies overview:** [SECURITY.md](SECURITY.md)
 - **Project fit & evaluation guide:** [docs/EVALUATION.md](docs/EVALUATION.md)
 - **License & attributions:** [LICENSE](LICENSE) (MIT) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
@@ -51,7 +52,7 @@ npm run open -- designs/shadcn-admin
 **Safe defaults:**
 - `open` uses port `5485` by default (`--port` overrides it). Use `--canvas <dir>` to open an initialized saved canvas, or bind one once with `node scripts/flow/canvas.mjs bind <canvas-dir> <app-dir>`.
 - A proxy with a bound canvas serves the multi-screen workspace at `/__inspector-flow/` and the standalone app at `/`, sharing one verified upstream journal and helper. A proxy without a canvas opens a temporary workspace (its ready line sets `temporary: true` and `pageUrl`); pass `--page-only` for the standalone app alone. A Vite directory without a canvas opens a temporary workspace.
-- **AI fallback is disabled by default.** Pass `--allow-ai` only if you explicitly want bounded AI fallback.
+- **Local AI is enabled by default.** Lathe uses your local `claude` CLI for voice feedback (see [docs/VOICE-FEEDBACK.md](docs/VOICE-FEEDBACK.md) and run `npm run voice:setup` once) and bounded source-edit fallbacks. Set `INSPECTOR_NO_AI=1` or pass `--no-ai` to disable local CLI calls.
 - **Direct source writes are disabled by default in proxy mode.** Pass `--allow-direct-write` to enable direct component-prop edits (each write is snapshotted for Undo). Otherwise edits save to a local reversible JSON journal in the opened repo's private state folder under `~/.localhost-inspector/projects/`. Ready output lists `capabilities`, and intentional refusals such as `PORT_IN_USE` print one JSON line with `code` and `fix` on stderr.
 - Use an upstream app port from `1024` to `65535` (other than the extension helper's default port `5188`). Press `Ctrl-C` to stop cleanly.
 
@@ -85,7 +86,7 @@ Use `--app`, `--url`, `--upstream`, `--start`, `--storybook`, `--build`, `--stre
 | Support tier | Boundary |
 | --- | --- |
 | Supported local host | macOS plain HTTP, a verified local listener, and Chromium. Vite has a native canvas; non-Vite proxies support HTTP/WebSocket forwarding, multi-screen Canvas editing, 2× component photos, sketches, and Feedback. |
-| App-specific qualification | Verify the app's login flow, CSP script policy, and HMR client at the public URL. Direct source writes (`--allow-direct-write`) and AI fallback (`--allow-ai`) are opt-in. |
+| App-specific qualification | Verify the app's login flow, CSP script policy, and HMR client at the public URL. Direct source writes in proxy mode require `--allow-direct-write`. |
 | Outside current support | Linux, Windows, HTTPS/Docker hosting, SSR-only static Variants (use screenshot review), and generalized React 19 component-prop editing on proxy apps. |
 
 ---
