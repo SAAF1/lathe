@@ -1118,7 +1118,7 @@ test('canvas zoom reaches one percent with presets and pinch, and fit can go bel
   } finally { await h.close() }
 })
 
-test('selecting a Layers flow highlights its screens and preserves disclosure', async () => {
+test('selecting a Layers flow drills into it, highlights its screens and folds back to the overview', async () => {
   const h = await createHarness({ canvas: true, dock: true, flowFrames: lifecycleFrames, flowPages })
   try {
     const page = h.page
@@ -1126,7 +1126,8 @@ test('selecting a Layers flow highlights its screens and preserves disclosure', 
     await h.open()
     const tree = page.getByRole('tree', { name: 'Layers', exact: true })
     const flow = tree.locator('[data-outline-key="flow:/"]')
-    const screen = flow.locator('[data-outline-key="frame:visible"]')
+    // Drilled-in rows are flat: the open flow's screens sit in the middle scroller, not inside the flow row.
+    const screen = tree.locator('[data-area="middle"] [data-outline-key="frame:visible"]')
     const sibling = tree.locator('[data-outline-key="flow:/other"]')
     const heading = page.locator('[data-outline-flow="flow:/"]')
     const line = flow.locator(':scope > .workspace-layer-line')
@@ -1142,9 +1143,12 @@ test('selecting a Layers flow highlights its screens and preserves disclosure', 
     assert.equal(await outline(), 'none')
     await caret.click()
     assert.equal(await flow.getAttribute('aria-expanded'), 'false')
+    // Choosing a folded flow drills into it again; its caret returns to the overview.
     await flow.press('Enter')
-    assert.equal(await flow.getAttribute('aria-expanded'), 'false')
+    assert.equal(await flow.getAttribute('aria-expanded'), 'true')
     assert.equal(await flow.getAttribute('data-selection'), 'direct')
+    await caret.click()
+    assert.equal(await flow.getAttribute('aria-expanded'), 'false')
     await page.keyboard.press('Escape')
     assert.equal(await flow.getAttribute('data-selection'), null)
     await page.keyboard.down('Meta')
@@ -1183,25 +1187,29 @@ test('Layers keeps frames and same-named sections under their own flows during s
     await h.open()
     const tree = page.getByRole('tree', { name: 'Layers', exact: true })
     const row = (name, selected) => tree.getByRole('treeitem', { name, exact: true, selected })
-    const flowWithFrame = label => tree.locator('[aria-level="1"]').filter({
-      has: page.getByRole('treeitem', { name: label, exact: true }),
-    })
-    const originalFrameNames = flow => flow.locator('[aria-level="2"][data-outline-key^="frame:"]').evaluateAll(
+    // One flow is drilled into at a time; its own layers fill the middle scroller.
+    const middle = tree.locator('[data-area="middle"]')
+    const openFlow = () => tree.locator('[aria-roledescription="flow"][aria-expanded="true"]').getAttribute('data-outline-key')
+    const originalFrameNames = () => middle.locator('[aria-level="2"][data-outline-key^="frame:"]').evaluateAll(
       rows => rows.map(item => item.getAttribute('aria-label')))
-    const home = flowWithFrame('Overview draft')
-    const details = flowWithFrame('Detail draft')
     await row('Overview draft').waitFor()
-    assert.deepEqual(await originalFrameNames(home), ['Home', 'View', 'Hidden dialog'])
-    assert.deepEqual(await originalFrameNames(details), ['Details'])
+    assert.equal(await openFlow(), 'flow:/')
+    assert.deepEqual(await originalFrameNames(), ['Home', 'View', 'Hidden dialog'])
     await page.locator('[data-anchor="other"]').getByRole('button', { name: 'Alternatives', exact: true }).press('Enter')
-    await details.getByRole('treeitem', { name: 'Alternatives', exact: true, selected: true }).waitFor()
-    assert.equal(await home.getByRole('treeitem', { name: 'Alternatives', exact: true, selected: true }).count(), 0)
+    await middle.getByRole('treeitem', { name: 'Alternatives', exact: true, selected: true }).waitFor()
+    assert.equal(await openFlow(), 'flow:/other')
+    assert.deepEqual(await originalFrameNames(), ['Details'])
+    assert.equal(await row('Detail draft').count(), 1)
+    assert.equal(await row('Overview draft').count(), 0)
     await page.keyboard.press('Escape')
-    await details.getByRole('treeitem', { name: 'Alternatives', exact: true, selected: false }).waitFor()
+    await middle.getByRole('treeitem', { name: 'Alternatives', exact: true, selected: false }).waitFor()
+    assert.equal(await openFlow(), 'flow:/other')
     await page.locator('[data-variant="home-draft"] > button').press('Enter')
     const variantTree = page.frameLocator('iframe[title="Variant layers"]').getByRole('tree', { name: 'Layers' })
     await variantTree.getByRole('treeitem', { name: 'Overview draft', exact: true, selected: true }).waitFor()
-    await variantTree.getByRole('treeitem', { name: 'Detail draft', exact: true, selected: false }).waitFor()
+    // The Variant Layers iframe starts fresh and drills into the flow of the selection it receives.
+    assert.equal(await variantTree.locator('[aria-roledescription="flow"][aria-expanded="true"]').getAttribute('data-outline-key'), 'flow:/')
+    assert.equal(await variantTree.getByRole('treeitem', { name: 'Detail draft', exact: true }).count(), 0)
     const variantLayers = page.frameLocator('iframe[title="Variant layers"]')
     await variantLayers.getByRole('button', { name: 'Collapse layers', exact: true }).click()
     const expand = variantLayers.getByRole('button', { name: 'Expand layers', exact: true })

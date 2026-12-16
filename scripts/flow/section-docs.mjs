@@ -92,6 +92,11 @@ async function readSectionFile(file) {
   return parseSectionMarkdown(await readFile(file, 'utf8'))
 }
 
+export async function readSectionOrientationFile(canvasDir, sectionName) {
+  const section = validateLine('section', sectionName, SECTION_LIMITS.maxName)
+  return readSectionFile(join(canvasDir, SECTIONS_DIR, sectionFileName(section)))
+}
+
 function isOpenDecision(value) {
   if (!value) return false
   return !/^none\b/i.test(value.trim())

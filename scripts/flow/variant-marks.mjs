@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { listVariantStores } from './context-docs.mjs'
 import { formatSpokenRef, pickNextCallsign } from './mark-callsigns.mjs'
+import { listScreenStores } from './official-screen-marks.mjs'
 import {
   DIGEST_PATTERN, MARKS_FILE, MARKS_LIMITS, TRAIL_FILE, UUID_PATTERN, VALID_DISPOSITIONS,
   VALID_EMOJI_REACTIONS, VALID_REACTIONS, VALID_SHAPES, annotateSnapshotStaleness, appendTrailEvent,
@@ -61,14 +62,29 @@ function validateDigest(digest) {
 
 export async function readVariantMarks(canvasDir, variantId, { snapshotMap } = {}) {
   const { storeDir } = await requireScreenStore(canvasDir, variantId)
-  const [doc, digests] = await Promise.all([readMarksFile(storeDir), snapshotMap ?? readSnapshotDigests(canvasDir)])
+  const [doc, digests] = await Promise.all([readMarksFile(storeDir), snapshotMap ?? readSnapshotDigests(canvasDir, { include: variantId })])
   return annotateSnapshotStaleness(doc, digests.get(variantId) ?? null)
+}
+
+// Official screens with saved feedback, shaped like review-context variant rows so the
+// Feedback rail and voice context read them alongside variants.
+export async function listScreenFeedback(canvasDir, { snapshotMap } = {}) {
+  const [stores, digests] = await Promise.all([listScreenStores(canvasDir), snapshotMap ?? readSnapshotDigests(canvasDir)])
+  return Promise.all(stores.map(async ({ storeDir, entry }) => {
+    const doc = await readMarksFile(storeDir).catch(() => null)
+    const state = doc ? annotateSnapshotStaleness(doc, digests.get(entry.id) ?? null) : { marks: [], comments: [], invalidMarks: true }
+    return {
+      ...state, id: entry.id, kind: 'screen', frameId: entry.frameId, label: entry.label, route: entry.route,
+      detached: entry.detached ?? null,
+    }
+  }))
 }
 
 export async function collectUsedCallsigns(canvasDir) {
   const used = new Set()
-  const [stores, trail, rawSketches] = await Promise.all([
+  const [variantStores, screenStores, trail, rawSketches] = await Promise.all([
     listVariantStores(canvasDir, { includeFlows: false }),
+    listScreenStores(canvasDir),
     readReviewTrail(canvasDir, { limit: 500 }).catch(() => ({ events: [] })),
     readFile(join(canvasDir, 'sketches.json'), 'utf8').catch(() => null),
   ])
@@ -79,7 +95,7 @@ export async function collectUsedCallsigns(canvasDir) {
       for (const obj of parsed?.objects ?? []) if (typeof obj?.callsign === 'string' && obj.callsign) used.add(obj.callsign)
     } catch { /* ignore malformed sketch file */ }
   }
-  const docs = await Promise.all(stores.map(store => readMarksFile(store.storeDir).catch(() => ({ marks: [] }))))
+  const docs = await Promise.all([...variantStores, ...screenStores].map(store => readMarksFile(store.storeDir).catch(() => ({ marks: [] }))))
   for (const doc of docs) for (const mark of doc.marks) if (mark.callsign) used.add(mark.callsign)
   return used
 }
@@ -87,6 +103,7 @@ export async function collectUsedCallsigns(canvasDir) {
 export async function addVariantMark(canvasDir, variantId, input) {
   return withMarksLock(canvasDir, async () => {
     const { storeDir, entry } = await requireScreenStore(canvasDir, variantId)
+    if (entry.detached) throw Error('This screen is no longer in the map; its saved feedback is kept read-only for new marks.')
     const source = input?.source === 'agent' ? 'agent' : 'user'
     const kind = source === 'agent' ? 'changed' : 'reaction'
     if (input?.kind && input.kind !== kind) throw Error(`Mark source "${source}" requires kind "${kind}".`)
@@ -110,10 +127,13 @@ export async function addVariantMark(canvasDir, variantId, input) {
         throw Error(`Expected reaction to be one of: ${[...VALID_REACTIONS].join(', ')}.`)
       }
     }
+    if (input?.intent != null && input.intent !== 'comment') throw Error('Expected intent to be "comment".')
+    const intent = shape === 'pin' || input?.intent === 'comment' ? 'comment' : null
+    if (shape === 'pin' && !rect) throw Error('Mark shape "pin" requires a normalized rect [x, y, w, h].')
     const label = cleanOptionalText('label', input?.label, MARKS_LIMITS.maxLabel)
     const note = cleanOptionalText('note', input?.note, MARKS_LIMITS.maxNote)
     const [digests, doc, usedCallsigns] = await Promise.all([
-      readSnapshotDigests(canvasDir), readMarksFile(storeDir), collectUsedCallsigns(canvasDir),
+      readSnapshotDigests(canvasDir, { include: variantId }), readMarksFile(storeDir), collectUsedCallsigns(canvasDir),
     ])
     const snapshotDigest = validateDigest(input?.snapshotDigest) ?? digests.get(variantId) ?? null
     const existingCount = doc.marks.filter(item => item.kind === kind).length
@@ -127,7 +147,7 @@ export async function addVariantMark(canvasDir, variantId, input) {
     const now = new Date().toISOString()
     const mark = {
       id: randomUUID(), callsign, spokenRef, source, kind,
-      ...(shape ? { shape } : {}), ...(reaction ? { reaction } : {}), rect,
+      ...(shape ? { shape } : {}), ...(intent ? { intent } : {}), ...(reaction ? { reaction } : {}), rect,
       ...(points ? { points } : {}), snapshotDigest,
       ...(label ? { label } : {}), ...(note ? { note } : {}), createdAt: now,
     }
@@ -136,7 +156,7 @@ export async function addVariantMark(canvasDir, variantId, input) {
     if (source === 'user') {
       await appendTrailEvent(canvasDir, {
         eventId: randomUUID(), at: now, action: 'add', variantId, variantLabel: entry.label, section: entry.section,
-        markId: mark.id, callsign, spokenRef, ...(shape ? { shape } : {}), reaction: mark.reaction ?? null,
+        markId: mark.id, callsign, spokenRef, ...(shape ? { shape } : {}), ...(intent ? { intent } : {}), reaction: mark.reaction ?? null,
         rect: mark.rect, ...(points ? { points } : {}), ...(label ? { label } : {}), ...(note ? { note } : {}),
       })
     }
@@ -205,7 +225,8 @@ export async function setVariantDisposition(canvasDir, variantId, disposition) {
     if (clean !== null && !VALID_DISPOSITIONS.has(clean)) {
       throw Error(`Expected disposition to be one of: ${[...VALID_DISPOSITIONS].join(', ')}, or null.`)
     }
-    const { storeDir, entry } = await requireScreenStore(canvasDir, variantId)
+    const { kind, storeDir, entry } = await requireScreenStore(canvasDir, variantId)
+    if (kind === 'screen') throw Error('Official screens have no verdict; set a disposition on a variant.')
     const doc = await readMarksFile(storeDir)
     const next = { ...doc, revision: doc.revision + 1, disposition: clean }
     await saveMarksFile(storeDir, next)

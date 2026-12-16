@@ -9,6 +9,12 @@ import { launchBrowser } from '../../scripts/flow/browser-launch.mjs'
 process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const exec = promisify(execFile)
+// Layers opens on a folded flow overview: drill into the flow that holds a row before clicking it.
+async function openLayerFlow(page, flowKey) {
+  const flow = page.locator('[aria-roledescription="flow"][data-outline-key="flow:' + flowKey + '"]')
+  if (await flow.getAttribute('aria-expanded') !== 'true') await flow.locator(':scope > .workspace-layer-line .workspace-layer-caret').click()
+}
+
 test('slot-in HTTP app opens two Canvas screens and a menu, shares edits across restart, and isolates port reuse', { timeout: 120000 }, async t => {
   const { root, origin, target, env, create, open } = await fixture(t)
   const { repo, app } = await create('first')
@@ -57,7 +63,10 @@ test('slot-in HTTP app opens two Canvas screens and a menu, shares edits across 
   await page.locator('body[data-workspace-ready]').waitFor()
   await page.getByRole('button', { name: 'Open Inspector', exact: true }).click()
   const frame = page.frameLocator('#app-preview')
-  const focus = id => page.locator('[data-outline-key="frame:' + id + '"] > .workspace-layer-line').click()
+  const focus = async id => {
+    await openLayerFlow(page, id === 'checkout' ? '/checkout' : '/')
+    await page.locator('[data-outline-key="frame:' + id + '"] > .workspace-layer-line').click()
+  }
   await focus('checkout')
   await frame.getByRole('heading', { name: 'Checkout' }).waitFor()
   await focus('menu')

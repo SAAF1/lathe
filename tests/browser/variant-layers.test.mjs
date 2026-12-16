@@ -144,7 +144,8 @@ test('the outside flow menu previews a folded frame and restores the deep varian
     await layers.getByRole('button', { name: 'Collapse skipped ancestors' }).click()
     const pane = layers.locator('.li-variables-layers')
     const section = layers.locator('[aria-roledescription="flow"][aria-label="Flow 13"]')
-    await section.locator(':scope > .workspace-layer-line .workspace-layer-caret').click()
+    // Only the selection's flow is drilled into; Flow 13 starts folded in the outer flow list.
+    assert.equal(await section.getAttribute('aria-expanded'), 'false')
     await pane.evaluate(node => { node.scrollTop = 0 })
     const trigger = layers.getByRole('button', { name: 'Show flows' })
     const clip = await viewer.boundingBox()
@@ -167,17 +168,18 @@ test('the outside flow menu previews a folded frame and restores the deep varian
       await pane.evaluate(node => { node.scrollTop = 0 })
       await screen.hover()
       assert.equal(await section.getAttribute('aria-expanded'), 'true')
-      assert.ok(await pane.evaluate(node => node.scrollTop > 0))
       const hovered = layers.locator('[data-outline-key="frame:child-13"][data-hovered] > .workspace-layer-line')
       await hovered.waitFor()
+      // The preview drills into Flow 13 and scrolls only the area that holds its screen.
       assert.ok(await hovered.evaluate(row => {
-        const view = row.closest('.li-variables-layers')
+        const view = row.closest('.workspace-layer-scroller')
         const bounds = view.getBoundingClientRect()
         const box = row.getBoundingClientRect()
         const centered = Math.abs(bounds.y + bounds.height / 2 - box.y - box.height / 2) < 2
         return centered || Math.abs(view.scrollTop - (view.scrollHeight - view.clientHeight)) < 1
       }))
-      assert.equal(await selected.count(), 1)
+      // The previewed flow takes the middle area until the menu closes; the selection returns then.
+      assert.equal(await selected.count(), 0)
     }
     await open()
     await page.mouse.move(clip.x + clip.width + 245, clip.y + 50)

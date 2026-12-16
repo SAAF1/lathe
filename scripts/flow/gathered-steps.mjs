@@ -2,7 +2,7 @@
 // built preview. They reuse the map's own photos and open the one live app.
 // Guardrail: see docs/decisions/gathered-live-screens.md
 import { createHash } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 const photoName = /^frame-\d+(?:-thumb|-(?:desktop|tablet|phone)(?:-hug)?(?:-2x)?)?\.(?:webp|png)$/
@@ -20,13 +20,25 @@ export function gatherRefusal(frame, map) {
   if (frame.kind === 'component-matrix') return 'is a component matrix'
 }
 
-function stamp(path) {
-  const info = statSync(path, { bigint: true, throwIfNoEntry: false })
-  return info ? [info.ino, info.size, info.mtimeNs].join(':') : ''
+// Fingerprint a photo by its bytes so a copied canvas or a rewritten-but-equal
+// file keeps its marks fresh. Cached per path until the size or mtime changes.
+const contentHashes = new Map()
+function contentHash(path) {
+  const info = statSync(path, { throwIfNoEntry: false })
+  if (!info?.isFile()) return ''
+  const key = info.size + ':' + info.mtimeMs
+  const cached = contentHashes.get(path)
+  if (cached?.key === key) return cached.hash
+  let hash = ''
+  try { hash = createHash('sha256').update(readFileSync(path)).digest('hex') } catch { return '' }
+  if (contentHashes.size > 2000) contentHashes.clear()
+  contentHashes.set(path, { key, hash })
+  return hash
 }
 
 // The desktop photo tiers the Canvas shows for this screen (see render-frames
-// assignFiles). `rev` changes when a recapture rewrites any of those files.
+// assignFiles). `rev` hashes the bytes of the present desktop tiers (by tier,
+// not path or mtime), so copying unchanged files keeps marks fresh.
 export function gatheredPhoto(directory, map, previews, id) {
   const frame = map?.frames?.find(item => item.id === id)
   if (!frame) return null
@@ -37,9 +49,9 @@ export function gatheredPhoto(directory, map, previews, id) {
   const file = still ? thumb || image : thumb || fixed || image
   const midFile = thumb ? (still ? image : fixed || image) : undefined
   const sharpFile = still ? undefined : safe(saved?.sharp)
-  const names = [file, midFile, sharpFile].filter(Boolean)
-  const rev = names.length
-    ? createHash('sha256').update(names.map(name => name + '=' + stamp(join(directory, name))).join('|')).digest('hex')
+  const tiers = [['file', file], ['mid', midFile], ['sharp', sharpFile]].filter(([, name]) => name)
+  const rev = tiers.length
+    ? createHash('sha256').update(tiers.map(([tier, name]) => tier + '=' + contentHash(join(directory, name))).join('|')).digest('hex')
     : undefined
   const { width, height } = map.viewport ?? {}
   return {

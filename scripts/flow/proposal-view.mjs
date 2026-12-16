@@ -548,7 +548,8 @@ function previewFrame(map, anchor, label, name, url, gap, variant, inspect, defi
     variant, label, open, paintSurface,
     get canRelease() {
       return Boolean(picture) && !app.isConnected && !wrapper.contains(document.activeElement) &&
-        !wrapper.hasAttribute('data-paint-selected') && !paintSurface.savedGeometry
+        !wrapper.hasAttribute('data-paint-selected') && !paintSurface.savedGeometry &&
+        !wrapper.querySelector('.vr-comment-box, .vr-text-input, .vr-comment-draft')
     },
     get needsLivePreview() { return needsLivePreview },
     showLivePreview: mountLive,

@@ -151,6 +151,13 @@ html[data-reloading-canvas] #app-preview { visibility: hidden; position: absolut
   content: attr(data-opening-frame); color: var(--li-text); font-weight: 600;
 }
 body[data-expanded] #app-preview { position: absolute; top: 0; left: 0; transform-origin: top left; }
+body[data-expanded] #live-step-marks { position: absolute; top: 0; left: 0; transform-origin: top left; pointer-events: none; z-index: 1; }
+body:not([data-expanded]) #live-step-marks,
+#live-step-marks:not([data-live-variant]),
+body[data-variant-focus]:not([data-live-step], [data-focus-live-source]) #live-step-marks,
+body[data-expanded]:not([data-live-step], :has(#map .flow-frame.active)) #live-step-marks { display: none; }
+/* Official-screen comment marks sit at their card's photo on the canvas. */
+.screen-mark-anchor { position: absolute; pointer-events: none; }
 body[data-expanded]:not([data-live-step], :has(#map .flow-frame.active)) #app-preview { visibility: hidden; pointer-events: none; }
 /* At overview scale the map can span tens of thousands of source pixels.
    Let the browser rasterize its thumbnails at the displayed size. */
@@ -159,6 +166,10 @@ body[data-expanded] #app-preview[data-frame-selected] { outline: 3px solid #2563
 .flow-candidate { position: absolute; visibility: hidden; pointer-events: none; border: 0; }
 #map { position: absolute; transform-origin: top left; }
 .flow-heading { position:absolute; left:0; margin:0; white-space:nowrap; font:600 48px/1.15 system-ui; }
+.flow-origin { margin-left: 28px; padding: 6px 22px; vertical-align: 10px; border: 2px solid var(--li-border, #d5d8d1); border-radius: 999px; background: var(--li-surface, white); color: #4b5563; font: 500 26px/1.2 system-ui; cursor: pointer; }
+.flow-origin:hover { border-color: #2563c9; color: #2563c9; }
+.flow-origin:focus-visible { outline: 3px solid #2563c9; outline-offset: 3px; }
+body[data-variant-focus] .flow-origin { display: none; }
 .flow-frame { grid-template-rows: 33px auto; align-content: start; cursor: pointer; position: absolute; display: grid; gap: 12px; padding: 0; background: none; border: 0; text-align: left; font: 500 27px system-ui; color: inherit; }
 .flow-frame.single-screen { display:block; }
 .flow-frame img { width: 100%; display: block; object-fit: cover; object-position: top left; border-radius: 5px; outline: 2px solid var(--li-border, #d5d8d1); background: var(--li-surface, white); }
@@ -291,7 +302,7 @@ svg.connections { position: absolute; overflow: visible; pointer-events: none; }
 .notice-action:hover { background: #1d4ed8; }
 #workspace-sidebar { position: fixed; z-index: 3; inset: 0 auto 0 0; width: var(--workspace-sidebar-width); }
 body[data-sidebar-open] #viewport { margin-left: var(--workspace-sidebar-width); }
-body[data-variant-review] :is(#map, #app-preview, #canvas-sketch) { visibility: hidden; opacity: 0; }
+body[data-variant-review] :is(#map, #app-preview, #live-step-marks, #canvas-sketch) { visibility: hidden; opacity: 0; }
 body[data-variant-review] :is(#sketch-toolbar, #zoom, #zoom-control, #notice, #frame-view-toggle, #frame-view-menu) { display: none; }
 body[data-variant-review] #workspace-toolbar { z-index: 2; }
 #design-system-sheet { position: relative; z-index: 1; grid-area: 1 / 1; min-width: 0; min-height: 0; }
@@ -300,10 +311,11 @@ body:not([data-sidebar-open]) #design-system-sheet { --ds-toolbar-start: calc(va
   --ds-toolbar-end: calc(var(--workspace-toolbar-width, 94px) + 8px);
 }
 body[data-design-system-sheet] #workspace-toolbar { z-index: 2; }
-body[data-design-system-sheet] :is(#map, #app-preview, #canvas-sketch) { visibility: hidden; opacity: 0; pointer-events: none; }
+body[data-design-system-sheet] :is(#map, #app-preview, #live-step-marks, #canvas-sketch) { visibility: hidden; opacity: 0; pointer-events: none; }
 body[data-design-system-sheet] #app-preview { grid-area: 1 / 1; }
 body[data-design-system-sheet] :is(#variant-review, .vr-lens-pill, .variant-focus-bar, #sketch-toolbar, #zoom, #notice, .vr-feedback-rail) { display: none; }
-body[data-variant-focus]:not([data-live-step]) #app-preview,
+/* A filter keeps its source screens (data-focus-root) and their marks; the live app stays only over one of them. */
+body[data-variant-focus]:not([data-live-step], [data-focus-live-source]) #app-preview,
 body[data-variant-focus] #map .section-disclosure,
 body[data-variant-focus] #map > :not([data-focus-root], .variant-overview) { display: none; }
 .variant-focus-bar {
@@ -530,3 +542,51 @@ body[data-variant-focus] #map h2 .variant-section-focus { display: none; }
   background-size: 1600% 1600%;
   background-position: var(--overview-x) var(--overview-y);
 }
+
+/* One quiet plain-English line under a top-level section title. Layout reserves its height. */
+.variant-section-summary {
+  position: absolute; top: 28px; left: 40px; right: 40px; max-width: 60ch; margin: 0;
+  color: #5b6270; font: 400 24px/1.45 system-ui; overflow-wrap: anywhere; pointer-events: none;
+}
+@media (prefers-color-scheme: dark) {
+  .variant-section-summary { color: #a9afba; }
+}
+
+/* Exploration pill: one quiet `N versions` tag above the top-right of a screen that has
+   explorations, counter-scaled so it reads the same at every zoom. */
+.screen-explorations { position: absolute; top: 0; left: 0; z-index: 2; --map-scale: 1; }
+.screen-explorations[data-tiny],
+#viewport[data-sketch-tool] .screen-explorations { pointer-events: none; }
+.screen-explorations[data-tiny] .se-pill { visibility: hidden; }
+.se-anchor { position: absolute; width: 0; height: 0; }
+.se-pill {
+  position: absolute; right: 0; bottom: 0; transform-origin: bottom right;
+  transform: scale(calc(1 / var(--map-scale))) translateY(-8px);
+  padding: 3px 9px; border: 1px solid var(--li-border); border-radius: 999px;
+  background: var(--li-surface); color: var(--li-muted); font: 500 11px/16px var(--li-font, system-ui);
+  white-space: nowrap; cursor: pointer;
+}
+.se-pill:hover, .se-pill[aria-expanded="true"] { color: var(--li-text); border-color: color-mix(in srgb, var(--li-text) 22%, transparent); }
+.se-pill:focus-visible { outline: 2px solid #2563c9; outline-offset: 2px; }
+.exploration-popover {
+  position: fixed; z-index: 40; width: 232px; padding: 4px;
+  border: 1px solid var(--li-border); border-radius: 10px; background: var(--li-surface);
+  box-shadow: 0 8px 28px var(--li-shadow); color: var(--li-text); font: 12px/16px var(--li-font, system-ui);
+}
+.exploration-popover[hidden] { display: none; }
+.ep-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 2px 2px 8px; }
+.ep-label { color: var(--li-muted); font-size: 11px; }
+.ep-filter {
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 6px; background: none; color: var(--li-muted); cursor: pointer;
+}
+.ep-filter svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
+.ep-list { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
+.ep-row {
+  display: flex; align-items: baseline; gap: 12px; width: 100%; padding: 6px 8px;
+  border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.ep-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ep-time { flex: none; color: var(--li-muted); font-variant-numeric: tabular-nums; }
+.ep-filter:hover, .ep-row:hover { background: var(--li-field); color: var(--li-text); }
+:is(.ep-filter, .ep-row):focus-visible { outline: 2px solid #2563c9; outline-offset: -2px; }

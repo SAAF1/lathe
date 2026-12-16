@@ -62,7 +62,7 @@ export async function createHarness(options = {}) {
           response.writeHead(200, { 'content-type': 'application/json' })
           response.end(JSON.stringify({ origin, viewport: { width: 1100, height: 1356 },
             frames: options.flowFrames ?? [{ id: 'first', route: '/', label: 'Fixture', steps: [], checkpoint: [], image: 'frame-1.png' }],
-            connections: [], activity: options.flowActivity, designSystem: Boolean(options.designSystemApi), variantGroupsPerRow: options.flowVariantGroupsPerRow,
+            connections: options.flowConnections ?? [], activity: options.flowActivity, designSystem: Boolean(options.designSystemApi), variantGroupsPerRow: options.flowVariantGroupsPerRow,
             syntheticData: options.flowSyntheticData === true,
             variants: options.flowVariants?.map(variant => ({ origin: variantOrigin, ...variant })) }))
           return

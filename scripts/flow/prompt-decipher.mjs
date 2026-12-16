@@ -58,7 +58,7 @@ async function gatherPromptContext(canvasDir, state, verbatimPrompt, promptTimeM
     const ts = Date.parse(event.at ?? '')
     return Number.isFinite(ts) && ts <= promptTimeMs + CLOCK_SKEW_MS && promptTimeMs - ts <= maxGestureAgeMs
   })
-  const targetIndex = await loadCanvasTargetIndex(canvasDir)
+  const targetIndex = await loadCanvasTargetIndex(canvasDir, { gestureIds: unread.map(event => event.variantId) })
   return { unread, targetIndex, mentioned: mentionedMarks(verbatimPrompt, targetIndex) }
 }
 

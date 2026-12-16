@@ -8,6 +8,7 @@ import { clickTrigger, observePage, routeTopology } from './discover.mjs'
 import { captureContext, captureGuard, unmockedApis } from './capture-context.mjs'
 import { coverageLedger } from './coverage-ledger.mjs'
 import { capturePreviews, encodeWebpSizes } from './capture-previews.mjs'
+import { collectPagePositions, savePositions } from './capture-positions.mjs'
 import { claimFrameId, frameKey, sha256, stableFrameId } from './frame-id.mjs'
 import { atomicWrite } from './json-merge.mjs'
 import { validateMap, validateRoute } from './map-validate.mjs'
@@ -235,15 +236,18 @@ async function writeFrameImages(id, png) {
 }
 
 async function capture(page, route, label, steps = [], checkpoint = [], heading, extra = {}) {
-  const { png: shot, writeCount, ...fields } = extra
+  const { png: shot, writeCount, measured: preMeasured, ...fields } = extra
   const cleanSteps = steps.map(step => ({ ...step }))
   const key = frameKey({ scenario: fields.scenario, route, steps: cleanSteps, theme: fields.theme, state: fields.edgeState, startRoute: fields.startRoute })
   // A retried probe (after a tab crash) reuses the screen it already captured.
   const existing = frames.find(frame => frame.frameKey === key)
   if (existing) return existing
   const png = shot ?? await timed('screenshot', () => page.screenshot({ animations: 'disabled', timeout: 5000 }))
+  // Positions are measured right with the screenshot so delayed settles cannot drift from the photo.
+  const measured = preMeasured !== undefined ? preMeasured : (page ? await collectPagePositions(page) : null)
   const id = claimFrameId(key, takenIds)
   const files = await timed('screenshot', () => writeFrameImages(id, png))
+  await savePositions(output, id, { photo: files.image, photoHash: files.imageHash, measured }).catch(() => {})
   if (!cleanSteps.length && !fields.theme && !fields.edgeState && !fields.scenario) baseShots.set(id, sha256(png))
   // Every frame says whether replaying it sends changes; a recipe brings its own verified count.
   const writes = writeFields(writeCount ?? fields.recipe?.nonGetRequests ?? 0)
@@ -439,8 +443,9 @@ async function observeInteraction(page, { route, steps, parentId, seenStates, de
       }
       try {
         const png = await timed('screenshot', () => page.screenshot({ animations: 'disabled', timeout: 5000 }))
+        const measured = await collectPagePositions(page)
         const writeCount = inheritedWrites || await writes.settled(clickedAt)
-        capturedFrame = await capture(page, route, trigger.label, steps, additions, undefined, { png, writeCount })
+        capturedFrame = await capture(page, route, trigger.label, steps, additions, undefined, { png, writeCount, measured })
       } catch (error) {
         if (identity) openedStates.release(identity, route)
         throw error

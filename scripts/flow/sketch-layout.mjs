@@ -117,5 +117,7 @@ export function connectSketchLayout(layer, objects, getCamera) {
     const index = children.indexOf(item.record.id)
     return { earlier: index > 0, later: index < children.length - 1 }
   }
-  return { parent, mount, release, reorder, unlink, actions, readCanvasPosition }
+  // Session Undo rebuilds every saved object, so it drops all memberships before mounting again.
+  const reset = () => parents.clear()
+  return { parent, mount, release, reorder, unlink, actions, readCanvasPosition, reset }
 }

@@ -27,7 +27,7 @@ async function writeJsonAtomic(path, value) {
   await rename(path + '.tmp', path)
 }
 
-function innerStateReady(id) {
+export function innerStateReady(id) {
   const panel = document.querySelector('#localhost-inspector')?.shadowRoot
   const selected = name => panel?.querySelector('#' + name + '-tab')?.getAttribute('aria-selected') === 'true'
   const inspectorOpen = Boolean(document.querySelector('#workspace-sidebar:not([hidden])')?.getClientRects().length)
@@ -79,7 +79,7 @@ export async function captureWorkbenchPreviews({ origin, canvas, signal, flowPat
         await pause(450)
         // serve.mjs serves frame-<digits>-desktop.webp with ETag caching.
         const fixed = 'frame-' + (index + 1) + '-desktop.webp'
-        const sharp = await capture(page, encoder, canvas, fixed)
+        const sharp = await capture(page, encoder, canvas, fixed, undefined, undefined, { positionsId: frame.id, includeChrome: true })
         frame.image = fixed
         frame.status = 'captured'
         previews[frame.id] = { desktop: { fixed, ...(sharp ? { sharp } : {}) } }

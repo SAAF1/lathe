@@ -7,9 +7,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { resolveClaudeBinary } from '../../source-apply-worker.mjs'
 import { listVariantContexts } from './context-docs.mjs'
+import { resolveScreenStore, SCREEN_PREFIX } from './official-screen-marks.mjs'
 import { parseDecipherJson } from './prompt-decipher-format.mjs'
 import { claudeHookStatus } from './prompt-dropbox.mjs'
-import { readVariantMarks } from './variant-marks.mjs'
+import { listScreenFeedback, readVariantMarks } from './variant-marks.mjs'
 
 const STATE_FILE = 'voice-capture-state.json'
 const TRANSCRIPTS_DIR = 'voice-transcripts'
@@ -78,9 +79,11 @@ export async function listVoiceTranscripts(canvasDir, { limit = 20 } = {}) {
   return records
 }
 
-export async function loadCanvasTargetIndex(canvasDir) {
-  const [contexts, rawSketches] = await Promise.all([
+// `gestureIds` adds official screens a gesture touched before any feedback was saved on them.
+export async function loadCanvasTargetIndex(canvasDir, { gestureIds = [] } = {}) {
+  const [contexts, screens, rawSketches] = await Promise.all([
     listVariantContexts(canvasDir).catch(() => ({ items: [] })),
+    listScreenFeedback(canvasDir).catch(() => []),
     readFile(join(canvasDir, 'sketches.json'), 'utf8').catch(() => null),
   ])
   const variants = new Map()
@@ -90,6 +93,19 @@ export async function loadCanvasTargetIndex(canvasDir) {
     variants.set(item.id, { id: item.id, label: item.label, section: item.section })
     const doc = await readVariantMarks(canvasDir, item.id).catch(() => null)
     marksByVariant.set(item.id, { marks: doc?.marks ?? [], comments: doc?.comments ?? [] })
+  }
+  // Official mapped screens are targets too, named by label and route.
+  for (const screen of screens) {
+    variants.set(screen.id, { id: screen.id, label: screen.label, section: null, route: screen.route, official: true,
+      ...(screen.detached && { detached: true }) })
+    marksByVariant.set(screen.id, { marks: screen.marks ?? [], comments: screen.comments ?? [] })
+  }
+  for (const id of new Set(gestureIds)) {
+    if (variants.has(id) || typeof id !== 'string' || !id.startsWith(SCREEN_PREFIX)) continue
+    const store = await resolveScreenStore(canvasDir, id).catch(() => null)
+    if (!store) continue
+    variants.set(id, { id, label: store.entry.label, section: null, route: store.entry.route, official: true })
+    marksByVariant.set(id, { marks: [], comments: [] })
   }
   const sketches = new Map()
   if (rawSketches) {

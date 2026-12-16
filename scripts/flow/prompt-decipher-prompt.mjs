@@ -93,6 +93,8 @@ export function screenCatalog(targetIndex, gestures, mentioned = []) {
       variantId: variant.id,
       label: variant.label,
       ...(variant.section && { section: variant.section }),
+      ...(variant.official && { official: true, route: variant.route }),
+      ...(variant.detached && { detached: true }),
       marks: entry.marks.map(m => {
         const existing = (entry.comments ?? []).filter(c => c.markId === m.id).slice(-3).map(c => String(c.body).slice(0, 160))
         return {

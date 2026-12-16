@@ -16,7 +16,7 @@ export const gatheredStatus = {
 }
 
 function photoSource(photo) {
-  const name = [photo?.midFile, photo?.file].find(file => photoName.test(file ?? ''))
+  const name = [photo?.sharpFile, photo?.midFile, photo?.file].find(file => photoName.test(file ?? ''))
   return name && './' + name + (photo.rev ? '?v=' + encodeURIComponent(photo.rev) : '')
 }
 

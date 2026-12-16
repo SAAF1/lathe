@@ -4,6 +4,7 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { launchBrowser } from './browser-launch.mjs'
 import { captureContext } from './capture-context.mjs'
+import { collectPagePositions, savePositions } from './capture-positions.mjs'
 import { createPhotoCapture } from './component-photos.mjs'
 import { clickTrigger, findTrigger } from './discover.mjs'
 import { contentOverflow, framePresets, growToContents } from './frame-view.mjs'
@@ -43,13 +44,11 @@ export async function encodeWebpSizes(encoder, png, sizes) {
     const image = new Image()
     image.src = 'data:image/png;base64,' + base64
     await image.decode()
-    const canvas = document.createElement('canvas')
-    const ctx = canvas.getContext('2d')
+    const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')
     return sizes.map(({ maxWidth, quality }) => {
       const width = Math.min(maxWidth, image.naturalWidth || maxWidth)
       const height = Math.max(1, Math.round((image.naturalHeight || width) * width / Math.max(1, image.naturalWidth || width)))
-      canvas.width = width
-      canvas.height = height
+      Object.assign(canvas, { width, height })
       ctx.imageSmoothingQuality = 'high'
       ctx.drawImage(image, 0, 0, width, height)
       return canvas.toDataURL('image/webp', quality).split(',')[1]
@@ -63,20 +62,19 @@ export async function encodeThumb(encoder, png, path, maxWidth = 640) {
   await rename(path + '.tmp', path)
 }
 
-export async function capture(page, encoder, output, file, overviewWidth, thumbFile) {
+export async function capture(page, encoder, output, file, overviewWidth, thumbFile, { positionsId, includeChrome = false } = {}) {
   await page.evaluate(settleVisuals)
   const { width, height } = page.viewportSize()
   const sharp = width * height * 4 <= 8_000_000
   const png = await page.screenshot({ animations: 'disabled', scale: sharp ? 'device' : 'css', timeout: 5000 })
+  const measured = positionsId && await collectPagePositions(page, { includeChrome }) // positions/<id>.json, measured at this moment
   const images = await encoder.evaluate(async ({ base64, width, height, sharp }) => {
     const image = new Image()
     image.src = 'data:image/png;base64,' + base64
     await image.decode()
-    const canvas = document.createElement('canvas')
-    const context = canvas.getContext('2d')
+    const canvas = document.createElement('canvas'), context = canvas.getContext('2d')
     const encode = (width, height) => {
-      canvas.width = width
-      canvas.height = height
+      Object.assign(canvas, { width, height })
       context.imageSmoothingQuality = 'high'
       context.drawImage(image, 0, 0, width, height)
       return canvas.toDataURL('image/webp', .94).split(',')[1]
@@ -91,6 +89,7 @@ export async function capture(page, encoder, output, file, overviewWidth, thumbF
     await writeFile(path + '.tmp', Buffer.from(encoded, 'base64'))
     await rename(path + '.tmp', path)
   }
+  if (positionsId) await savePositions(output, positionsId, { photo: file, photoBytes: Buffer.from(images[0], 'base64'), measured }).catch(() => {})
   if (thumbFile) await encodeThumb(encoder, png, join(output, thumbFile))
   return sharp ? sharpFile : undefined
 }
@@ -228,7 +227,7 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
             const prefix = frame.id + '-' + preset
             const fixed = prefix + '.webp'
             const thumbFile = preset === 'desktop' && typeof frame.thumb === 'string' && /^frame-\d+-thumb\.webp$/.test(frame.thumb) ? frame.thumb : undefined
-            const sharp = await capture(page, encoder, output, fixed, undefined, thumbFile)
+            const sharp = await capture(page, encoder, output, fixed, undefined, thumbFile, preset === 'desktop' ? { positionsId: frame.id } : {})
             const variants = (previews[frame.id] ??= {})
             variants[preset] = { fixed, sharp }
             stage = 'hug'
@@ -276,7 +275,7 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
         gaps.push(...await captureRecipePreviews(recipeContext, origin, recipes, desktop[1], async (page, encoder, frame) => {
           const thumbFile = typeof frame.thumb === 'string' && /^frame-\d+-thumb\.webp$/.test(frame.thumb) ? frame.thumb : undefined
           const fixed = frame.id + '-desktop.webp'
-          ;(previews[frame.id] ??= {}).desktop = { fixed, sharp: await capture(page, encoder, output, fixed, undefined, thumbFile) }
+          ;(previews[frame.id] ??= {}).desktop = { fixed, sharp: await capture(page, encoder, output, fixed, undefined, thumbFile, { positionsId: frame.id }) }
           dirty.add(frame.id)
         }))
       } finally { await recipeContext.close().catch(() => {}) }

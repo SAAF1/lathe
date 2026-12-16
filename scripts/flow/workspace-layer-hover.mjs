@@ -26,7 +26,7 @@ export function createLayerHover({ getMount, getOutline, paint, revealLabel }) {
     if (!mount || target === next) return
     marked?.removeAttribute('data-hovered')
     marked = null
-    if (!target && next) savedScroll = [mount.scrollLeft, mount.scrollTop]
+    if (!target && next) savedScroll = layerScrollState(mount)
     target = next
     hoverDoc = next?.ownerDocument
     path = new Set()
@@ -41,6 +41,8 @@ export function createLayerHover({ getMount, getOutline, paint, revealLabel }) {
       for (const item of outline?.items || []) {
         if (item.children?.some(child => child.key === key)) path.add(item.key)
       }
+      // A layer inside a folded flow temporarily opens that flow; a hovered flow row stays folded.
+      if (outline?.flows?.length > 1 && outline.flowKey != null && !key.startsWith('flow:')) path.add('flow:' + outline.flowKey)
     }
     // Pointer movement between visible siblings only updates the two row styles.
     if ((next && !records.has(next)) || [...temporary].some(item => !path.has(item))) paint()
@@ -48,9 +50,10 @@ export function createLayerHover({ getMount, getOutline, paint, revealLabel }) {
     if (row) {
       marked = row.item
       marked.setAttribute('data-hovered', '')
-      revealLabel(row.text)
+      // Marking a hovered flow row never scrolls the outer flow lists.
+      if (typeof next !== 'string' || !next.startsWith('flow:')) revealLabel(row.text)
     } else if (!next && savedScroll) {
-      mount.scrollTo({ left: savedScroll[0], top: savedScroll[1], behavior: 'instant' })
+      restoreLayerScroll(savedScroll)
       savedScroll = null
     }
   }
@@ -78,9 +81,19 @@ export function createLayerHover({ getMount, getOutline, paint, revealLabel }) {
   }
 }
 
-export function revealLayerLabel(mount, label, center = false) {
-  // Scroll only the Layers viewport. Focusing a treeitem or scrolling its full
+// Layers may scroll as one viewport or, inside a drilled-in flow, as three scrollers.
+export function layerScrollState(mount) {
+  return [mount, ...mount.querySelectorAll('.workspace-layer-scroller')].map(view => [view, view.scrollLeft, view.scrollTop])
+}
+
+export function restoreLayerScroll(state) {
+  for (const [view, left, top] of state) if (view.isConnected) view.scrollTo({ left, top, behavior: 'instant' })
+}
+
+export function revealLayerLabel(root, label, center = false) {
+  // Scroll only the Layers viewport that holds the row. Focusing a treeitem or scrolling its full
   // width can move the canvas or leave the text out of sight in a deep tree.
+  const mount = label?.closest('.workspace-layer-scroller') ?? root
   if (!label || !mount.clientWidth || !mount.clientHeight) return
   const viewport = mount.getBoundingClientRect()
   const box = label.getBoundingClientRect()

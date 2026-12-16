@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { canvasActivity, recordResponse } from './canvas-activity.mjs'
 import { validateMap, validateRoute } from './map-validate.mjs'
-import { runContextCli } from './context-cli.mjs'
+import { runContextCli, runFindCli } from './context-cli.mjs'
 import { resolveManifestContext, stageVariantContext, validateContextInput } from './context-docs.mjs'
 import { isGatheredFlow } from './gathered-steps.mjs'
 import { canvasVariants, invalidateCanvasCatalog } from './canvas-catalog.mjs'
@@ -68,6 +68,11 @@ async function initCanvas(directory, map, project) {
       if (name !== 'map.json' && captureFile.test(name)) await cp(join(root, name), join(stage, name))
     }
     await copyComponentPhotos(root, stage)
+    await cp(join(root, 'positions'), join(stage, 'positions'), { recursive: true }).catch(error => { if (error.code !== 'ENOENT') throw error })
+    const frameIds = new Set(parsed.frames.map(frame => frame.id))
+    for (const name of await readdir(join(stage, 'positions')).catch(() => [])) {
+      if (!name.endsWith('.json') || !frameIds.has(name.slice(0, -5))) await rm(join(stage, 'positions', name), { force: true })
+    }
     await writeFile(join(stage, 'map.json'), JSON.stringify(parsed, null, 2))
     await mkdir(join(stage, 'variants'))
     await writeFile(join(stage, marker), JSON.stringify({ version: 1 }))
@@ -216,8 +221,13 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   else if (command === 'gather' && args.length === 4) {
     if (!(await canvasProject(args[0]))) throw Error('Expected an initialized canvas')
     const { gatherFlow } = await import('./canvas-gather.mjs')
-    console.log(JSON.stringify(await gatherFlow(...args), null, 2))
+    const gathered = await gatherFlow(...args)
+    console.log(JSON.stringify(gathered, null, 2))
     invalidateCanvasCatalog(args[0])
+    if (gathered.summary?.saved === false) {
+      console.error(gathered.summary.error)
+      process.exitCode = 1
+    }
   }
   else if (command === 'add-flow' && args[3] === '--from-source') {
     const build = args.at(-2) === '--build' ? JSON.parse(args.splice(-2)[1]) : undefined
@@ -238,13 +248,14 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       console.log(JSON.stringify(await fn(), null, 2))
     }
   }
-  else if (command === 'context' || command === 'section' || command === 'marks') {
+  else if (command === 'context' || command === 'section' || command === 'marks' || command === 'find') {
     const resolveDir = async target => {
       const directory = await canvasProject(target) ? target : await linkedCanvas(target) ?? target
       if (!(await canvasProject(directory))) throw Error('Supply an initialized canvas directory or an app bound to a canvas.')
       return directory
     }
-    console.log(JSON.stringify(await runContextCli(command, args, resolveDir), null, 2))
+    const result = command === 'find' ? await runFindCli(args, resolveDir) : await runContextCli(command, args, resolveDir)
+    console.log(JSON.stringify(result, null, 2))
   }
   else if (command === 'add') {
     const options = new Map()
@@ -261,5 +272,5 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       : undefined
     await add(...args.slice(0, 6), args[6], options.get('--section'), options.get('--note'), undefined, context)
   }
-  else throw Error('Usage: canvas.mjs activity CANVAS_OR_APP | respond CANVAS_OR_APP ID [ID ...] | hook install|uninstall|status|check | context|section|marks <subcommand> CANVAS_OR_APP ... | components PROJECT (--used-in SOURCE_FILE | --find COMPONENT_NAME) | export CANVAS ZIP BUILT_ORIGINAL [PORTABLE_INSPECTOR_STATE_JSON] | import ZIP NEW_CANVAS | init CANVAS MAP [APP_DIRECTORY] | refresh CANVAS NEW_MAP | bind CANVAS APP_DIRECTORY | attach-source CANVAS ID EDITABLE_SOURCE | gather CANVAS ID ANCHOR MANIFEST_JSON | add-flow CANVAS ID ANCHOR BUILT_PREVIEW MANIFEST_JSON [EDITABLE_SOURCE] | add CANVAS ID ANCHOR LABEL BUILT_PREVIEW ROUTE [EDITABLE_SOURCE] [--section NAME] [--note TEXT] [--context FILE] [--derived-from ID]')
+  else throw Error('Usage: canvas.mjs activity CANVAS_OR_APP | respond CANVAS_OR_APP ID [ID ...] | hook install|uninstall|status|check | context|section|marks <subcommand> CANVAS_OR_APP ... | find CANVAS_OR_APP [FRAME_ID] [--text TEXT] [--role ROLE] [--cls CLASS] [--region REGION] [--kind KIND] [--limit N] | components PROJECT (--used-in SOURCE_FILE | --find COMPONENT_NAME) | export CANVAS ZIP BUILT_ORIGINAL [PORTABLE_INSPECTOR_STATE_JSON] | import ZIP NEW_CANVAS | init CANVAS MAP [APP_DIRECTORY] | refresh CANVAS NEW_MAP | bind CANVAS APP_DIRECTORY | attach-source CANVAS ID EDITABLE_SOURCE | gather CANVAS ID ANCHOR MANIFEST_JSON | add-flow CANVAS ID ANCHOR BUILT_PREVIEW MANIFEST_JSON [EDITABLE_SOURCE] | add CANVAS ID ANCHOR LABEL BUILT_PREVIEW ROUTE [EDITABLE_SOURCE] [--section NAME] [--note TEXT] [--context FILE] [--derived-from ID]')
 }

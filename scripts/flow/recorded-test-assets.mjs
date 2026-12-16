@@ -5,7 +5,7 @@ import { serveWorkspaceAsset } from './workspace-assets.mjs'
 
 const suiteAssets = new Set(['journey-suite-view.mjs', 'journey-suite.css', 'workspace.css'])
 const journeyAssets = new Set(['recorded-journey.mjs', 'recorded-journey.css', 'workspace.css',
-  'render-frames.mjs', 'sharp-previews.mjs'])
+  'render-frames.mjs', 'flow-rows.mjs', 'sharp-previews.mjs'])
 const id = /^[0-9a-f]{64}$/
 const image = /^frame-[0-9a-f]{64}\.png$/
 

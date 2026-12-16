@@ -29,6 +29,12 @@ const frames = [
   { id: 'broken', route: '/', label: 'Broken', heading: 'Home', steps: [step('Nope')], checkpoint: [{ role: 'dialog', label: 'Nope' }] },
 ].map((frame, index) => ({ ...frame, checkpointVersion: 2, image: 'frame-' + (index + 1) + '-desktop.webp' }))
 
+// Layers opens on a folded flow overview: drill into the flow that holds a row before clicking it.
+async function openLayerFlow(page, flowKey) {
+  const flow = page.locator('[aria-roledescription="flow"][data-outline-key="flow:' + flowKey + '"]')
+  if (await flow.getAttribute('aria-expanded') !== 'true') await flow.locator(':scope > .workspace-layer-line .workspace-layer-caret').click()
+}
+
 async function prepareCanvas(browser, canvas) {
   await mkdir(join(canvas, 'variants'), { recursive: true })
   await writeFile(join(canvas, 'canvas-project.json'), '{"version":1}')
@@ -45,7 +51,12 @@ async function prepareCanvas(browser, canvas) {
     await canvasCli('gather', canvas, name, 'checkout', file)
   }
   await manifest('audit', ['home', 'menu', 'empty', 'broken'].map(key => ({ key, frameId: key })))
-  await manifest('second', [{ key: 'home', frameId: 'home', label: 'Home again' }])
+  await manifest('second', [{ key: 'home', frameId: 'home', label: 'Home again', marks: [{ rect: [0.05, 0.05, 0.4, 0.3], comment: 'Suggested: check this heading' }] }])
+  // That box was drawn on an older photo: it must stay visible and say so.
+  const marksFile = join(canvas, 'variants/second/steps/home/marks.json')
+  const marks = JSON.parse(await readFile(marksFile, 'utf8'))
+  marks.marks[0].snapshotDigest = '0'.repeat(64)
+  await writeFile(marksFile, JSON.stringify(marks))
   // A step whose screen was removed from the map by a later capture.
   const record = JSON.parse(await readFile(join(canvas, 'variants/audit/frame.json'), 'utf8'))
   record.steps.push({ key: 'ghost', label: 'Ghost', route: '/', sourceFrame: 'frame-404' })
@@ -99,6 +110,7 @@ async function core({ page, foreign, base, origin, canvas }) {
   }, px)
   const layer = async key => {
     const row = page.locator(`[data-outline-key="${key}"] > .workspace-layer-line`)
+    await openLayerFlow(page, key === 'frame:home' ? '/' : '/checkout')
     if (!await row.isVisible()) await page.locator('[data-outline-key^="section:"][aria-expanded="false"] > .workspace-layer-line').first().click()
     await row.click()
   }
@@ -274,7 +286,8 @@ test('gathered screens move the one live app on a Vite source canvas', { timeout
   const { page, foreign } = await openPage(t, browser, origin)
   await core({ page, foreign, base: origin + '/__inspector-flow/', origin, canvas })
 
-  // P2 #1: Clicking a mark chip in the Feedback panel exits live view so the mark is visible.
+  // Waking a gathered card keeps its highlight boxes visible above #app-preview,
+  // and clicking a Feedback chip or canvas mark keeps/wakes the live screen while syncing Feedback.
   await page.getByRole('radio', { name: 'Canvas' }).or(page.getByRole('button', { name: 'Canvas' })).first().click()
   await page.locator('body[data-variant-focus]:not([data-variant-review])').waitFor()
   const auditBox = await page.locator('[data-variant="audit~home"]').boundingBox()
@@ -288,16 +301,43 @@ test('gathered screens move the one live app on a Vite source canvas', { timeout
   await chip.waitFor()
   await page.locator('[data-variant="audit~home"] > button').click({ position: { x: 20, y: 20 } })
   await page.locator('[data-variant="audit~home"][data-live]').waitFor()
+  await page.locator('#live-step-marks[data-live-variant="audit~home"] .canvas-mark-host .variant-review-box').first().waitFor({ state: 'visible' })
   await chip.click()
-  await page.locator('body:not([data-live-step])').waitFor()
-  await page.locator('[data-variant="audit~home"] .canvas-mark-host .variant-review-box').first().waitFor({ state: 'visible' })
+  await page.locator('[data-variant="audit~home"][data-live]').waitFor()
+  await page.locator('#live-step-marks[data-live-variant="audit~home"] .canvas-mark-host .variant-review-box').first().waitFor({ state: 'visible' })
   await page.getByRole('button', { name: 'Exit section focus' }).or(page.locator('.variant-focus-bar button')).first().click()
   await page.locator('body:not([data-variant-focus])').waitFor()
+  const staleBox = page.locator('[data-variant="second~home"] .canvas-mark-host .variant-review-box[data-stale="true"]')
+  await staleBox.waitFor({ state: 'visible' })
+  assert.match(await staleBox.getAttribute('aria-label'), /Photo changed — check this mark/)
+  // Hovering/activating a stale box keeps dashed border while restoring white-on-blue tag contrast.
+  await settle(page)
+  const staleHoverTag = await page.evaluate(() => {
+    const node = document.querySelector('[data-variant="second~home"] .canvas-mark-host .variant-review-box[data-stale="true"]')
+    node.setAttribute('data-hover', 'true')
+    const tag = node.querySelector('.variant-review-mark-tag')
+    const result = {
+      connected: node.isConnected,
+      color: tag ? getComputedStyle(tag).color : null,
+      borderStyle: getComputedStyle(node).borderStyle,
+    }
+    node.removeAttribute('data-hover')
+    return result
+  })
+  assert.equal(staleHoverTag.color, 'rgb(255, 255, 255)')
+  assert.equal(staleHoverTag.borderStyle, 'dashed')
+  // Clicking a mark on another section switches Feedback to that section, highlights its comment, and wakes the live screen.
+  await page.locator('#zoom-preset').selectOption('fit')
+  await staleBox.click()
+  await page.locator('.vr-feedback-rail .vr-fb-msg[data-active="true"]', { hasText: 'Suggested: check this heading' }).waitFor({ state: 'visible' })
+  await page.locator('[data-variant="second~home"][data-live]').waitFor()
+  await page.locator('#live-step-marks[data-live-variant="second~home"] .canvas-mark-host .variant-review-box[data-stale="true"]').waitFor({ state: 'visible' })
 
   // P2 #3 rollback: when the map is in Phone mode and a fast-reuse open fails
   // while sitting on a gathered card, rollback restores the gathered card's desktop size.
   const openLayer = async key => {
     const row = page.locator(`#workspace-sidebar [data-outline-key="${key}"]`).first()
+    await openLayerFlow(page, key === 'frame:home' ? '/' : '/checkout')
     await row.waitFor()
     await row.click()
   }

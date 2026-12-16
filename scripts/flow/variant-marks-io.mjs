@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { appendFile, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { resolveVariantStore } from './context-docs.mjs'
 import { canvasVariants } from './canvas-catalog.mjs'
 import { gatheredPhoto } from './gathered-steps.mjs'
+import { resolveScreenStore, SCREENS_DIR, screenFrameId, screenTargetId } from './official-screen-marks.mjs'
 
 export const MARKS_FILE = 'marks.json'
 export const TRAIL_FILE = 'review-marks.jsonl'
@@ -17,10 +18,12 @@ export const MARKS_LIMITS = {
   maxFileBytes: 131072,
 }
 // The old writer could exceed the cap by one escaped comment plus its metadata.
-// Keep those threads readable so a deletion can bring them back under the write limit.
-const maxLegacyFileBytes = MARKS_LIMITS.maxFileBytes + 8 * 1024
+// Keep those threads readable so a deletion can bring them back under the write limit,
+// and allow refresh to stamp `detached` metadata without rejecting a full thread.
+export const MAX_LEGACY_FILE_BYTES = MARKS_LIMITS.maxFileBytes + 8 * 1024
 
-export const VALID_SHAPES = new Set(['box', 'arrow', 'line', 'text'])
+// `pin` is a Comment click: a point stored as a tiny rect. Guardrail: see docs/decisions/comment-vs-design-tools.md
+export const VALID_SHAPES = new Set(['box', 'arrow', 'line', 'text', 'pin'])
 export const VALID_EMOJI_REACTIONS = new Set(['up', 'down', 'heart'])
 export const VALID_REACTIONS = new Set(['up', 'down', 'heart', 'cut', 'focus', 'note'])
 export const VALID_DISPOSITIONS = new Set(['contender', 'chosen', 'ruled_out'])
@@ -40,7 +43,8 @@ export function withMarksLock(key, task) {
   return next
 }
 
-export async function readSnapshotDigests(canvasDir) {
+// `include` names one more target (such as a screen getting its first mark) to fingerprint.
+export async function readSnapshotDigests(canvasDir, { include } = {}) {
   const raw = await readFile(join(canvasDir, 'variant-previews.json'), 'utf8').catch(missing)
   const map = new Map()
   try {
@@ -49,20 +53,25 @@ export async function readSnapshotDigests(canvasDir) {
       if (digest) map.set(id, digest)
     }
   } catch { map.clear() }
-  await addGatheredDigests(canvasDir, map)
+  await addMapPhotoDigests(canvasDir, map, include)
   return map
 }
 
-// A gathered step shows its map screen's photo, so a recapture of that screen
-// makes the step's marks stale. Guardrail: see docs/decisions/gathered-live-screens.md
-async function addGatheredDigests(canvasDir, digests) {
-  const gathered = (await canvasVariants(canvasDir).catch(() => [])).filter(row => row.sourceFrame)
-  if (!gathered.length) return
+// A gathered step or an official screen shows a map screen's photo, so a recapture of
+// that screen makes its marks stale. Guardrail: see docs/decisions/gathered-live-screens.md
+async function addMapPhotoDigests(canvasDir, digests, include) {
+  const sources = new Map()
+  for (const row of await canvasVariants(canvasDir).catch(() => [])) if (row.sourceFrame) sources.set(row.id, row.sourceFrame)
+  const screens = await readdir(join(canvasDir, SCREENS_DIR)).catch(() => [])
+  for (const name of screens) sources.set(screenTargetId(name), name)
+  const included = include && screenFrameId(include)
+  if (included) sources.set(include, included)
+  if (!sources.size) return
   const readJson = name => readFile(join(canvasDir, name), 'utf8').then(JSON.parse).catch(() => null)
   const [map, previews] = await Promise.all([readJson('map.json'), readJson('previews.json')])
-  for (const row of gathered) {
-    const rev = gatheredPhoto(canvasDir, map, previews, row.sourceFrame)?.rev
-    if (rev) digests.set(row.id, rev)
+  for (const [id, frameId] of sources) {
+    const rev = gatheredPhoto(canvasDir, map, previews, frameId)?.rev
+    if (rev) digests.set(id, rev)
   }
 }
 
@@ -71,20 +80,22 @@ export async function readMarksFile(storeDir) {
   const info = await lstat(file).catch(missing)
   if (!info) return { version: 1, revision: 0, disposition: null, marks: [], comments: [] }
   if (info.isSymbolicLink() || !info.isFile()) throw Error('Expected marks.json to be a regular file.')
-  if (info.size > maxLegacyFileBytes) throw Error('Saved marks file exceeds size limit.')
+  if (info.size > MAX_LEGACY_FILE_BYTES) throw Error('Saved marks file exceeds size limit.')
   const parsed = JSON.parse(await readFile(file, 'utf8'))
   if (parsed?.version !== 1 || !Number.isSafeInteger(parsed.revision) || parsed.revision < 0 || !Array.isArray(parsed.marks)) {
     throw Error('Invalid saved marks.json document.')
   }
   const disposition = parsed.disposition && VALID_DISPOSITIONS.has(parsed.disposition) ? parsed.disposition : null
   const comments = Array.isArray(parsed.comments) ? parsed.comments : []
-  return { version: 1, revision: parsed.revision, disposition, marks: parsed.marks, comments }
+  // Only official-screen files carry `detached` (written by canvas refresh).
+  const detached = parsed.detached && typeof parsed.detached === 'object' ? { detached: parsed.detached } : {}
+  return { version: 1, revision: parsed.revision, disposition, marks: parsed.marks, comments, ...detached }
 }
 
-export async function saveMarksFile(storeDir, doc) {
+export async function saveMarksFile(storeDir, doc, { maxBytes = MARKS_LIMITS.maxFileBytes } = {}) {
   const serialized = JSON.stringify(doc, null, 2) + '\n'
-  if (Buffer.byteLength(serialized, 'utf8') > MARKS_LIMITS.maxFileBytes) {
-    throw Object.assign(Error(`Review thread would exceed ${MARKS_LIMITS.maxFileBytes} bytes. Remove a comment or mark to make room.`), { status: 413 })
+  if (Buffer.byteLength(serialized, 'utf8') > maxBytes) {
+    throw Object.assign(Error(`Review thread would exceed ${maxBytes} bytes. Remove a comment or mark to make room.`), { status: 413 })
   }
   await mkdir(storeDir, { recursive: true })
   const file = join(storeDir, MARKS_FILE)
@@ -105,6 +116,7 @@ export async function appendTrailEvent(canvasDir, event) {
 }
 
 export async function requireScreenStore(canvasDir, variantId) {
+  if (screenFrameId(variantId)) return resolveScreenStore(canvasDir, variantId)
   const resolved = await resolveVariantStore(canvasDir, variantId)
   if (resolved.kind === 'flow') throw Error('Marks attach to rendered variants or flow steps (use flowId~stepKey).')
   return resolved
@@ -120,6 +132,7 @@ export function annotateSnapshotStaleness(doc, currentDigest) {
       snapshotStale: Boolean(currentDigest && mark.snapshotDigest && mark.snapshotDigest !== currentDigest),
     })),
     comments: doc.comments ?? [],
+    ...(doc.detached && { detached: doc.detached }),
   }
 }
 

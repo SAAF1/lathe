@@ -165,10 +165,12 @@ test('linked proposals share one canvas while retaining app content, filters and
   await variantApp.getByRole('dialog').waitFor()
   assert.equal(await variantApp.locator('body').evaluate(() => location.search), '?report=detail')
   assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('variant'), 'detail')
-  const bounds = await Promise.all(['[data-frame="records"]', '[data-variant="brief"]',
+  const [recordsBox, briefBox, detailBox, detailsBox] = await Promise.all(['[data-frame="records"]', '[data-variant="brief"]',
     '[data-variant="detail"]', '[data-frame="details"]'].map(selector => page.locator(selector).boundingBox()))
-  for (let i = 1; i < bounds.length; i++) assert.ok(bounds[i].x > bounds[i - 1].x + bounds[i - 1].width)
-  assert.ok(bounds[2].x >= 0 && bounds[2].x + bounds[2].width <= page.viewportSize().width)
+  assert.ok(detailsBox.x > recordsBox.x + recordsBox.width, 'Official screens stay in the same row')
+  assert.ok(briefBox.y > recordsBox.y + recordsBox.height, 'Explorations sit in the lane below their row')
+  assert.ok(detailBox.x > briefBox.x + briefBox.width, 'Explorations arrange left to right inside the lane')
+  assert.ok(detailBox.x >= 0 && detailBox.x + detailBox.width <= page.viewportSize().width)
   await panOverApp(variantApp.getByRole('textbox', { name: 'Notes' }), '[data-variant="detail"]', 'active Reports variant')
   assert.ok(await variantApp.getByRole('dialog').isVisible())
   await page.goto(original + workspace + '#context=1&frame=records&page=%2Frecords&view=canvas&variant=brief')

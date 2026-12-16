@@ -7,6 +7,8 @@ import { childUnder, frameSelection, regionContents, sketchRegions } from './ske
 import { createMarquee, showSelectionBounds } from './sketch-marquee.mjs'
 import { createSketchMove } from './sketch-move.mjs'
 import { applyStackLayout, canStack, connectSketchLayout, stackRecord } from './sketch-layout.mjs'
+import { connectUndoRoute, createSketchHistory } from './sketch-history.mjs'
+import { createSketchAnchors } from './sketch-anchors.mjs'
 import { createRecord, createSketchNode, draw, isRegion, kindLabel, maxSize, namedSketch, objectBounds, renderPaint, sketchLabel, syncSketchImageMedia } from './sketch-objects.mjs'
 import { isStoredSketchColor } from './view-controls.mjs'
 
@@ -36,6 +38,7 @@ async function makeThumbnail({ blob, width, height }) {
 export function connectSketch({
   viewport, dock, background, getCamera, selectCanvas, onOutline, onHover, sketchesPromise,
   onToggleAnnotations, onScreenToolPointerDown, onToolChange, getActiveFilter, getNextCallsign, onSelectionChange, onChange,
+  screens = () => new Map(),
 }) {
   const layer = document.createElement('div')
   layer.id = 'canvas-sketch'
@@ -83,6 +86,12 @@ export function connectSketch({
 
   const objects = new Map()
   const layout = connectSketchLayout(layer, objects, getCamera)
+  // Canvas positions follow official screens; saved positions stay in the reference layout.
+  const anchors = createSketchAnchors(screens, item => !layout.parent(item))
+  const savedRecords = () => [...objects.values()].filter(item => !item.pending).map(item => anchors.saved(item))
+  const snapshot = () => JSON.stringify(savedRecords())
+  const history = createSketchHistory()
+  const undoRoute = connectUndoRoute(dock, undoSketch)
   function syncPhotos(items = objects.values()) {
     const expanded = document.body.matches('[data-expanded]:not([data-variant-review])')
     const viewportBox = viewport.getBoundingClientRect()
@@ -180,7 +189,7 @@ export function connectSketch({
     }
   }
   document.fonts.addEventListener('loadingdone', () => { if (objects.size) refreshStructure() })
-  let selected, gesture, tool, editing, naming, suppressClick, hovered, cursor
+  let selected, gesture, tool, editing, naming, suppressClick, hovered, cursor, followAfterGesture = false
   let revision, saving, dirty, conflict, pendingBody
   const failedUploads = new Map()
   let saveMessage = '', retrySave = false
@@ -214,7 +223,7 @@ export function connectSketch({
       while (dirty || pendingBody) {
         // Retry an unacknowledged snapshot before sending edits made since that request.
         if (!pendingBody) {
-          pendingBody = JSON.stringify({ version: 1, revision, objects: [...objects.values()].filter(item => !item.pending).map(item => item.record) })
+          pendingBody = JSON.stringify({ version: 1, revision, objects: savedRecords() })
           dirty = false
         }
         const response = await fetch(endpoint, {
@@ -234,11 +243,15 @@ export function connectSketch({
       announce(error.message || 'Could not save the sketch.', !conflict)
     } finally { saving = false }
   }
-  function commit(keepGrouping = false) {
+  // Every saved sketch change passes here, so one user action is one session Undo step.
+  // step: 'record' adds a step, 'discard' takes back the last one, 'rebase' follows an Undo.
+  function commit(keepGrouping = false, step = 'record') {
     if (grouping && !keepGrouping) {
       grouping = null
       background.refreshGeometry()
     }
+    history[step](snapshot())
+    undoRoute.touchSketch()
     dirty = true
     void save()
   }
@@ -257,6 +270,66 @@ export function connectSketch({
     }
     updateNotice()
   })
+
+  let undoNotice, noticeBeforeUndo
+  function announceNothingToUndo() {
+    const message = 'Nothing left to undo on the sketch.'
+    if (saveMessage !== message) noticeBeforeUndo = [saveMessage, retrySave]
+    announce(message)
+    clearTimeout(undoNotice)
+    undoNotice = setTimeout(() => { if (saveMessage === message) announce(...noticeBeforeUndo) }, 3000)
+  }
+
+  // Rebuild the saved sketch from an Undo step. IDs and callsigns come back unchanged,
+  // and whatever the step changed becomes the selection so the result is visible.
+  function restore(records) {
+    const before = new Map(savedRecords().map(record => [record.id, JSON.stringify(record)]))
+    const active = document.activeElement
+    const focusCanvas = !active || active === document.body || layer.contains(active)
+    grouping = null
+    markHover(undefined)
+    selectObjects(new Set())
+    const pending = [...objects.values()].filter(item => item.pending)
+    for (const item of [...objects.values()]) {
+      if (item.pending) continue
+      item.node.remove()
+      objects.delete(item.record.id)
+    }
+    layout.reset()
+    const changedIds = new Set(records.filter(record => before.get(record.id) !== JSON.stringify(record)).map(record => record.id))
+    const restored = records.map(record => add(record))
+    for (const item of objects.values()) if (item.record.kind === 'stack') layout.mount(item)
+    for (const item of restored) if (anchors.fromSaved(item)) render(item)
+    for (const item of pending) {
+      objects.delete(item.record.id)
+      objects.set(item.record.id, item)
+      layer.append(item.node)
+    }
+    refreshStructure()
+    const changed = new Set([...changedIds].map(id => objects.get(id)).filter(item => item && !item.node.hidden))
+    for (const item of [...changed]) if (changed.has(layout.parent(item))) changed.delete(item)
+    for (const child of regionContents(changed, regionHierarchy)) changed.delete(child)
+    if (!changed.size || !selectCanvas()) return
+    selectObjects(changed)
+    if (focusCanvas) selected.node.focus({ preventScroll: true })
+  }
+
+  function undoSketch() {
+    // A two-tab conflict already explains that saving is paused; Undo would only add unsaved changes.
+    if (gesture || editing || naming || conflict || revision === undefined) return
+    undoRoute.touchSketch()
+    if (grouping && selected === grouping.item) {
+      ungroup(selected, true)
+      return
+    }
+    const step = history.undo()
+    if (step === null) {
+      announceNothingToUndo()
+      return
+    }
+    restore(JSON.parse(step))
+    commit(false, 'rebase')
+  }
 
   function captureSection(item) {
     hierarchy = undefined
@@ -470,7 +543,7 @@ export function connectSketch({
     }
     refreshStructure()
     children.forEach((child, index) => select(child, index > 0))
-    commit()
+    commit(false, undo ? 'discard' : 'record')
   }
 
   function edit(item, isNew = false) {
@@ -602,12 +675,15 @@ export function connectSketch({
   function pointer(event) {
     suppressClick = false
     if (gesture || event.button !== 0 || !document.body.matches('[data-expanded]:not([data-variant-review])') ||
-        event.target.closest('#workspace-toolbar, #sketch-toolbar, #localhost-inspector-dock, #variant-properties, #sketch-save, .variant-section-focus, .variant-focus-bar, .vr-lens-pill, .vr-feedback-rail, .vr-reaction-strip, .vr-page-comment-badge, .canvas-mark-host .variant-review-box, .canvas-mark-host .vr-vector-mark, .canvas-mark-host .vr-vector-tag, .canvas-mark-host .vr-text-mark, textarea, input')) return
+        event.target.closest('#workspace-toolbar, #sketch-toolbar, #localhost-inspector-dock, #variant-properties, #sketch-save, .variant-section-focus, .variant-focus-bar, .vr-lens-pill, .vr-feedback-rail, .vr-reaction-strip, .vr-comment-box, .vr-page-comment-badge, .canvas-mark-host .variant-review-box, .canvas-mark-host .vr-pin-mark, .canvas-mark-host .vr-vector-mark, .canvas-mark-host .vr-vector-tag, .canvas-mark-host .vr-text-mark, textarea, input')) return
     if (tool && onScreenToolPointerDown?.(tool, event)) {
       event.preventDefault()
       event.stopPropagation()
       return
     }
+    // Comment only attaches to a screen; it never draws a free canvas sketch.
+    // Guardrail: see docs/decisions/comment-vs-design-tools.md
+    if (tool === 'comment') return
     const hit = tool ? undefined : canvasHit(event)
     if ((event.metaKey || event.ctrlKey) && !hit) return
     const inspect = !tool && event.metaKey && !event.shiftKey && !event.altKey
@@ -699,10 +775,22 @@ export function connectSketch({
       box.style.transform = `translate(${dx}px, ${dy}px)`
     }
   }
+  // The board moved its screens: sketches near a screen move with it. A drag in progress waits.
+  function followScreens() {
+    if (gesture) { followAfterGesture = true; return }
+    followAfterGesture = false
+    const moved = anchors.follow(objects.values())
+    if (!moved.length) return
+    hierarchy = undefined
+    for (const item of moved) render(item)
+    if (picked.size > 1) showSelectionBounds(selectionBounds, layer, picked)
+  }
+
   function finish(cancelled) {
     if (!gesture) return
     const { id, item, creating, moved, isMarquee, extend, movement, frame, inspect } = gesture
     gesture = null
+    if (followAfterGesture) queueMicrotask(() => { if (!gesture && followAfterGesture) followScreens() })
     delete viewport.dataset.sketchDrag
     if (viewport.hasPointerCapture(id)) viewport.releasePointerCapture(id)
     if (isMarquee) {
@@ -843,10 +931,9 @@ export function connectSketch({
       makeStack('column')
       return
     }
-    if (event.key.toLowerCase() === 'z' && (event.metaKey || event.ctrlKey) && !event.shiftKey && grouping && selected === grouping.item) {
+    if (undoRoute.isUndoKey(event) && !event.repeat) {
       event.preventDefault()
-      ungroup(selected, true)
-      return
+      if (!undoRoute.routeToApp()) undoSketch()
     }
   }, true)
   let lastPointer = null
@@ -1034,14 +1121,16 @@ export function connectSketch({
     if (!response.ok) throw Error()
     const document = await response.json()
     revision = document.revision
-    for (const record of document.objects) add(record)
+    const loaded = document.objects.map(record => add(record))
     for (const item of objects.values()) if (item.record.kind === 'stack') layout.mount(item)
+    for (const item of loaded) if (anchors.fromSaved(item)) render(item)
     const { parents } = regionHierarchy()
     for (const item of selectableObjects()) {
       if (item.record.parentId === undefined) item.record.parentId = parents.get(item)?.record.id ?? null
     }
     toolbar.show()
     refreshStructure()
+    history.reset(snapshot())
   }).catch(() => announce('Could not load the canvas sketch. Reload to try again.'))
 
   return {
@@ -1104,6 +1193,7 @@ export function connectSketch({
       scheduleSettle(view.scale)
     },
     get dragging() { return Boolean(gesture) },
+    followScreens,
     leave() {
       editing?.blur()
       naming?.blur()

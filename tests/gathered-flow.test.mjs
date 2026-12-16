@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { savedPreviewFrames } from '../scripts/flow/canvas-preview.mjs'
+import { savePositions } from '../scripts/flow/capture-positions.mjs'
 import { canvasVariants, invalidateCanvasCatalog } from '../scripts/flow/canvas.mjs'
+import { getSectionOrientation, sectionFileName, setSectionOrientation } from '../scripts/flow/section-docs.mjs'
 import { readSnapshotDigests } from '../scripts/flow/variant-marks-io.mjs'
+import { readVariantMarks } from '../scripts/flow/variant-marks.mjs'
 process.env.INSPECTOR_SKIP_PROMPT_WATCH = '1' // Test servers never join the real voice prompt inbox.
 
 const run = promisify(execFile)
@@ -183,4 +186,211 @@ test('preparing variant previews skips gathered steps instead of counting them a
   const { stdout } = await run(process.execPath, ['scripts/flow/prepare-variant-previews.mjs', canvas, '--step', 'audit~home', 'audit~menu'], { encoding: 'utf8' })
   assert.match(stdout, /Prepared 0 of 0 variant steps/)
   assert.equal(await exists(join(canvas, 'variant-previews/steps')), false)
+})
+
+test('a gathered photo is fingerprinted by its contents, so copying it keeps marks fresh and changing it flags them', async t => {
+  const { root, canvas, gather } = await canvasFixture(t)
+  await gather('audit', { section: 'Audit', steps: [{ key: 'home', frameId: 'home', marks: [{ rect: [0.1, 0.1, 0.2, 0.2], comment: 'Suggested: tighten this heading' }] }] })
+  invalidateCanvasCatalog(canvas)
+  const staleness = async dir => (await readVariantMarks(dir, 'audit~home')).marks.map(mark => mark.snapshotStale)
+  const digest = (await readSnapshotDigests(canvas)).get('audit~home')
+  assert.match(digest, /^[0-9a-f]{64}$/)
+  assert.deepEqual(await staleness(canvas), [false])
+
+  // A copied canvas has new inodes and mtimes but the same photos.
+  const copy = join(root, 'copy')
+  await cp(canvas, copy, { recursive: true })
+  invalidateCanvasCatalog(copy)
+  assert.equal((await readSnapshotDigests(copy)).get('audit~home'), digest)
+  assert.deepEqual(await staleness(copy), [false])
+
+  // Rewriting the same bytes later is still the same photo.
+  await new Promise(done => setTimeout(done, 20))
+  await writeFile(join(canvas, 'frame-1-desktop.webp'), 'frame-1-desktop.webp')
+  assert.equal((await readSnapshotDigests(canvas)).get('audit~home'), digest)
+  assert.deepEqual(await staleness(canvas), [false])
+
+  await writeFile(join(canvas, 'frame-1-desktop.webp'), 'recaptured')
+  assert.notEqual((await readSnapshotDigests(canvas)).get('audit~home'), digest)
+  assert.deepEqual(await staleness(canvas), [true])
+})
+
+test('one gather saves the section, its summary and anchored agent boxes with unique callsigns', async t => {
+  const { canvas, gather } = await canvasFixture(t)
+  const summary = 'Three menus do the same job; suggested: merge into the dark menu.'
+  await setSectionOrientation(canvas, 'Audit', { problem: summary, explored: 'Compared every menu on desktop' })
+  const { stdout } = await gather('audit', { section: 'Audit', summary, steps: [
+    { key: 'home', frameId: 'home', sectionPath: ['Menus'], marks: [
+      { rect: [0.1, 0.1, 0.3, 0.2], comment: 'Suggested: merge into dark menu' },
+      { rect: [0.5, 0.5, 0.2, 0.2], comment: 'Same options as the menu on Settings' },
+    ] },
+    { key: 'menu', frameId: 'menu', marks: [{ rect: [0, 0, 1, 1], comment: 'Whole menu repeats Home' }] },
+    { key: 'settings', frameId: 'settings' },
+  ] })
+  const result = JSON.parse(stdout)
+  assert.deepEqual(result.summary, { saved: true, text: summary })
+  assert.equal(result.steps[2].marks, undefined)
+  const record = await json(join(canvas, 'variants/audit/frame.json'))
+  assert.deepEqual(record.steps[0].sectionPath, ['Menus'])
+  assert.equal(await exists(join(canvas, 'variants/audit/steps/settings/marks.json')), false)
+
+  const callsigns = []
+  for (const [index, key] of ['home', 'menu'].entries()) {
+    const doc = await json(join(canvas, `variants/audit/steps/${key}/marks.json`))
+    assert.equal(doc.marks.length, result.steps[index].marks.length)
+    for (const [i, mark] of doc.marks.entries()) {
+      assert.deepEqual([mark.source, mark.kind, mark.shape], ['agent', 'changed', 'box'])
+      assert.equal(mark.id, result.steps[index].marks[i].id)
+      assert.equal(mark.callsign, result.steps[index].marks[i].callsign)
+      assert.match(mark.snapshotDigest, /^[0-9a-f]{64}$/)
+      const comment = doc.comments.find(item => item.markId === mark.id)
+      assert.deepEqual(comment.author, { name: 'Lathe', role: 'agent', initials: 'LA' })
+      callsigns.push(mark.callsign)
+    }
+  }
+  assert.equal(new Set(callsigns).size, 3)
+  invalidateCanvasCatalog(canvas)
+  const home = await readVariantMarks(canvas, 'audit~home')
+  assert.deepEqual(home.marks.map(mark => mark.snapshotStale), [false, false])
+  assert.deepEqual(home.comments.map(comment => comment.body), ['Suggested: merge into dark menu', 'Same options as the menu on Settings'])
+  const doc = await getSectionOrientation(canvas, 'Audit')
+  assert.deepEqual([doc.problem, doc.explored], [summary, 'Compared every menu on desktop'])
+
+  // A later gather never reuses a callsign already on the canvas.
+  const next = JSON.parse((await gather('later', { section: 'Later', summary: 'One more screen to check.', steps: [
+    { key: 'empty', frameId: 'empty', marks: [{ rect: [0.2, 0.2, 0.2, 0.2], comment: 'Empty state has no next step' }] },
+  ] })).stdout)
+  assert.ok(!callsigns.includes(next.steps[0].marks[0].callsign))
+  assert.equal((await getSectionOrientation(canvas, 'Later')).problem, 'One more screen to check.')
+})
+
+test('gather refuses bad boxes and a different section summary before writing anything', async t => {
+  const { canvas, gather } = await canvasFixture(t)
+  const refused = async (manifest, pattern) => {
+    await assert.rejects(gather('refused', manifest), pattern)
+    assert.deepEqual(await readdir(join(canvas, 'variants')), [])
+  }
+  const box = { rect: [0.1, 0.1, 0.2, 0.2], comment: 'Check this' }
+  const withMarks = (marks, extra = {}) => ({ section: 'Audit', ...extra, steps: [{ key: 'home', frameId: 'home', marks: [box] }, { key: 'menu', frameId: 'menu', marks }] })
+  await refused(withMarks([{ rect: [0.1, 0.1, 0.2, 0.2] }]), /Box 1 on menu needs a comment/)
+  await refused(withMarks([{ rect: [0.1, 0.1, 0.2, 0.2], comment: '   ' }]), /needs a comment/)
+  await refused(withMarks(Array.from({ length: 6 }, () => box)), /at most 5 boxes on menu/)
+  await refused(withMarks([{ rect: [0.9, 0.1, 0.2, 0.2], comment: 'x' }]), /Box 1 on menu: Expected normalized rect/)
+  await refused(withMarks([{ rect: [0.1, 0.1, 0, 0.2], comment: 'x' }]), /normalized rect/)
+  await refused(withMarks([{ rect: [0.1, 0.1, 0.2], comment: 'x' }]), /rect/)
+  await refused(withMarks([{ ...box, label: 'Old field' }]), /unsupported fields: label/)
+  await refused({ section: 'Audit', sumary: 'Typo', steps: [{ key: 'home', frameId: 'home' }] }, /Unsupported manifest fields: sumary/)
+  await refused({ section: 'Audit', steps: [{ key: 'home', frameId: 'home', mark: [box] }] }, /unsupported fields: mark/)
+  await refused(withMarks([box], { summary: 'Line one\nline two' }), /one non-empty line/)
+  await refused(withMarks([box], { summary: 'x'.repeat(201) }), /201\/200/)
+
+  await setSectionOrientation(canvas, 'Audit', { problem: 'Someone else wrote this.' })
+  await refused(withMarks([box], { summary: 'A different summary.' }), /already has a different summary/)
+  assert.equal((await getSectionOrientation(canvas, 'Audit')).problem, 'Someone else wrote this.')
+
+  // Unreadable/hand-edited existing section doc must refuse before writing anything.
+  await mkdir(join(canvas, 'sections'), { recursive: true })
+  const brokenPath = join(canvas, 'sections', sectionFileName('Broken'))
+  const brokenDoc = '---\nsection: Broken\nunknown_field: nope\n---\n\nKeep my manual notes.\n'
+  await writeFile(brokenPath, brokenDoc)
+  await refused({ section: 'Broken', summary: 'Should not overwrite.', steps: [{ key: 'home', frameId: 'home' }] }, /could not be read/)
+  assert.equal(await readFile(brokenPath, 'utf8'), brokenDoc)
+
+  // Padded section names are trimmed once so frame.json and the section summary share one name.
+  const padded = JSON.parse((await gather('padded', { section: '  Menus  ', summary: 'Trimmed cleanly.', steps: [{ key: 'home', frameId: 'home' }] })).stdout)
+  assert.deepEqual(padded.summary, { saved: true, text: 'Trimmed cleanly.' })
+  const paddedFrame = await json(join(canvas, 'variants/padded/frame.json'))
+  assert.equal(paddedFrame.section, 'Menus')
+  assert.equal(paddedFrame.label, 'Menus')
+  assert.equal((await getSectionOrientation(canvas, 'Menus')).problem, 'Trimmed cleanly.')
+})
+
+test('a 3-section, 12-screen, 23-box audit is rebuilt with three gather calls', async t => {
+  const { canvas, gather } = await canvasFixture(t)
+  const map = await json(join(canvas, 'map.json'))
+  for (let n = 1; n <= 12; n++) {
+    map.frames.push({ id: 'screen-' + n, route: '/s' + n, label: 'Screen ' + n, steps: [], checkpoint: [], image: `frame-${100 + n}-desktop.webp` })
+    await writeFile(join(canvas, `frame-${100 + n}-desktop.webp`), 'photo ' + n)
+  }
+  await writeFile(join(canvas, 'map.json'), JSON.stringify(map))
+  const boxes = count => Array.from({ length: count }, (_, i) => ({ rect: [0.1 * i, 0.1, 0.08, 0.1], comment: `Suggested change ${i + 1}` }))
+  const sections = [['Navigation', [2, 2, 2, 2]], ['Forms', [2, 2, 2, 2]], ['Empty states', [2, 2, 2, 1]]]
+  const results = []
+  for (const [index, [name, counts]] of sections.entries()) {
+    const steps = counts.map((count, i) => {
+      const n = index * 4 + i + 1
+      return { key: 's' + n, frameId: 'screen-' + n, marks: boxes(count) }
+    })
+    results.push(JSON.parse((await gather('audit-' + index, { section: name, summary: `${name}: showing 4 of 4 matches.`, steps })).stdout))
+  }
+  const marks = results.flatMap(result => result.steps.flatMap(step => step.marks))
+  assert.equal(marks.length, 23)
+  assert.equal(new Set(marks.map(mark => mark.callsign.toLowerCase())).size, 23)
+  invalidateCanvasCatalog(canvas)
+  let anchored = 0
+  for (const result of results) {
+    for (const step of result.steps) {
+      const state = await readVariantMarks(canvas, step.id)
+      assert.ok(state.marks.every(mark => mark.snapshotStale === false))
+      anchored += state.comments.filter(comment => state.marks.some(mark => mark.id === comment.markId)).length
+    }
+  }
+  assert.equal(anchored, 23)
+  for (const [name] of sections) assert.equal((await getSectionOrientation(canvas, name)).problem, `${name}: showing 4 of 4 matches.`)
+})
+
+// Positions measured for a screen's current desktop photo (900x600, the fixture map viewport).
+async function writeScreenPositions(canvas, frameId, photo, items) {
+  await savePositions(canvas, frameId, { photo, photoBytes: await readFile(join(canvas, photo)), measured: { viewport: { width: 900, height: 600 }, items } })
+}
+const homeItems = [
+  { k: 'control', t: 'input', r: 'textbox', n: 'Search', b: [90, 60, 270, 30] },
+  { k: 'control', t: 'button', r: 'button', x: 'Save', b: [450, 300, 90, 30] },
+  { k: 'control', t: 'button', r: 'button', x: 'Cancel', b: [630, 300, 90, 30] },
+]
+
+test('gather places find boxes from saved positions with the same marks format as rect boxes', async t => {
+  const { canvas, gather } = await canvasFixture(t)
+  await writeScreenPositions(canvas, 'home', 'frame-1-desktop.webp', homeItems)
+  const { stdout } = await gather('audit', { section: 'Audit', summary: 'Search and actions.', steps: [
+    { key: 'home', frameId: 'home', sectionPath: ['Search'], marks: [
+      { find: { role: 'textbox', text: 'Search' }, comment: 'Search sits far from results' },
+      { find: { group: [{ text: 'Save' }, { text: 'Cancel' }] }, comment: 'Actions are spread apart' },
+      { find: { role: 'button', index: 1 }, comment: 'Cancel looks primary' },
+      { rect: [0, 0, 0.1, 0.1], comment: 'Manual box still works' },
+    ] },
+  ] })
+  const result = JSON.parse(stdout)
+  const doc = await json(join(canvas, 'variants/audit/steps/home/marks.json'))
+  assert.deepEqual(doc.marks.map(mark => mark.rect), [[0.1, 0.1, 0.3, 0.05], [0.4956, 0.4933, 0.3089, 0.0633], [0.7, 0.5, 0.1, 0.05], [0, 0, 0.1, 0.1]])
+  assert.deepEqual(doc.marks.map(mark => mark.callsign), result.steps[0].marks.map(mark => mark.callsign))
+  assert.equal(new Set(doc.marks.map(mark => mark.snapshotDigest)).size, 1)
+  assert.match(doc.marks[0].snapshotDigest, /^[0-9a-f]{64}$/)
+  assert.deepEqual(doc.comments.map(comment => [comment.body, comment.markId]), doc.marks.map((mark, i) =>
+    [['Search sits far from results', 'Actions are spread apart', 'Cancel looks primary', 'Manual box still works'][i], mark.id]))
+  assert.deepEqual(Object.keys(doc.marks[0]).sort(), Object.keys(doc.marks[3]).sort(), 'a find box saves exactly like a rect box')
+  invalidateCanvasCatalog(canvas)
+  assert.deepEqual((await readVariantMarks(canvas, 'audit~home')).marks.map(mark => mark.snapshotStale), [false, false, false, false])
+})
+
+test('gather refuses a find box that is missing, stale, empty or ambiguous before writing anything', async t => {
+  const { canvas, gather } = await canvasFixture(t)
+  const refused = async (marks, pattern, frameId = 'home') => {
+    await assert.rejects(gather('refused', { section: 'Audit', steps: [{ key: 'one', frameId, marks }] }), pattern)
+    assert.deepEqual(await readdir(join(canvas, 'variants')), [])
+  }
+  const note = { comment: 'Check this' }
+  await refused([{ find: { text: 'Save' }, ...note }], /screen home has no saved positions. Recapture that screen first/)
+  await writeScreenPositions(canvas, 'home', 'frame-1-desktop.webp', homeItems)
+  await refused([{ find: { text: 'Delete' }, ...note }], /No visible match for \{"text":"Delete"\} on home — check that the element is actually visible/)
+  await refused([{ find: { role: 'button' }, ...note }], /ambiguous on home: 2 matches \(#0 "Save" at \[0\.5,0\.5,0\.1,0\.05\]; #1 "Cancel"/)
+  await refused([{ find: { role: 'button', index: 2 }, ...note }], /index 2 is past the 2 matches/)
+  await refused([{ find: { group: [{ text: 'Save' }, { text: 'Gone' }] }, ...note }], /group part 2: No visible match/)
+  await refused([{ find: { group: [{ text: 'Save' }] }, ...note }], /group must list 2 to 8/)
+  await refused([{ rect: [0.1, 0.1, 0.2, 0.2], find: { text: 'Save' }, ...note }], /exactly one of rect/)
+  await refused([note], /exactly one of rect/)
+  await refused([{ find: { text: 'Save', tag: 'button' }, ...note }], /find has unsupported fields: tag/)
+  await refused([{ find: { index: 0 }, ...note }], /needs at least one of text/)
+  await writeFile(join(canvas, 'frame-1-desktop.webp'), 'a recaptured photo')
+  await refused([{ find: { text: 'Save' }, ...note }], /photo of home changed since its positions were measured\. Recapture that screen first/)
 })

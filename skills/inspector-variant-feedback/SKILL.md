@@ -72,14 +72,51 @@ Publish revisions under fresh owner IDs so prior versions and their editable sou
 
 ## Gather mapped screens
 
-To file screens that are already on the map (for an audit or a review section) without building anything, gather them. Each step names a map frame ID from `map.json`; the label defaults to that screen's label. Gathered cards edit the real app, not a copy.
+To file screens that are already on the map (for an audit or a review section) without building anything, gather them. Two steps, no browser:
+
+1. **Find** the screens and check what is visible. Each captured screen keeps a local record of where things sit in its photo. Search every screen, or list one:
+
+   ```sh
+   node scripts/flow/canvas.mjs find CANVAS_OR_APP --role textbox --text search      # every screen with a search field
+   node scripts/flow/canvas.mjs find CANVAS_OR_APP FRAME_ID [--role ROLE] [--kind KIND] # one screen
+   ```
+
+   Filters: `--text` (contains, any case), `--role`, `--cls`, `--region` (`left-sidebar`, `right-panel`, `top-right`, ...), `--kind` (`control`, `surface`, `heading`, `icon`, `text`, `block`), `--limit N` (default 50). Results give each match's exact `text` and normalized `rect`, plus `truncated` and the screens `skipped` because their photo changed or has no record. A skipped screen must be recaptured before you mark it.
+2. **Gather** the section in one command, pointing each box at what `find` showed.
+
+Each step names a map frame ID from `map.json`; the label defaults to that screen's label. Gathered cards edit the real app, not a copy.
+
+Build a whole section in one command: its summary, the screens, any sub-groups, and the boxes with their comments.
 
 ```json
-{ "section": "Audit", "steps": [{ "key": "settings-dialog", "frameId": "FRAME_ID", "note": "Optional note." }] }
+{
+  "section": "Menus",
+  "summary": "Three menus do the same job; suggested: merge into the dark menu.",
+  "steps": [
+    { "key": "home-menu", "frameId": "FRAME_ID", "sectionPath": ["Account menus"], "note": "Optional note.",
+      "marks": [
+        { "find": { "role": "button", "text": "Account" }, "comment": "Suggested: merge into dark menu" },
+        { "rect": [0.62, 0.08, 0.3, 0.4], "comment": "Same options as the Settings menu" }
+      ] }
+  ]
+}
 ```
 
 ```sh
 node scripts/flow/canvas.mjs gather CANVAS SECTION_ID ANCHOR_FRAME_ID MANIFEST_JSON
 ```
+
+- `summary` (optional): one line, at most 200 characters, saved as the section's summary. If the section already has a different summary, gather refuses; leave `summary` out or change it with `section set`. The section is saved first; if the summary then fails, the output says so (`summary.saved: false`) and the command exits with an error.
+- `sectionPath` (optional, per step): up to 8 sub-group names that file the screen inside the section.
+- `marks` (optional, per step): up to 5 boxes. Each needs a `comment` and exactly one of `rect` (`[x, y, w, h]`, fractions of the screen photo from 0 to 1) or `find`. `find` takes `text` (the exact text `find` reported, or `{ "contains": "part" }`), `role`, `cls`, `region`, `kind`, and `index` (0-based, to pick one of several matches); or `group`: 2–8 such queries boxed together with a little padding. A find with no match, more than one match and no `index`, or a screen whose photo changed or has no record refuses the whole gather. Gather saves each as an agent box with a canvas-unique callsign and the comment attached to it. Every box on every step is checked before anything is written.
+
+Writing rules for audit sections:
+
+- Write in everyday English a designer would say out loud. No ticket IDs, file names or code terms.
+- Keep `summary` to one clear sentence.
+- Suggest, never rule: "Suggested: merge into dark menu", not "Must be removed" or "Approved".
+- Aim for 1–2 boxes per screen so callsigns stay easy to say by voice.
+- If more screens match than fit (24), say "Showing 24 of N matches" in the summary.
+- Before gathering, check the screen's photo actually shows what the box points at. A box drawn on an older photo stays visible and is labeled "Photo changed — check this box".
 
 Gather at most 24 screens per section. Recorded, still-capturing, failed and component-matrix screens are refused. Use the returned `SECTION_ID~KEY` IDs for marks and context.

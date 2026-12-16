@@ -1,7 +1,44 @@
 import { positionOnCanvas } from './render-frames.mjs'
 
 export const sectionColumns = 3
+export const sectionPadding = 40
 export const sectionBounds = new WeakMap()
+// Vertical space a top-level section reserves under its title for its summary.
+const summarySpaces = new WeakMap()
+const summaryGap = 12
+const summaryLine = 35
+
+export function sectionSummarySpace(section) {
+  return summarySpaces.get(section) ?? 0
+}
+
+// One quiet plain-English line under a top-level title. Returns true when the
+// text changed, so the caller can lay the board out again.
+function syncSummary(section, text) {
+  const surface = section.firstElementChild
+  let summary = surface.querySelector(':scope > .variant-section-summary')
+  if (!text) {
+    if (!summary) return false
+    summary.remove()
+    summarySpaces.delete(section)
+    return true
+  }
+  if (summary?.textContent === text) return false
+  if (!summary) {
+    summary = document.createElement('p')
+    summary.className = 'variant-section-summary'
+    surface.querySelector(':scope > h2').after(summary)
+  }
+  summary.textContent = text
+  // An estimate until the first layout measures it at the section's width.
+  summarySpaces.set(section, Math.ceil(text.length / 55) * summaryLine + summaryGap)
+  return true
+}
+
+function summaryText(summaryOf, name) {
+  const problem = summaryOf?.(name)?.problem
+  return typeof problem === 'string' ? problem.trim() : ''
+}
 
 export function variantSectionName(item, frame) {
   return item.section || (frame.label || 'Screen') + ' variants'
@@ -29,7 +66,7 @@ function sectionExtent(style, side, size, axis, start, end) {
   style[size] = 'calc((' + local(end) + ' - ' + local(start) + ') * 1px)'
 }
 
-export function mountVariantSections(map, definitions, framesById, mount, selectSection, relayout, focusSection) {
+export function mountVariantSections(map, definitions, framesById, mount, selectSection, relayout, focusSection, summaryOf) {
   const groups = new Map()
   for (const item of definitions) {
     if (!framesById.has(item?.anchor)) continue
@@ -96,6 +133,7 @@ export function mountVariantSections(map, definitions, framesById, mount, select
     if (!depth && !surface.querySelector('.variant-section-focus')) {
       surface.firstElementChild.append(variantFocusButton(name, () => focusSection(key.slice('section:'.length))))
     }
+    if (!depth) syncSummary(section, summaryText(summaryOf, name))
     const frames = []
     const children = []
     for (const [child, entries] of branches) {
@@ -113,7 +151,7 @@ export function mountVariantSections(map, definitions, framesById, mount, select
       section.remove()
       return
     }
-    const group = { surface, frames, children }
+    const group = { surface, frames, children, section: depth ? null : section, name }
     sections.push(group)
     return group
   }
@@ -144,6 +182,7 @@ export function mountVariantSections(map, definitions, framesById, mount, select
       group.surface.toggleAttribute('data-in-view', visible)
     }
   }
+  let measuring = false
   function layout() {
     covered = undefined
     // Children come first. Read each caption and review once, then write all
@@ -166,7 +205,8 @@ export function mountVariantSections(map, definitions, framesById, mount, select
         right = Math.max(right, child.bounds.right)
         bottom = Math.max(bottom, child.bounds.bottom)
       }
-      const padding = 40
+      const padding = sectionPadding
+      if (group.section) top -= sectionSummarySpace(group.section)
       group.bounds = left === Infinity ? null : {
         left: left - padding, top: top - padding,
         right: right + padding, bottom: bottom + padding,
@@ -180,6 +220,31 @@ export function mountVariantSections(map, definitions, framesById, mount, select
       sectionExtent(surface.style, 'left', 'width', 'x', bounds.left, bounds.right)
       sectionExtent(surface.style, 'top', 'height', 'y', bounds.top, bounds.bottom)
     }
+    // Measure each summary at its drawn width; a changed height moves the
+    // section's cards once more. Off-screen chrome keeps its last height.
+    let changed = false
+    for (const { section } of sections) {
+      const summary = section?.firstElementChild.querySelector(':scope > .variant-section-summary')
+      const height = summary?.offsetHeight
+      if (!height) continue
+      const space = height + summaryGap
+      if (space !== summarySpaces.get(section)) {
+        summarySpaces.set(section, space)
+        changed = true
+      }
+    }
+    if (changed && !measuring) {
+      measuring = true
+      try { relayout() } finally { measuring = false }
+    }
   }
-  return Object.assign(layout, { updateVisibility })
+  // Review context arrives after the board; true when any summary changed.
+  function syncSummaries() {
+    let changed = false
+    for (const { section, name } of sections) {
+      if (section?.isConnected && syncSummary(section, summaryText(summaryOf, name))) changed = true
+    }
+    return changed
+  }
+  return Object.assign(layout, { updateVisibility, syncSummaries })
 }

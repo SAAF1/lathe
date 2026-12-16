@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
   checkVariantContexts, getVariantContext, listVariantContexts, setVariantContext,
 } from './context-docs.mjs'
@@ -47,6 +48,56 @@ function parseQuadFlag(raw, flagName) {
     throw Error(`Expected ${flagName} with four comma-separated numbers in [0, 1].`)
   }
   return parts
+}
+
+const findUsage = 'Usage: canvas.mjs find CANVAS_OR_APP [FRAME_ID] [--text TEXT] [--role ROLE] [--cls CLASS] [--region REGION] [--kind KIND] [--limit N]'
+const staleHint = 'Recapture this screen before marking it.'
+
+// Where visible things sit on saved screen photos, read from positions/<id>.json with no browser.
+// --text matches when the visible text or accessible name contains TEXT (any case); each match reports
+// its exact text, to copy into a gather mark's find.text. Rects are normalized [x, y, w, h].
+export async function runFindCli(args, resolveCanvasDir) {
+  const { positional, options } = parseFlags(args, new Set(['--text', '--role', '--cls', '--region', '--kind', '--limit']))
+  if (positional.length < 1 || positional.length > 2) throw Error(findUsage)
+  const [target, frameId] = positional
+  const directory = await resolveCanvasDir(target)
+  const limit = options.has('--limit') ? Number(options.get('--limit')) : 50
+  if (!Number.isSafeInteger(limit) || limit < 1) throw Error('--limit must be a positive whole number')
+  const query = {}
+  for (const name of ['role', 'cls', 'region', 'kind']) if (options.has('--' + name)) query[name] = options.get('--' + name)
+  if (options.has('--text')) query.text = { contains: options.get('--text') }
+  if (!frameId && !Object.keys(query).length) throw Error('Searching every screen needs at least one of --text, --role, --cls, --region or --kind.\n' + findUsage)
+  const [{ readVerifiedPositions, findBoxes }, { normalizedRect }] = await Promise.all([import('./capture-positions.mjs'), import('./canvas-gather.mjs')])
+  const map = JSON.parse(await readFile(join(directory, 'map.json'), 'utf8'))
+  const previews = await readFile(join(directory, 'previews.json'), 'utf8').then(JSON.parse).catch(() => null)
+  const describe = (doc, { box, item }) => ({ rect: normalizedRect(box, doc.viewport), text: item.x ?? item.n ?? '', ...(item.n && item.x && { name: item.n }),
+    ...(item.r && { role: item.r }), kind: item.k, ...(item.c && { cls: item.c }), tag: item.t })
+  if (frameId) {
+    if (!map.frames?.some(frame => frame.id === frameId)) throw Error(`Screen ${JSON.stringify(frameId)} is not in this map`)
+    const verified = await readVerifiedPositions(directory, map, previews, frameId)
+    if (verified.status !== 'ok') return { frameId, status: verified.status, hint: staleHint }
+    const hits = findBoxes(verified.doc, query)
+    const counts = {}
+    for (const { item } of hits) counts[item.k] = (counts[item.k] ?? 0) + 1
+    return { frameId, status: 'ok', totalMatches: hits.length, shown: Math.min(limit, hits.length), truncated: hits.length > limit,
+      counts, matches: hits.slice(0, limit).map(hit => describe(verified.doc, hit)) }
+  }
+  const result = { totalMatches: 0, shown: 0, truncated: false, frames: [], skipped: { missing: [], stale: [] } }
+  for (const frame of map.frames ?? []) {
+    const verified = await readVerifiedPositions(directory, map, previews, frame.id)
+    if (verified.status !== 'ok') { result.skipped[verified.status].push(frame.id); continue }
+    const hits = findBoxes(verified.doc, query)
+    if (!hits.length) continue
+    result.totalMatches += hits.length
+    const room = limit - result.shown
+    if (room <= 0) { result.truncated = true; continue }
+    if (hits.length > room) result.truncated = true
+    const matches = hits.slice(0, room).map(hit => describe(verified.doc, hit))
+    result.shown += matches.length
+    result.frames.push({ frameId: frame.id, label: frame.label ?? frame.route, route: frame.route, matches })
+  }
+  if (result.skipped.missing.length || result.skipped.stale.length) result.hint = 'Skipped screens have no positions or a changed photo. ' + staleHint
+  return result
 }
 
 export async function runContextCli(command, args, resolveCanvasDir) {

@@ -7,13 +7,14 @@ import { lazyReviewContext } from './review-context-summary.mjs'
 import { addDesignSystemComment, buildDesignSystemSheet, designSystemGuidance, refreshSheetVerdicts, setDesignSystemVerdict } from './design-system-verdicts.mjs'
 import { canvasVariants } from './canvas.mjs'
 import { getVariantContext, listVariantContexts } from './context-docs.mjs'
+import { screenFrameId } from './official-screen-marks.mjs'
 import { listSectionOrientations, readQueueState, setSectionSettled } from './section-docs.mjs'
 import {
   addVariantComment, deleteVariantComment, recordElementSelection, recordVariantFocus, toggleCommentReaction,
 } from './variant-feedback.mjs'
-import { appendTrailEvent } from './variant-marks-io.mjs'
+import { appendTrailEvent, requireScreenStore } from './variant-marks-io.mjs'
 import {
-  addVariantMark, collectUsedCallsigns, deleteVariantMark, readReviewTrail,
+  addVariantMark, collectUsedCallsigns, deleteVariantMark, listScreenFeedback, readReviewTrail,
   readSnapshotDigests, readVariantMarks, setVariantDisposition, updateVariantMark,
 } from './variant-marks.mjs'
 
@@ -129,6 +130,11 @@ export function createReviewApi(canvasDir, getRows = () => canvasVariants(canvas
           const value = await lazyContext(url.searchParams.get('section'))
           return reply(response, 200, { ok: true, value })
         }
+        if (id && screenFrameId(id)) {
+          // Official screens have no context doc; the store refuses unknown or out-of-map IDs.
+          const { entry: { section: _section, ...entry } } = await requireScreenStore(canvasDir, id)
+          return reply(response, 200, { ok: true, value: { ...await readVariantMarks(canvasDir, id), ...entry, kind: 'screen' } })
+        }
         const guidance = appRoot ? { designSystem: await designSystemGuidance(canvasDir, appRoot) } : {}
         if (id) {
           const [context, marks] = await Promise.all([
@@ -138,19 +144,20 @@ export function createReviewApi(canvasDir, getRows = () => canvasVariants(canvas
           reply(response, 200, { ok: true, value: { ...context, ...guidance, ...(marks ? { marks } : {}) } })
           return
         }
-        const [sections, queueState, list, snapshotMap, usedCallsigns] = await Promise.all([
+        const [sections, queueState, list, snapshotMap, usedCallsigns, screens] = await Promise.all([
           listSectionOrientations(canvasDir),
           readQueueState(canvasDir),
           listVariantContexts(canvasDir),
           readSnapshotDigests(canvasDir),
           collectUsedCallsigns(canvasDir),
+          listScreenFeedback(canvasDir),
         ])
         const variants = await Promise.all(list.items.map(async item => {
           if (item.kind === 'flow') return item
           const marks = await readVariantMarks(canvasDir, item.id, { snapshotMap })
           return { ...item, disposition: marks.disposition, marks: marks.marks, comments: marks.comments }
         }))
-        reply(response, 200, { ok: true, value: { ...guidance, sections, queueState: queueState.sections, variants, usedCallsigns: [...usedCallsigns] } })
+        reply(response, 200, { ok: true, value: { ...guidance, sections, queueState: queueState.sections, variants, screens, usedCallsigns: [...usedCallsigns] } })
       } catch (error) {
         reply(response, 400, { ok: false, error: error.message })
       }
@@ -195,6 +202,7 @@ export function createReviewApi(canvasDir, getRows = () => canvasVariants(canvas
             source: body.source === 'agent' ? 'agent' : 'user',
             kind: body.source === 'agent' ? 'changed' : 'reaction',
             shape: body.shape,
+            intent: body.intent,
             reaction: body.reaction,
             rect: body.rect,
             points: body.points,

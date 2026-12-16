@@ -1,6 +1,8 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: The existing browser entry point also exports the review UI controls.
 import { pickNextCallsign } from './mark-callsigns.mjs'
-import { createSplitToolControl } from './sketch-toolbar.mjs'
+import { createCommentButton, createSplitToolControl } from './sketch-toolbar.mjs'
+
+const isScreenId = id => typeof id === 'string' && id.startsWith('screen:')
 
 export function createReviewStore({ getExtraCallsigns } = {}) {
   let sections = new Map()
@@ -52,6 +54,14 @@ export function createReviewStore({ getExtraCallsigns } = {}) {
         if (sectionKey !== undefined) sectionById.set(item.id, sectionKey)
         for (const mark of item.marks ?? []) if (mark.callsign) usedCallsigns.add(mark.callsign)
       }
+      // Official screens (`screen:<frameId>`) arrive whole with the summary and the full read.
+      if (Array.isArray(value.screens)) {
+        for (const id of [...variants.keys()]) if (isScreenId(id)) variants.delete(id)
+        for (const item of value.screens) {
+          variants.set(item.id, item)
+          for (const mark of item.marks ?? []) if (mark.callsign) usedCallsigns.add(mark.callsign)
+        }
+      }
       for (const name of value.usedCallsigns ?? []) usedCallsigns.add(name)
       for (const name of getExtraCallsigns?.() ?? []) if (name) usedCallsigns.add(name)
       return true
@@ -93,7 +103,8 @@ export function createReviewStore({ getExtraCallsigns } = {}) {
     return load('')
   }
 
-  async function postMark(body) {
+  // `label` names the target (a screen's real title) until the next full read replaces it.
+  async function postMark(body, { label } = {}) {
     const response = await fetch('./marks', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -119,7 +130,8 @@ export function createReviewStore({ getExtraCallsigns } = {}) {
     const state = payload.value?.state ?? payload.value
     if (payload.value?.mark?.callsign) usedCallsigns.add(payload.value.mark.callsign)
     if (state && Array.isArray(state.marks)) {
-      const existing = variants.get(variantId) ?? { id: variantId, label: variantId, marks: [], comments: [], disposition: null }
+      const existing = variants.get(variantId) ??
+        { id: variantId, label: label || variantId, ...(isScreenId(variantId) && { kind: 'screen' }), marks: [], comments: [], disposition: null }
       variants.set(variantId, {
         ...existing,
         marks: state.marks ?? [],
@@ -132,9 +144,9 @@ export function createReviewStore({ getExtraCallsigns } = {}) {
 
   return {
     loadAll, refresh, ensureSectionLoaded, ensureAllLoaded,
-    mutateMark(body) {
+    mutateMark(body, options) {
       // A rapid selection and its follow-up mark must reach the trail in gesture order.
-      const write = pendingWrite.then(() => postMark(body))
+      const write = pendingWrite.then(() => postMark(body, options))
       pendingWrite = write.catch(() => {})
       return write
     },
@@ -147,6 +159,7 @@ export function createReviewStore({ getExtraCallsigns } = {}) {
     section: name => sections.get(name),
     settledAt: (key, name) => queueState.get(key)?.settledAt ?? queueState.get(name)?.settledAt ?? sections.get(name)?.settledAt ?? null,
     variant: id => variants.get(id),
+    screens: () => [...variants.values()].filter(item => isScreenId(item.id)),
     marksOf: id => variants.get(id)?.marks ?? [],
     commentsOf: id => variants.get(id)?.comments ?? [],
   }
@@ -281,9 +294,15 @@ export function createBottomDock(ui, { editable, onToggleMarks, onChooseTool }) 
   dock.append(eyeBtn)
 
   let annotateControl = { close() {}, setActive() {}, get menuOpen() { return false } }
-  let textBtn = null
+  let textBtn = null, commentBtn = null
   if (editable) {
     dock.append(ui.element('span', 'vr-dock-sep'))
+    commentBtn = createCommentButton('vr-dock-icon-btn vr-comment-tool')
+    commentBtn.addEventListener('click', () => {
+      annotateControl.close()
+      onChooseTool(commentBtn.getAttribute('aria-pressed') === 'true' ? null : 'comment')
+    })
+    dock.append(commentBtn, ui.element('span', 'vr-dock-sep'))
     annotateControl = createSplitToolControl(dock, {
       label: 'Annotation tools', choices: ['rectangle', 'arrow', 'line'],
       idPrefix: 'vr-annotate-', overrides: { rectangle: ['Box', 'Draw box'] }, below: false,
@@ -310,6 +329,7 @@ export function createBottomDock(ui, { editable, onToggleMarks, onChooseTool }) 
     setActiveTool(tool) {
       annotateControl.setActive(tool === 'rectangle' || tool === 'arrow' || tool === 'line' ? tool : null)
       textBtn?.setAttribute('aria-pressed', String(tool === 'text'))
+      commentBtn?.setAttribute('aria-pressed', String(tool === 'comment'))
     },
   }
 }

@@ -3,6 +3,7 @@ import { createVirtualList } from './virtual-list.mjs'
 import { createLayerHover, revealLayerLabel } from './workspace-layer-hover.mjs'
 import { addLayerRow, updateLayerSelection, visibilityButton } from './workspace-layer-row.mjs'
 import { createLayerFlows } from './workspace-layer-flows.mjs'
+import { createLayerSandwich } from './workspace-layer-sandwich.mjs'
 import { layerDetails } from './workspace-layer-details.mjs'
 
 // Inspector surfaces are siblings of the inspected app and never become layers.
@@ -30,18 +31,34 @@ export function createWorkspaceLayers({ getDocument, getRoot, selectNode, compon
   let currentTree
   let ancestryExpanded = new WeakSet()
   let previewBranches = []
+  // With several flows, at most one is drilled into. It starts folded and is never saved.
+  let openFlow = null
+  let lastOpenFlow = null
+  let flowMode = false
+  let overviewScroll = 0
+  let selectingSketchRow = false
+  const sandwich = createLayerSandwich(ui)
+  let revealIndex = () => {}
+  let paintEvents
+  const flowFolded = key => flowMode && key.startsWith('flow:') ? key.slice(5) !== openFlow : outlineDisclosure.get(key) === false
   const flowNavigation = createLayerFlows({ ui, onFlowPopover, onOpenOutline, warmNavigation,
     revealBranches(keys, commit) {
-      const folded = keys.filter(key => outlineDisclosure.get(key) === false)
-      if (commit) for (const key of folded) outlineDisclosure.set(key, true)
+      const folded = keys.filter(flowFolded)
+      let committed = false
+      if (commit) {
+        for (const key of folded) {
+          if (flowMode && key.startsWith('flow:')) { openFlow = key.slice(5); lastOpenFlow = openFlow; committed = true }
+          else { outlineDisclosure.set(key, true); committed = true }
+        }
+      }
       const next = commit ? [] : folded
-      if (next.length !== previewBranches.length || next.some((key, i) => key !== previewBranches[i])) {
+      if (committed || next.length !== previewBranches.length || next.some((key, i) => key !== previewBranches[i])) {
         previewBranches = next
         if (mount) paint()
       }
       if (virtualList && menuKey) {
         const row = visibleRows.find(row => row.node === menuKey)
-        if (row && !row.item?.isConnected) virtualList.reveal(row.index)
+        if (row && !row.item?.isConnected) revealIndex(row.index)
       }
     },
   })
@@ -67,6 +84,11 @@ export function createWorkspaceLayers({ getDocument, getRoot, selectNode, compon
   const outlineDisclosure = new Map()
   let previousActive
   let previousRequest
+  function setOpenFlow(key) {
+    openFlow = key
+    if (key !== null) lastOpenFlow = key
+    paint()
+  }
   let previousSelection
   let previousSketch
   let defaultExpanded
@@ -76,6 +98,14 @@ export function createWorkspaceLayers({ getDocument, getRoot, selectNode, compon
     defaultExpanded = !visibleRows.some(row => row.expanded)
     disclosure = new WeakMap()
     outlineDisclosure.clear()
+    // Collapse all returns to the flow overview; Expand reopens only the last open flow.
+    if (hasFlows && defaultExpanded) {
+      const known = key => outline.flows.some(flow => flow.key === key)
+      openFlow = (known(lastOpenFlow) ? lastOpenFlow : known(outline.flowKey) ? outline.flowKey : outline.flows[0]?.key) ?? null
+    } else if (hasFlows) {
+      lastOpenFlow = openFlow ?? lastOpenFlow
+      openFlow = null
+    }
     if (!defaultExpanded) {
       hover.clear()
       revealNode = null
@@ -85,12 +115,8 @@ export function createWorkspaceLayers({ getDocument, getRoot, selectNode, compon
           if (item.children?.length) fold(item.children)
         }
       }
-      if (hasFlows) {
-        for (const flow of outline.flows) {
-          outlineDisclosure.set('flow:' + flow.key, false)
-          fold(flow.items)
-        }
-      } else fold(outline?.items || [])
+      if (hasFlows) for (const flow of outline.flows) fold(flow.items)
+      else fold(outline?.items || [])
       fold(outline?.sketchItems || [])
     }
     paint()
@@ -254,30 +280,9 @@ export function createWorkspaceLayers({ getDocument, getRoot, selectNode, compon
     }
     virtualList?.destroy()
     virtualList = null
+    paintEvents?.abort()
+    paintEvents = new AbortController()
     hover.resetRows()
-    const tree = ui.element('div', 'workspace-layers-tree')
-    tree.setAttribute('role', 'tree')
-    tree.setAttribute('aria-label', 'Layers')
-    const previousFocus = mount.getRootNode().activeElement
-    const restoreFocus = currentTree?.contains(previousFocus)
-    const restoreEye = previousFocus?.classList.contains('workspace-layer-eye')
-    const restorePointerFocus = previousFocus?.hasAttribute('data-pointer-focus')
-    const rows = []
-    visibleRows = rows
-    let rowToReveal
-
-    function focus(record) {
-      if (!record) return
-      if (virtualList && !record.item?.isConnected) virtualList.reveal(record.index)
-      focused = record.node
-      const previous = tree.querySelector('[role=treeitem][tabindex="0"]')
-      if (previous !== record.item) {
-        if (previous) previous.tabIndex = -1
-        record.item.tabIndex = 0
-      }
-      record.item.focus()
-    }
-
     const outline = getOutline?.()
     const activeKey = outline?.activeKey
     const selectedKey = outline?.selectedKey
@@ -294,11 +299,62 @@ export function createWorkspaceLayers({ getDocument, getRoot, selectNode, compon
     const activeChanged = activeKey !== previousActive
     previousActive = activeKey
     previousSelection = selectedKey
+    const flows = outline?.flows?.length > 1 ? outline.flows : null
+    flowMode = Boolean(flows)
+    let drilledFlow = null
+    if (flows) {
+      const known = key => flows.some(flow => flow.key === key)
+      if (!known(openFlow)) openFlow = null
+      // A new selection opens the flow holding it. outline.flowKey alone never drills in: it
+      // defaults to the first flow. A selected sketch returns to the overview.
+      if (revealNode || selectionChanged && selectedKey || activeChanged && activeKey) {
+        openFlow = (selectedKey?.startsWith('flow:') ? selectedKey.slice(5) : outline.flowKey) ?? openFlow
+      }
+      if (sketchChanged && selectedSketch && !selectingSketchRow) openFlow = null
+      if (openFlow !== null) lastOpenFlow = openFlow
+      // Flows menu preview, then Command-hover, temporarily open another flow.
+      const previewFlow = previewBranches.find(key => key.startsWith('flow:'))?.slice(5)
+      const context = outline.flowKey
+      const hovered = context != null && context !== openFlow && hover.expand('flow:' + context, false)
+      drilledFlow = previewFlow ?? (hovered ? context : openFlow)
+      if (!known(drilledFlow)) drilledFlow = null
+    }
+    const tree = drilledFlow !== null ? sandwich.tree : ui.element('div', 'workspace-layers-tree')
+    if (drilledFlow === null) {
+      sandwich.leave()
+      tree.setAttribute('role', 'tree')
+      tree.setAttribute('aria-label', 'Layers')
+    } else tree.removeAttribute('data-compressed-ancestry') // The drilled-in tree persists across paints.
+    const previousFocus = mount.getRootNode().activeElement
+    const restoreFocus = currentTree?.contains(previousFocus)
+    const restoreEye = previousFocus?.classList.contains('workspace-layer-eye')
+    const restorePointerFocus = previousFocus?.hasAttribute('data-pointer-focus')
+    const rows = []
+    visibleRows = rows
+    let rowToReveal
+
+    function focus(record) {
+      if (!record) return
+      if (virtualList && !record.item?.isConnected) revealIndex(record.index)
+      focused = record.node
+      tabStop = record
+      const previous = tree.querySelector('[role=treeitem][tabindex="0"]')
+      if (previous !== record.item) {
+        if (previous) previous.tabIndex = -1
+        record.item.tabIndex = 0
+      }
+      record.item.focus()
+    }
+
     const liveSelection = selected?.isConnected || [...selectedGroup].some(node => node.isConnected)
 
     // Build the logical tree first. Allocate controls only for rows we mount.
+    let area = drilledFlow !== null ? 'top' : null
+    let middleStart = 0
+    let middleEnd
     function describe(options) {
       options.index = rows.length
+      options.area = area
       options.inSelection = Boolean(options.direct || options.parent?.inSelection)
       rows.push(options)
       return options
@@ -447,20 +503,27 @@ export function createWorkspaceLayers({ getDocument, getRoot, selectNode, compon
       }
     }
 
-    if (outline?.flows?.length > 1) {
+    if (flows) {
       tree.dataset.flowSections = ''
-      for (const flow of outline.flows) {
+      for (const flow of flows) {
         const key = 'flow:' + flow.key
         const direct = key === selectedKey
-        if (flow.key === outline.flowKey && (revealNode || selectionChanged && selectedKey && !direct || activeChanged && activeKey)) {
-          outlineDisclosure.delete(key)
-        }
-        const expanded = previewBranches.includes(key) || (outlineDisclosure.get(key) ?? true)
+        const expanded = flow.key === drilledFlow
         const section = describe({ node: key, level: 1,
           label: flow.label, icon: 'section', branch: true, expanded, outlineKind: 'flow', direct,
-          onSelect() { onOpenOutline(key, expanded) },
-          onToggle() { outlineDisclosure.set(key, !expanded); paint() } })
-        if (expanded) appendOutline(flow.items, 2, section)
+          // Choosing a flow drills into it; its caret folds back to the overview.
+          onSelect() {
+            setOpenFlow(flow.key)
+            onOpenOutline(key, true)
+          },
+          onToggle() { setOpenFlow(expanded ? null : flow.key) } })
+        if (!expanded) continue
+        section.childrenElsewhere = true
+        area = 'middle'
+        middleStart = rows.length
+        appendOutline(flow.items, 2, section)
+        middleEnd = rows.length
+        area = 'bottom'
       }
     } else if (outline) appendOutline(outline.items, 1, null)
     else if (source?.body) append(rootNodes(), 1, null)
@@ -483,7 +546,11 @@ export function createWorkspaceLayers({ getDocument, getRoot, selectNode, compon
         const icon = { frame: 'frame', section: 'section', stack: 'section' }[item.kind] ?? item.kind + 'Layer'
         const row = describe({ node: item.key, level, parent, label: item.label, icon, direct, branch,
           expanded, outlineKind: item.kind,
-          onSelect: event => onOpenOutline(item.key, { extend: event?.shiftKey }),
+          onSelect: event => {
+            selectingSketchRow = true
+            try { onOpenOutline(item.key, { extend: event?.shiftKey }) }
+            finally { setTimeout(() => { selectingSketchRow = false }, 0) }
+          },
           onRename: item.rename ? () => renameSketch(row) : undefined,
           onToggle() { outlineDisclosure.set(item.key, !expanded); paint() },
         })
@@ -493,40 +560,73 @@ export function createWorkspaceLayers({ getDocument, getRoot, selectNode, compon
       }
     }
     appendSketches(outline?.sketchItems, 1, null)
+    middleEnd ??= rows.length
+    // Flat drilled-in rows are not nested in DOM groups, so state each row's place among its siblings.
+    const siblings = new Map()
+    for (const row of rows) {
+      const set = siblings.get(row.parent ?? null) ?? []
+      siblings.set(row.parent ?? null, set)
+      row.posInSet = set.push(row)
+      row.siblings = set
+    }
     collapse.disabled = !rows.some(row => row.branch)
     const collapseLabel = rows.some(row => row.expanded) ? 'Collapse layers' : 'Expand layers'
     collapse.setAttribute('aria-label', collapseLabel)
     ui.setTooltip(collapse, collapseLabel)
     const nextFocus = rows.find(row => row.node === focused) ??
       rows.find(row => row.node === selected) ?? rows[0]
+    let tabStop = nextFocus
     if (!nextFocus) {
       flowNavigation.connect(mount, [], null)
       currentTree = null
       mount.replaceChildren(ui.element('p', 'workspace-layer-empty', 'No rendered layers'))
       return
     }
-    const windowed = rows.length > 80
+    // Only the middle rows (the whole tree outside a drilled-in flow) are virtualized.
+    const middleRows = rows.slice(middleStart, middleEnd)
+    const windowed = middleRows.length > 80
+    const isVirtual = row => windowed && row.index >= middleStart && row.index < middleEnd
+    revealIndex = index => { if (virtualList && index >= middleStart && index < middleEnd) virtualList.reveal(index - middleStart) }
+    const areaRows = drilledFlow !== null && { top: document.createDocumentFragment(), middle: document.createDocumentFragment(), bottom: document.createDocumentFragment() }
     const rendered = []
     let flowsConnected = false
     function materialize(row) {
-      const container = windowed ? document.createDocumentFragment() : row.parent?.group ?? tree
+      const virtual = isVirtual(row)
+      const container = virtual ? document.createDocumentFragment() : row.parent?.group ?? (areaRows ? areaRows[row.area] : tree)
       const record = addLayerRow({ ui, rows: rendered, focus, onFocus(node) { focused = node } },
         { ...row, container, eye: row.makeEye?.() })
       Object.assign(row, record)
+      if (row.childrenElsewhere) {
+        row.group.remove()
+        row.group = null
+      }
       if (row.ariaLevel) row.item.setAttribute('aria-level', row.ariaLevel)
-      if (row.ancestryToggle) (windowed ? row.item.firstElementChild : row.group).append(row.ancestryToggle)
+      row.item.setAttribute('aria-setsize', String(row.siblings.length))
+      row.item.setAttribute('aria-posinset', String(row.posInSet))
+      if (row.ancestryToggle) (virtual ? row.item.firstElementChild : row.group).append(row.ancestryToggle)
       if (row.sketchId) {
         row.item.firstElementChild.onpointerenter = () => onHoverSketch?.(row.sketchId)
         row.item.firstElementChild.onpointerleave = () => onHoverSketch?.()
       }
-      if (row === nextFocus) row.item.tabIndex = 0
-      if (windowed) row.item.style.height = '32px'
+      if (row === tabStop) row.item.tabIndex = 0
+      if (virtual) row.item.style.height = '32px'
       return row.item
     }
-    const savedScroll = mount.scrollTop
-    if (currentTree?.parentNode === mount) currentTree.replaceWith(tree)
-    else mount.replaceChildren(tree)
+    const wasDrilled = currentTree === sandwich.tree
+    if (!wasDrilled && mount.scrollTop >= 0) overviewScroll = mount.scrollTop
+    const savedScroll = wasDrilled && !areaRows ? overviewScroll : mount.scrollTop
+    // Never reinsert the persistent drilled-in tree: detaching it would reset its scrollers.
+    if (currentTree !== tree || tree.parentNode !== mount) {
+      if (currentTree?.parentNode === mount) currentTree.replaceWith(tree)
+      else mount.replaceChildren(tree)
+    }
     currentTree = tree
+    const scrollHost = areaRows ? sandwich.middle.scroller : mount
+    const scrollContent = areaRows ? sandwich.middle.content : tree
+    if (areaRows) {
+      for (const row of rows) if (!isVirtual(row)) materialize(row)
+      sandwich.fill(drilledFlow, { ...areaRows, middle: windowed ? middleRows.length : areaRows.middle, rowHeight: 32 })
+    }
     function connectFlows() {
       if (flowsConnected && !(outline?.flows?.length > 1)) return
       flowsConnected = true
@@ -559,40 +659,47 @@ export function createWorkspaceLayers({ getDocument, getRoot, selectNode, compon
         event.preventDefault()
         event.stopPropagation()
         if (next) {
-          virtualList.reveal(next.index)
+          revealIndex(next.index)
           focus(next)
         }
-      }, true)
+      }, { capture: true, signal: paintEvents.signal })
       let previousWindow = []
-      virtualList = createVirtualList({ container: mount, content: tree, rowHeight: 32, overscan: 7, renderRow: materialize,
+      const outside = rows.slice(0, middleStart).concat(rows.slice(middleEnd))
+      virtualList = createVirtualList({ container: scrollHost, content: scrollContent, rowHeight: 32, overscan: 7, renderRow: materialize,
         onWindowChange(from, to) {
           for (const row of previousWindow) {
-            if (row.index >= from && row.index < to) continue
+            if (row.index - middleStart >= from && row.index - middleStart < to) continue
             for (const key of ['item', 'text', 'group', 'caret', 'eye']) delete row[key]
           }
-          previousWindow = rows.slice(from, to)
+          previousWindow = middleRows.slice(from, to)
           rendered.length = 0
-          rendered.push(...previousWindow)
-          hover.setRows(previousWindow)
-          if (!previousWindow.some(row => row.item.tabIndex === 0) && previousWindow.length) previousWindow[0].item.tabIndex = 0
+          rendered.push(...rows.slice(0, middleStart), ...previousWindow, ...rows.slice(middleEnd))
+          hover.setRows(previousWindow.concat(outside))
+          // One Tab stop for the whole tree, including rows pinned outside the window.
+          if (!tabStop.item?.isConnected && previousWindow.length) {
+            tabStop = previousWindow[0]
+            tabStop.item.tabIndex = 0
+          }
           connectFlows()
         },
       })
-      tree.style.height = rows.length * 32 + 'px'
-      mount.scrollTop = savedScroll
-      virtualList.setItems(rows)
-      if (restoreFocus) virtualList.reveal(nextFocus.index)
+      if (!areaRows) {
+        tree.style.height = rows.length * 32 + 'px'
+        mount.scrollTop = savedScroll
+      }
+      virtualList.setItems(middleRows)
+      if (restoreFocus) revealIndex(nextFocus.index)
       const target = revealHover ?? outline?.hoverKey
-      if (target) virtualList.reveal(rows.findIndex(row => row.node === target))
+      if (target) revealIndex(rows.findIndex(row => row.node === target))
     } else {
-      rows.forEach(materialize)
+      if (!areaRows) rows.forEach(materialize)
       mount.scrollTop = savedScroll
       hover.setRows(rows)
       connectFlows()
     }
     if (restoreFocus && restorePointerFocus && nextFocus.item) nextFocus.item.dataset.pointerFocus = ''
     if (rowToReveal) {
-      virtualList?.reveal(rowToReveal.index)
+      revealIndex(rowToReveal.index)
       revealLabel(rowToReveal.text, Boolean(revealNode))
       revealNode = null
     }

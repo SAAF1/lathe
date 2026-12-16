@@ -144,7 +144,11 @@ test('filtering defaults to Canvas, scopes Layers in both lenses, and pinches ou
     const other = map.locator('.variant-section[aria-label="Reports"] > .variant-section-surface')
     assert.equal(await ticket.locator('[data-variant]:visible').count(), 4)
     assert.equal(await other.isVisible(), false)
-    assert.equal(await page.locator('#app-preview').isVisible(), false)
+    // The live screen is this filter's source screen, so the live app stays over it.
+    assert.equal(await map.locator('.flow-frame[data-frame="first"]').isVisible(), true)
+    const live = await page.locator('#app-preview').boundingBox()
+    const source = await map.locator('.flow-frame[data-frame="first"] img').boundingBox()
+    assert.ok(live && Math.abs(live.x - source.x) < 2 && Math.abs(live.y - source.y) < 2, 'the live app stays aligned over its source screen')
     assert.equal(await layers.getByRole('treeitem', { name: 'Reports', exact: true }).count(), 0)
 
     // Switch to Grid lens -> Layers stays scoped, pinch-out smoothly flips back to Canvas lens!

@@ -1,4 +1,6 @@
 /* Variant Review V4 — Glassy Cards, Compact Lens Pill, and Inspector Feedback Tab */
+/* One selection blue for comments, marks and canvas shapes. */
+:root { --li-select: #0d99ff; }
 .variant-review {
   --vr-emoji-font: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
   background: linear-gradient(180deg, #e7e8eb 0%, #eef0f2 100%);
@@ -59,6 +61,9 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 .canvas-mark-host .vr-reaction-strip { scale: calc(1 / clamp(0.28, var(--map-scale, 1), 1)); transform-origin: center top; }
 .canvas-mark-host .variant-review-mark-tag,
 .canvas-mark-host .vr-text-mark { scale: calc(1 / clamp(0.32, var(--map-scale, 1), 1)); transform-origin: top left; }
+/* The comment box always reads at its own size; pins shrink only below 28% zoom like tags. */
+.canvas-mark-host .vr-comment-box { scale: calc(1 / var(--map-scale, 1)); }
+.canvas-mark-host .vr-pin-mark { scale: calc(1 / clamp(0.28, var(--map-scale, 1), 1)); }
 #map .frame-caption h2 { display: flex; align-items: center; gap: 10px; }
 #map .frame-caption .vr-page-comment-badge {
   height: 28px; padding: 0 9px; font-size: 14px; gap: 5px;
@@ -122,11 +127,11 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 }
 .vr-page-comment-badge svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
 .vr-page-comment-badge:hover, .variant-review-card:is([data-focused], [data-hover-card]) .vr-page-comment-badge {
-  border-color: rgba(0, 116, 204, 0.45); color: var(--li-active);
-  background: color-mix(in srgb, var(--li-active) 8%, var(--li-surface));
+  border-color: rgba(0, 116, 204, 0.45); color: var(--li-select);
+  background: color-mix(in srgb, var(--li-select) 8%, var(--li-surface));
 }
 .variant-review-focus-dot {
-  width: 6px; height: 6px; border-radius: 50%; background: var(--li-active); flex: none;
+  width: 6px; height: 6px; border-radius: 50%; background: var(--li-select); flex: none;
 }
 .variant-review-label {
   font-size: 13px; font-weight: 600; color: var(--li-text);
@@ -148,16 +153,18 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 
 /* Pixel-exact image-bounds mark overlay */
 .variant-review[data-mark-mode] .variant-review-preview { cursor: crosshair; user-select: none; }
-:is(.variant-review[data-mark-mode], #viewport[data-sketch-tool]) :is(.variant-review-box, .variant-review-mark-tag, .vr-vector-mark, .vr-vector-hit, .vr-text-mark, .vr-reaction-strip) {
+:is(.variant-review[data-mark-mode], #viewport[data-sketch-tool], #viewport[data-inspect-command]) :is(.variant-review-box, .variant-review-mark-tag, .vr-vector-mark, .vr-vector-hit, .vr-text-mark, .vr-reaction-strip, .vr-pin-mark) {
   pointer-events: none;
 }
 .variant-review[data-mark-tool="text"] .variant-review-preview { cursor: text; }
+#viewport[data-sketch-tool="comment"] { cursor: cell; }
+.variant-review[data-mark-tool="comment"] .variant-review-preview { cursor: cell; }
 .variant-review-marks { position: absolute; pointer-events: none; z-index: 3; }
 
 /* Inline Text annotations */
 .vr-text-input {
   position: absolute; z-index: 9; min-width: 148px; max-width: 240px; padding: 5px 8px;
-  border-radius: 7px; border: 1.5px solid var(--li-active); background: var(--li-surface); color: var(--li-text);
+  border-radius: 7px; border: 1.5px solid var(--li-select); background: var(--li-surface); color: var(--li-text);
   font: 500 11.5px/15px var(--li-font, system-ui); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
   outline: none; pointer-events: auto;
 }
@@ -171,19 +178,19 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 .vr-text-mark-body { overflow-wrap: anywhere; }
 .vr-text-mark-tag { font-size: 10px; font-weight: 600; color: var(--li-muted); flex: none; }
 .vr-text-mark:is(:hover, [data-hover="true"], [data-active="true"]) {
-  border-color: var(--li-active); background: var(--li-surface);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--li-active) 25%, transparent), 0 4px 12px rgba(0, 0, 0, 0.14);
+  border-color: var(--li-select); background: var(--li-surface);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--li-select) 25%, transparent), 0 4px 12px rgba(0, 0, 0, 0.14);
   z-index: 5;
 }
-.vr-text-mark:is(:hover, [data-hover="true"], [data-active="true"]) .vr-text-mark-tag { color: var(--li-active); }
+.vr-text-mark:is(:hover, [data-hover="true"], [data-active="true"]) .vr-text-mark-tag { color: var(--li-select); }
 
 .variant-review-box {
   position: absolute; box-sizing: border-box; border-radius: 5px; pointer-events: auto;
   border: 1.5px solid rgba(28, 28, 28, 0.28); background: transparent; cursor: pointer; padding: 0;
 }
 .variant-review-box:hover, .variant-review-box[data-hover="true"], .variant-review-box[data-active="true"] {
-  border-color: var(--li-active);
-  background: color-mix(in srgb, var(--li-active) 7%, transparent);
+  border-color: var(--li-select);
+  background: color-mix(in srgb, var(--li-select) 7%, transparent);
   z-index: 4;
 }
 .variant-review-mark-tag {
@@ -195,19 +202,27 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 }
 .variant-review-box:is(:hover, [data-hover="true"], [data-active="true"]) .variant-review-mark-tag,
 .vr-vector-tag:is(:hover, [data-hover="true"], [data-active="true"]) {
-  background: var(--li-active); border-color: var(--li-active); color: #fff;
+  background: var(--li-select); border-color: var(--li-select); color: #fff;
 }
 .vr-vector-tag {
   bottom: auto; right: auto; transform: translate(-2px, 6px); z-index: 5;
 }
+/* A mark drawn on an older photo: dashed, muted amber at rest, normal blue on hover/active. */
+:is(.variant-review-box, .vr-text-mark)[data-stale="true"] { border-style: dashed; opacity: 0.85; }
+.variant-review-box[data-stale="true"]:not(:hover, [data-hover="true"], [data-active="true"]) { border-color: color-mix(in srgb, #b7791f 70%, transparent); }
+.vr-text-mark[data-stale="true"]:not(:hover, [data-hover="true"], [data-active="true"]) { border-color: #b7791f; }
+.variant-review-box[data-stale="true"]:not(:hover, [data-hover="true"], [data-active="true"]) .variant-review-mark-tag,
+.vr-vector-tag[data-stale="true"]:not(:hover, [data-hover="true"], [data-active="true"]) { border-style: dashed; border-color: #b7791f; color: #8a5a12; }
+.vr-vector-mark[data-stale="true"] .vr-vector-stroke { stroke: #b7791f; stroke-dasharray: 5 4; }
+.vr-vector-mark[data-stale="true"] .vr-vector-head { fill: #b7791f; }
 
 .variant-review-draft {
-  position: absolute; box-sizing: border-box; border: 1.5px solid var(--li-active); border-radius: 5px;
-  background: color-mix(in srgb, var(--li-active) 8%, transparent); pointer-events: none; z-index: 5;
+  position: absolute; box-sizing: border-box; border: 1.5px solid var(--li-select); border-radius: 5px;
+  background: color-mix(in srgb, var(--li-select) 8%, transparent); pointer-events: none; z-index: 5;
 }
 .variant-review-handle {
   position: absolute; width: 6px; height: 6px; background: var(--li-surface);
-  border: 1.5px solid var(--li-active); border-radius: 1.5px; pointer-events: none;
+  border: 1.5px solid var(--li-select); border-radius: 1.5px; pointer-events: none;
 }
 .variant-review-handle.tl { top: -4px; left: -4px; }
 .variant-review-handle.tr { top: -4px; right: -4px; }
@@ -223,10 +238,10 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 .vr-vector-stroke { stroke: rgba(28, 28, 28, 0.65); stroke-width: 2; stroke-linecap: round; pointer-events: none; }
 .vr-vector-head { fill: rgba(28, 28, 28, 0.65); pointer-events: none; }
 .vr-vector-mark:is(:hover, [data-hover="true"], [data-active="true"]) .vr-vector-stroke,
-.vr-vector-draft .vr-vector-stroke { stroke: var(--li-active); stroke-width: 2.25; }
+.vr-vector-draft .vr-vector-stroke { stroke: var(--li-select); stroke-width: 2.25; }
 .vr-vector-mark:is(:hover, [data-hover="true"], [data-active="true"]) .vr-vector-head,
-.vr-vector-draft .vr-vector-head { fill: var(--li-active); }
-.vr-vector-dot { fill: var(--li-surface); stroke: var(--li-active); stroke-width: 1.5; }
+.vr-vector-draft .vr-vector-head { fill: var(--li-select); }
+.vr-vector-dot { fill: var(--li-surface); stroke: var(--li-select); stroke-width: 1.5; }
 
 /* Minimal auto-saved ReactionStrip with callsign at front: [ Cedar | 👍 👎 ❤️ | × ] */
 .vr-reaction-strip {
@@ -236,7 +251,7 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
   pointer-events: auto; white-space: nowrap;
 }
 .vr-strip-callsign {
-  font: 600 11px/1 var(--li-font, system-ui); color: var(--li-active); padding: 0 2px; user-select: text;
+  font: 600 11px/1 var(--li-font, system-ui); color: var(--li-select); padding: 0 2px; user-select: text;
 }
 .vr-react-emoji-btn, .vr-react-del-btn {
   width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%;
@@ -244,8 +259,8 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 }
 .vr-react-emoji-btn:hover, .vr-react-del-btn:hover { background: var(--li-field); }
 .vr-react-emoji-btn[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--li-active) 12%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--li-active) 35%, transparent);
+  background: color-mix(in srgb, var(--li-select) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--li-select) 35%, transparent);
 }
 .vr-react-del-btn { color: var(--li-muted); }
 .vr-react-del-btn svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
@@ -287,8 +302,12 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
   display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 8px; align-items: start;
   transition: background-color 100ms ease;
 }
-.vr-fb-msg:hover, .vr-fb-msg[data-hover="true"], .vr-fb-msg[data-active="true"], .vr-fb-msg[data-picker-open="true"] {
+.vr-fb-msg:hover, .vr-fb-msg[data-hover="true"], .vr-fb-msg[data-picker-open="true"] {
   background: var(--li-field);
+}
+.vr-fb-msg[data-active="true"] {
+  background: color-mix(in srgb, var(--li-select) 12%, var(--li-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--li-select) 38%, transparent);
 }
 .vr-fb-msg.is-child { margin-left: 30px; }
 
@@ -305,7 +324,7 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 .vr-fb-name { font-size: 12px; font-weight: 600; color: var(--li-text); }
 .vr-fb-handle {
   border: 0; background: transparent; padding: 0; cursor: pointer;
-  font: 600 11.5px/16px var(--li-font, system-ui); color: var(--li-active);
+  font: 600 11.5px/16px var(--li-font, system-ui); color: var(--li-select);
 }
 .vr-fb-handle:hover { text-decoration: underline; }
 .vr-fb-time { font-size: 10.5px; color: var(--li-muted); opacity: 0.72; }
@@ -327,8 +346,8 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 }
 .vr-fb-act:hover { background: var(--li-surface); color: var(--li-text); }
 .vr-fb-act[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--li-active) 12%, transparent);
-  color: var(--li-active); box-shadow: 0 0 0 1.5px var(--li-active);
+  background: color-mix(in srgb, var(--li-select) 12%, transparent);
+  color: var(--li-select); box-shadow: 0 0 0 1.5px var(--li-select);
 }
 .vr-fb-act svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -344,8 +363,8 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 }
 .vr-fb-pop-btn:hover { background: var(--li-field); }
 .vr-fb-pop-btn[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--li-active) 12%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--li-active) 35%, transparent);
+  background: color-mix(in srgb, var(--li-select) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--li-select) 35%, transparent);
 }
 
 /* Native emoji reaction pills under comment */
@@ -365,7 +384,7 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
 
 /* Canvas frame hover highlight when hovering a screen-level Feedback comment */
 #map [data-variant][data-fb-hover] :is(.variant-picture, .variant-detail, iframe) {
-  outline: 3px solid var(--li-active);
+  outline: 3px solid var(--li-select);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -380,3 +399,54 @@ body[data-annotations-hidden] :is(.canvas-mark-host, #map .vr-page-comment-badge
   .vr-page-comment-badge { border-color: rgba(255, 255, 255, 0.16); }
   .vr-text-mark { background: rgba(38, 39, 43, 0.94); border-color: rgba(255, 255, 255, 0.22); }
 }
+
+/* Comment pins (C click): the callsign in a bubble whose pointed corner marks the spot. */
+.vr-pin-mark {
+  position: absolute; z-index: 5; translate: 0 -100%; transform-origin: left bottom;
+  display: inline-flex; align-items: center; height: 22px; padding: 0 8px; box-sizing: border-box;
+  border-radius: 11px 11px 11px 2px; border: 1px solid rgba(15, 23, 42, 0.18);
+  background: var(--li-surface); color: var(--li-text); box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+  font: 600 11px/1 var(--li-font, system-ui); white-space: nowrap; cursor: pointer; pointer-events: auto;
+}
+.vr-pin-mark.is-flipped { translate: -100% -100%; transform-origin: right bottom; border-radius: 11px 11px 2px 11px; }
+.vr-pin-mark:is(:hover, [data-hover="true"], [data-active="true"]), .vr-pin-mark[data-draft] {
+  background: var(--li-select); border-color: var(--li-select); color: #fff; z-index: 6;
+}
+.vr-pin-mark[data-stale="true"]:not(:hover, [data-hover="true"], [data-active="true"]) { border-style: dashed; border-color: #b7791f; color: #8a5a12; }
+.vr-pin-mark[data-draft] { pointer-events: none; }
+.variant-review-box[data-comment="true"]:not(:hover, [data-hover="true"], [data-active="true"], [data-stale="true"]) { border-color: color-mix(in srgb, var(--li-select) 55%, transparent); }
+.vr-comment-draft { border-style: dashed; }
+
+/* Slim 2-row comment box: [Granite · 👍 👎 ❤️ ×] over [Add a comment… ↑] */
+.vr-comment-box {
+  position: absolute; z-index: 9; width: 252px; box-sizing: border-box; translate: -50% 0; transform-origin: center top;
+  display: grid; gap: 4px; padding: 4px 4px 6px 10px; border-radius: 10px;
+  background: var(--li-surface); color: var(--li-text); border: 1px solid var(--li-border);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.08);
+  font: 400 12px/16px var(--li-font, system-ui); pointer-events: auto; cursor: default; text-align: left;
+}
+.vr-comment-box[data-above] { transform-origin: center bottom; }
+.vr-cb-row { display: flex; align-items: center; gap: 2px; min-width: 0; margin: 0; }
+.vr-cb-callsign { font: 600 12px/16px var(--li-font, system-ui); color: var(--li-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vr-cb-spacer { flex: 1; }
+.vr-comment-box .vr-react-emoji-btn, .vr-comment-box .vr-react-del-btn { width: 26px; height: 26px; }
+.vr-cb-compose { gap: 4px; padding-right: 2px; }
+.vr-cb-input {
+  flex: 1; min-width: 0; height: 28px; box-sizing: border-box; padding: 0 8px; margin: 0;
+  border: 1px solid var(--li-border); border-radius: 7px; background: var(--li-field, transparent); color: var(--li-text);
+  font: 400 12.5px/16px var(--li-font, system-ui); outline: none;
+}
+.vr-cb-input::placeholder { color: var(--li-muted); }
+.vr-cb-input:focus { border-color: var(--li-select); box-shadow: 0 0 0 2px color-mix(in srgb, var(--li-select) 22%, transparent); background: var(--li-surface); }
+.vr-cb-input:focus-visible { outline: none; }
+.vr-cb-send {
+  flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%;
+  display: grid; place-items: center; background: var(--li-select); color: #fff; cursor: pointer;
+}
+.vr-cb-send[hidden] { display: none; }
+.vr-cb-send svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.vr-comment-box button:focus-visible, .vr-fb-reply button:focus-visible { outline: 2px solid var(--li-select); outline-offset: 1px; }
+
+/* Reply field under the selected mark in the Feedback rail. */
+.vr-fb-reply { display: flex; align-items: center; gap: 4px; margin: 2px 8px 0 40px; }
+.vr-fb-note { margin: 0 8px 2px; font-size: 11px; line-height: 15px; color: var(--li-muted); }

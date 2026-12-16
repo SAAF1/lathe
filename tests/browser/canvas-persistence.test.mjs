@@ -21,6 +21,12 @@ async function availablePort() {
   return port
 }
 
+// Layers opens on a folded flow overview: drill into the flow that holds a row before clicking it.
+async function openLayerFlow(page, flowKey) {
+  const flow = page.locator('[aria-roledescription="flow"][data-outline-key="flow:' + flowKey + '"]')
+  if (await flow.getAttribute('aria-expanded') !== 'true') await flow.locator(':scope > .workspace-layer-line .workspace-layer-caret').click()
+}
+
 test('saved canvas restores frame contents across reload, new tabs, browsers and server restarts', async () => {
   const root = await mkdtemp(join(tmpdir(), 'inspector-saved-canvas-'))
   const project = join(root, 'project')
@@ -104,6 +110,7 @@ test('saved canvas restores frame contents across reload, new tabs, browsers and
     // one selection owner. Exercise both physical canvas and Layers gestures.
     for (const heading of ['Project home', 'Activity log', 'Project home']) {
       const row = first.locator('[data-outline-key="frame:' + (heading === 'Project home' ? 'frame-1' : 'frame-2') + '"] > .workspace-layer-line')
+      await openLayerFlow(first, heading === 'Project home' ? '/' : '/activity.html')
       await row.click()
       const content = first.frameLocator('#app-preview')
       await content.getByRole('heading', {name:heading, exact:true}).waitFor()
@@ -139,6 +146,7 @@ test('saved canvas restores frame contents across reload, new tabs, browsers and
     const runtime = '**/__inspector-flow/variant-runtime.mjs'
     await first.route(runtime, async route => { await gate; await route.continue() })
     try {
+      await openLayerFlow(first, '/activity.html')
       await first.locator('[data-outline-key="frame:frame-2"] > .workspace-layer-line').click()
       const content = first.frameLocator('#app-preview')
       await content.getByRole('heading', {name:'Activity log', exact:true}).waitFor()

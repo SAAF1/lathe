@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { canvasVariants } from './canvas.mjs'
 import { getVariantContext } from './context-docs.mjs'
 import { parseSectionMarkdown, readQueueState, SECTION_LIMITS, SECTIONS_DIR } from './section-docs.mjs'
-import { readSnapshotDigests, readVariantMarks } from './variant-marks.mjs'
+import { listScreenFeedback, readSnapshotDigests, readVariantMarks } from './variant-marks.mjs'
 
 async function orientations(directory) {
   const dir = join(directory, SECTIONS_DIR)
@@ -90,8 +90,13 @@ export function lazyReviewContext(directory, getRows) {
     }
     const sections = [...byName.values()].sort((a, b) => a.section.localeCompare(b.section))
     const base = { sections, queueState: queue.sections }
-    if (sectionKey === null) return { ...base, summaryOnly: true, variants: [], variantCount: rows.length,
-      markCountsBySection: Object.fromEntries(counts), usedCallsigns: [...callsigns] }
+    if (sectionKey === null) {
+      // Official-screen feedback is small and shows on the map at once, so the summary carries it whole.
+      const screens = await listScreenFeedback(directory)
+      for (const screen of screens) for (const mark of screen.marks) if (mark.callsign) callsigns.add(mark.callsign)
+      return { ...base, summaryOnly: true, variants: [], screens, variantCount: rows.length,
+        markCountsBySection: Object.fromEntries(counts), usedCallsigns: [...callsigns] }
+    }
 
     const snapshotMap = await readSnapshotDigests(directory)
     async function hydrate(id) {

@@ -186,13 +186,25 @@ test('npm run workbench serves the connected board, and every deep recipe replay
   const journalBefore = await innerJournal(origin)
 
   const { page, errors, appErrors } = await openOuter(t, address)
-  // Every card and every arrow is on Outer's Canvas (one row, so each arrow is one wire).
-  const board = await page.evaluate(() => ({
-    cards: document.querySelectorAll('.flow-frame[data-frame]').length,
-    wires: document.querySelector('svg.connections path')?.getAttribute('d')?.match(/M /g)?.length ?? 0,
-  }))
-  t.diagnostic('Board: ' + board.cards + ' cards, ' + board.wires + ' arrows; map: ' + map.frames.length + ' frames, ' + map.connections.length + ' connections')
-  assert.deepEqual(board, { cards: map.frames.length, wires: map.connections.length })
+  // Every card and every arrow is on Outer's Canvas: an arrow inside a task row is one wire, and a
+  // row split off from another one links back with a From link instead.
+  async function assertBoard() {
+    const board = await page.evaluate(() => ({
+      rows: Object.fromEntries(Array.from(document.querySelectorAll('.flow-frame[data-frame]'),
+        card => [card.dataset.frame, Math.round(card.getBoundingClientRect().top)])),
+      wires: document.querySelector('svg.connections path')?.getAttribute('d')?.match(/M /g)?.length ?? 0,
+      links: Array.from(document.querySelectorAll('#map .flow-origin'), link => link.dataset.originFrame),
+    }))
+    const crossing = map.connections.filter(edge => board.rows[edge.from] !== board.rows[edge.to])
+    const rows = new Set(Object.values(board.rows)).size
+    t.diagnostic('Board: ' + Object.keys(board.rows).length + ' cards, ' + rows + ' rows, ' + board.wires + ' arrows, ' +
+      board.links.length + ' From links; map: ' + map.frames.length + ' frames, ' + map.connections.length + ' connections')
+    assert.equal(Object.keys(board.rows).length, map.frames.length)
+    assert.equal(board.wires + crossing.length, map.connections.length)
+    for (const edge of crossing) assert.ok(board.links.includes(edge.from), 'a split row links back to ' + edge.from)
+    return rows
+  }
+  await assertBoard()
 
   // Every deep recipe across all three branches, clicked live in Outer's Canvas.
   const recipes = map.frames.filter(frame => frame.recipe)
@@ -217,6 +229,10 @@ test('npm run workbench serves the connected board, and every deep recipe replay
   assert.equal(captured.frames.filter(frame => frame.image).length, captured.frames.length)
   assert.ok(captured.frames.every(frame => previews[frame.id]?.desktop?.fixed && previews[frame.id].desktop.sharp))
   t.diagnostic('Previews: ' + Object.keys(previews).length + ' 1x+2x in ' + (Date.now() - started) + ' ms')
+  // Once capture settles, the open board splits its one long row into task rows, without a reload.
+  await page.locator('#map .flow-origin').first().waitFor({ state: 'attached' })
+  assert.ok(await assertBoard() > 1, 'the board split into task rows')
+  assert.deepEqual(errors, [])
 })
 
 test('npm run workbench -- --map crawls Inner with the real mapper, verifies every recipe live, and connects them', { timeout: 600000, skip }, async t => {

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { launchBrowser } from './browser-launch.mjs'
 import { captureContext, captureGuard } from './capture-context.mjs'
+import { collectPagePositions, savePositions } from './capture-positions.mjs'
 import { readCheckpointState } from './capture-previews.mjs'
 import { mergeJsonFile } from './json-merge.mjs'
 import { refuseDestructiveGets } from './map-writes.mjs'
@@ -152,6 +153,7 @@ async function captureNow({ origin, mapRoot, route, frameId, appRoot, data }) {
             const { width, height } = page.viewportSize()
             const sharp = width * height * 4 <= 8_000_000
             const png = await page.screenshot({ type: 'png', animations: 'disabled', scale: sharp ? 'device' : 'css', timeout: 5000 })
+            const measured = await collectPagePositions(page)
             const encoded = await encodeStagedImages(encoder, png, width, height, sharp, Boolean(files.thumb))
             const { fixed: fixedFile, sharp: sharpFile } = files
             const writes = [[join(mapRoot, fixedFile), Buffer.from(encoded.fixed, 'base64')]]
@@ -166,6 +168,7 @@ async function captureNow({ origin, mapRoot, route, frameId, appRoot, data }) {
             }
             for (const [tmp, targetPath] of staged) await rename(tmp, targetPath)
             staged.length = 0
+            await savePositions(mapRoot, frame.id, { photo: fixedFile, photoBytes: writes[0][1], measured }).catch(() => {})
             updated.push(frame.id)
             updatedPreviews.set(frame.id, { fixed: fixedFile, ...(encoded.sharp ? { sharp: sharpFile } : {}) })
           } catch {

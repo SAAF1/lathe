@@ -1,3 +1,5 @@
+import { layerScrollState, restoreLayerScroll } from './workspace-layer-hover.mjs'
+
 export function createLayerFlows({ ui, onFlowPopover, onOpenOutline, warmNavigation, revealBranches }) {
   const popover = ui.element('div', 'workspace-layer-flow-overlay')
   const menu = ui.element('div', 'workspace-layer-flow-menu')
@@ -52,7 +54,7 @@ export function createLayerFlows({ ui, onFlowPopover, onOpenOutline, warmNavigat
     snapshot = null
     markPreview(null)
     revealBranches([], false)
-    if (restore && mount) mount.scrollTo({ top: prior.scroll, behavior: 'instant' })
+    if (restore && mount) restoreLayerScroll(prior.scroll)
     mount?.removeAttribute('data-flow-scrolling')
     active = restore ? prior.active : active
     popover.hidePopover()
@@ -82,7 +84,7 @@ export function createLayerFlows({ ui, onFlowPopover, onOpenOutline, warmNavigat
     document.addEventListener('keydown', escape, true)
   }
   function capture() {
-    snapshot = { scroll: mount.scrollTop, active }
+    snapshot = { scroll: layerScrollState(mount), active }
   }
   function markPreview(row) {
     markedRow?.removeAttribute('data-hovered')
@@ -95,31 +97,33 @@ export function createLayerFlows({ ui, onFlowPopover, onOpenOutline, warmNavigat
     if (!commit && !markedRow) capture()
     active = option.dataset.flow
     const previewPath = []
-    if (!option.hasAttribute('data-group')) previewPath.push('flow:' + active)
+    if (!option.hasAttribute('data-group') || commit) previewPath.push('flow:' + active)
     revealBranches(previewPath, commit)
     const row = rows.get(option.dataset.key) ?? rows.get('flow:' + active)
     if (row) {
       markPreview(row.parentElement)
-      const view = mount.getBoundingClientRect()
+      // Scroll the area that holds the row: the whole list, or one drilled-in scroller.
+      const view = row.closest('.workspace-layer-scroller') ?? mount
+      const bounds = view.getBoundingClientRect()
       const rect = row.getBoundingClientRect()
-      const scale = view.height / mount.offsetHeight || 1
-      const viewBottom = view.top + mount.clientHeight * scale
-      const rowGap = parseFloat(getComputedStyle(tree).rowGap) || 0
+      const scale = bounds.height / view.offsetHeight || 1
+      const viewBottom = bounds.top + view.clientHeight * scale
+      const rowGap = parseFloat(getComputedStyle(row.closest('.workspace-layer-area') ?? tree).rowGap) || 0
       const rowPitch = rect.height + rowGap * scale
-      const needsScroll = rect.top < view.top || rect.top + 3 * rowPitch >= viewBottom
-      const top = needsScroll ? mount.scrollTop + (rect.top + rect.height / 2 - view.top) / scale - mount.clientHeight / 2 : mount.scrollTop
+      const needsScroll = rect.top < bounds.top || rect.top + 3 * rowPitch >= viewBottom
+      const top = needsScroll ? view.scrollTop + (rect.top + rect.height / 2 - bounds.top) / scale - view.clientHeight / 2 : view.scrollTop
       const instant = commit || matchMedia('(prefers-reduced-motion: reduce)').matches
       cancelAnimationFrame(motion)
-      const start = mount.scrollTop
-      const end = Math.max(0, Math.min(top, mount.scrollHeight - mount.clientHeight))
+      const start = view.scrollTop
+      const end = Math.max(0, Math.min(top, view.scrollHeight - view.clientHeight))
       const distance = end - start
-      if (instant || Math.abs(distance) < 2) mount.scrollTop = end
+      if (instant || Math.abs(distance) < 2) view.scrollTop = end
       else {
         const duration = Math.min(150, 70 + Math.abs(distance) * 0.12)
         const began = performance.now()
         function step(now) {
           const progress = Math.min(1, Math.max(0, (now - began) / duration))
-          mount.scrollTop = start + distance * (1 - (1 - progress) ** 3)
+          view.scrollTop = start + distance * (1 - (1 - progress) ** 3)
           if (progress < 1) motion = requestAnimationFrame(step)
         }
         motion = requestAnimationFrame(step)

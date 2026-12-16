@@ -11,8 +11,10 @@ import {
 import { createLensPill } from './lens-pill.mjs'
 import { variantSectionName } from './variant-sections.mjs'
 
-const MARK_HIT_SEL = '.vr-reaction-strip, .variant-review-box, .vr-vector-mark, .vr-vector-tag, .vr-text-mark, .vr-text-input, .vr-page-comment-badge, .vr-bottom-dock, .variant-focus-bar, .vr-lens-pill'
-const TOOL_KEYS = { R: 'rectangle', 'Shift+L': 'arrow', L: 'line', T: 'text' }
+const MARK_HIT_SEL = '.vr-reaction-strip, .vr-comment-box, .vr-pin-mark, .variant-review-box, .vr-vector-mark, .vr-vector-tag, .vr-text-mark, .vr-text-input, .vr-page-comment-badge, .vr-bottom-dock, .variant-focus-bar, .vr-lens-pill'
+const TOOL_KEYS = { C: 'comment', R: 'rectangle', 'Shift+L': 'arrow', L: 'line', T: 'text' }
+// Comments typed in Lathe are the reviewer's own words.
+export const REVIEWER = { name: 'Reviewer', role: 'human', initials: 'RV' }
 
 export function createVariantReview(viewport, frames, {
   dock, onSelectSection, onChooseLens, onFocusCanvasVariant, onHoverCanvasVariant,
@@ -60,11 +62,41 @@ export function createVariantReview(viewport, frames, {
     onClick: id => { setActiveMark(null); feedbackRail.openFloating(); focusVariant(id, { scrollRail: true }) },
     onHover: id => setHoverVariant(id),
   }
+  // Official screens (`screen:<frameId>`) list first on the whole canvas; a section filter shows
+  // only the screen being commented on. Detached or unreadable screens say so in the rail.
+  function railScreens() {
+    const unfiltered = !canvasFocusEntries && !sectionKey
+    return store.screens().filter(item => unfiltered || item.id === focusedVariantId).map(item => ({
+      id: item.id, label: item.label, question: null, marks: item.marks ?? [], comments: item.comments ?? [],
+      detached: Boolean(item.detached), invalidMarks: Boolean(item.invalidMarks),
+    }))
+  }
+  // A refusal (such as an unreadable screen) stays shown until the next successful save.
+  let railError = null
+  let deferredRender = false
+  let pendingDraft = null
+  const hasGridDraft = () => [...overlays.values()].some(overlay => overlay.hasDraft())
+  function flushDeferredRender() {
+    if (!deferredRender || element.hidden || hasGridDraft()) return
+    deferredRender = false
+    render()
+  }
+  function renderIfIdle() {
+    if (element.hidden) return
+    if (hasGridDraft()) { deferredRender = true; return }
+    render()
+  }
+  function reportError(message) {
+    railError = message
+    feedbackRail.openFloating()
+    feedbackRail.setError(message)
+  }
   function syncFeedbackRail() {
-    feedbackRail.setEntries(visibleVariants().map(item => {
+    feedbackRail.setEntries([...railScreens(), ...visibleVariants().map(item => {
       const meta = store.variant(item.id)
       return { id: item.id, label: item.label, question: meta?.question ?? null, marks: meta?.marks ?? [], comments: meta?.comments ?? [] }
-    }), focusedVariantId, activeMarkId, canvasSketches)
+    })], focusedVariantId, activeMarkId, canvasSketches)
+    if (railError) feedbackRail.setError(railError)
   }
   const feedbackRail = createFeedbackRail(dock, {
     editable, onHoverVariant: id => setHoverVariant(id), onHoverMark: (_, id) => setHoverMark(id),
@@ -74,16 +106,22 @@ export function createVariantReview(viewport, frames, {
     onDeleteMark: (variantId, markId) => runMutation({ action: 'delete', variantId, markId }),
     onReactComment: (variantId, commentId, reaction) => runMutation({ action: 'reactComment', variantId, commentId, reaction }),
     onDeleteComment: (variantId, commentId) => runMutation({ action: 'deleteComment', variantId, commentId }),
+    onComment: (variantId, comment) => addComment(variantId, comment),
     onSelectSketch: id => onSelectSketch?.(id), onHoverSketch: id => onHoverSketch?.(id),
     onTabActivated: () => { void refreshReviewContext() },
   })
   async function refreshReviewContext() {
     if (!await store.loadAll()) return
-    renderQueue(); if (!element.hidden) render(); onMarksChange?.(null); syncFeedbackRail()
+    renderQueue(); renderIfIdle(); onMarksChange?.(null); syncFeedbackRail()
   }
-  async function runMutation(body) {
+  function addComment(variantId, { markId, parentId, body }) {
+    return runMutation({ action: 'comment', variantId, body, author: REVIEWER,
+      ...(markId ? { markId } : {}), ...(parentId ? { parentId } : {}) })
+  }
+  async function runMutation(body, options) {
     try {
-      const { value } = await store.mutateMark(body)
+      const { value } = await store.mutateMark(body, options)
+      railError = null
       if (body.action === 'add' && value?.mark?.id) activeMarkId = value.mark.id
       if (body.action === 'delete' && activeMarkId === body.markId) activeMarkId = null
       if (!element.hidden) {
@@ -108,9 +146,21 @@ export function createVariantReview(viewport, frames, {
     lastSelection = key
     if (element) void store.mutateMark({ action: 'selectElement', variantId, element }).catch(() => {})
   }
+  function ensureVariantSection(variantId) {
+    if (!variantId || visibleVariants().some(item => item.id === variantId)) return
+    for (const [key, section] of sections) {
+      if (!section.entries.some(item => item.id === variantId)) continue
+      sectionKey = key
+      if (canvasFocusEntries) canvasFocusEntries = section.entries
+      syncFeedbackRail()
+      hydrateSection(key)
+      return
+    }
+  }
   function focusVariant(variantId, { scrollCard = false, scrollRail = true, log = true } = {}) {
     if (!variantId) return
     focusedVariantId = variantId
+    ensureVariantSection(variantId)
     if (scrollCard && !element.hidden && locations.has(variantId)) revealGridCard(variantId)
     for (const tile of groups.querySelectorAll('.variant-review-card')) {
       const focused = tile.dataset.variantId === variantId
@@ -133,11 +183,14 @@ export function createVariantReview(viewport, frames, {
     if (canvasFocusEntries) onHoverCanvasVariant?.(variantId)
   }
   function setHoverMark(markId) { for (const o of overlays.values()) o.syncHover(markId); onHoverMarkChange?.(markId); feedbackRail.setHoverMark(markId) }
-  function setActiveMark(markId) {
-    if (activeMarkId === markId) return
+  function setActiveMark(markId, { scroll = false } = {}) {
+    if (activeMarkId === markId) {
+      if (scroll && markId) feedbackRail.setActiveMark(activeMarkId, { scroll: true })
+      return
+    }
     activeMarkId = markId
     for (const o of overlays.values()) o.syncActive()
-    onActiveMarkChange?.(activeMarkId); feedbackRail.setActiveMark(activeMarkId)
+    onActiveMarkChange?.(activeMarkId); feedbackRail.setActiveMark(activeMarkId, { scroll })
   }
   function setAnnotationsVisible(visible) {
     annotationsVisible = Boolean(visible)
@@ -181,7 +234,14 @@ export function createVariantReview(viewport, frames, {
       },
       onUpdateMark: (variantId, markId, patch) => runMutation({ action: 'update', variantId, markId, ...patch }),
       onDeleteMark: (variantId, markId) => runMutation({ action: 'delete', variantId, markId }),
-      onError: message => feedbackRail.setError(message),
+      onComment: (variantId, comment) => addComment(variantId, comment),
+      onError: message => reportError(message),
+      onDraftSettled: () => flushDeferredRender(),
+      onRecoverDraft: draft => {
+        const next = overlays.get(draft.variantId)
+        if (next) next.restoreDraft(draft, { focus: true })
+        else pendingDraft = draft
+      },
     })
     overlays.set(item.id, overlay)
     tile.addEventListener('click', event => {
@@ -332,7 +392,7 @@ export function createVariantReview(viewport, frames, {
     void Promise.resolve(store.ensureSectionLoaded(key)).then(ok => {
       if (!ok) return
       renderQueue()
-      if (!element.hidden && (!sectionKey || sectionKey === key)) render()
+      if (!element.hidden && (!sectionKey || sectionKey === key)) renderIfIdle()
       onMarksChange?.(null)
       syncFeedbackRail()
     }).catch(error => feedbackRail.setError(error.message))
@@ -346,7 +406,10 @@ export function createVariantReview(viewport, frames, {
 
   function render() {
     keyboardOrder = null
+    deferredRender = false
     const keyboardCard = groups.contains(document.activeElement) && document.activeElement.closest('.variant-review-card')?.dataset.variantId
+    const carriedDraft = pendingDraft ?? [...overlays.values()].map(overlay => overlay.exportDraft()).find(Boolean) ?? null
+    pendingDraft = null
     const offset = element.scrollTop
     for (const overlay of overlays.values()) overlay.destroy()
     overlays.clear()
@@ -381,6 +444,7 @@ export function createVariantReview(viewport, frames, {
     groups.replaceChildren(content); element.scrollTop = offset; dirty = false
     layoutGridWindows(offset)
     if (!windowed) for (const overlay of overlays.values()) overlay.render()
+    if (carriedDraft) overlays.get(carriedDraft.variantId)?.restoreDraft(carriedDraft, { focus: false })
     if (keyboardCard) groups.querySelector('.variant-review-card[data-variant-id="' + CSS.escape(keyboardCard) + '"]')?.focus({ preventScroll: true })
     syncFeedbackRail()
   }
@@ -413,7 +477,9 @@ export function createVariantReview(viewport, frames, {
     openFloatingFeedback: () => feedbackRail.openFloating(),
     showFeedbackTab: () => feedbackRail.showTab(),
     leaveFeedbackTab: () => feedbackRail.leaveTab(),
-    addMark: (variantId, payload) => { if (!annotationsVisible) setAnnotationsVisible(true); feedbackRail.openFloating(); focusVariant(variantId, { scrollRail: true, log: false }); return runMutation({ action: 'add', variantId, ...payload }) },
+    addMark: (variantId, payload, options) => { if (!annotationsVisible) setAnnotationsVisible(true); feedbackRail.openFloating(); focusVariant(variantId, { scrollRail: true, log: false }); return runMutation({ action: 'add', variantId, ...payload }, options) },
+    addComment,
+    reportError,
     updateMark: (variantId, markId, patch) => runMutation({ action: 'update', variantId, markId, ...patch }),
     deleteMark: (variantId, markId) => runMutation({ action: 'delete', variantId, markId }),
     setActiveFilter(key) { activeFilterKey = key ?? null; renderQueue() },
@@ -465,7 +531,7 @@ export function createVariantReview(viewport, frames, {
       if (sectionKey && !sections.has(sectionKey)) sectionKey = ''
       renderQueue(); dirty = true
       if (!element.hidden) {
-        render()
+        renderIfIdle()
         if (sectionKey) hydrateSection(sectionKey)
         else void refreshReviewContext()
       }

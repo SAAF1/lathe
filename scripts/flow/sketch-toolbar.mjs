@@ -16,6 +16,23 @@ const groups = [
 const icon = path => '<svg viewBox="0 0 24 24" aria-hidden="true">' + path + '</svg>'
 const chevron = icon('<path d="m7 10 5 5 5-5"/>')
 const keys = new Map(Object.entries(settings).map(([kind, [, , key]]) => [key, kind]))
+// Comment (C) attaches feedback to a screen; the shape and text tools draw on the canvas.
+// Guardrail: see docs/decisions/comment-vs-design-tools.md
+export const COMMENT_ICON = icon('<path d="M12 4.5c4.4 0 7.5 2.9 7.5 6.6s-3.1 6.6-7.5 6.6c-.9 0-1.8-.1-2.6-.4L5.2 19.5l1.1-3.6C5.1 14.7 4.5 13 4.5 11.1 4.5 7.4 7.6 4.5 12 4.5z"/>')
+keys.set('C', 'comment')
+
+export function createCommentButton(className) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = className
+  button.dataset.tool = 'comment'
+  button.innerHTML = COMMENT_ICON
+  button.setAttribute('aria-label', 'Comment')
+  button.setAttribute('aria-keyshortcuts', 'C')
+  button.setAttribute('aria-pressed', 'false')
+  button.title = 'Comment (C)'
+  return button
+}
 
 export function isSketchShortcutExcluded(event) {
   // Outside the Layers shadow root, event.target is the sidebar host.
@@ -222,6 +239,14 @@ export function connectSketchToolbar(toolbar, onChoose, { onToggleAnnotations } 
     eyeBtn.addEventListener('click', () => onToggleAnnotations())
     toolbar.append(eyeBtn, ui.element('span', 'vr-dock-sep'))
   }
+  const commentGroup = document.createElement('div')
+  commentGroup.className = 'sketch-tool-group'
+  const commentBtn = createCommentButton('sketch-tool-primary sketch-comment-tool')
+  commentBtn.addEventListener('click', () => { close(); onChoose('comment') })
+  primaries.set(commentBtn, 'comment')
+  commentGroup.append(commentBtn)
+  toolbar.append(commentGroup)
+  if (ui) toolbar.append(ui.element('span', 'vr-dock-sep'))
 
   function close(restoreFocus = false) {
     if (!opened) return

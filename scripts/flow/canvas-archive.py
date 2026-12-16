@@ -21,6 +21,13 @@ SENSITIVE = re.compile(rb'-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|'
                        rb'github_pat_[A-Za-z0-9_]{60,}|sk_live_[a-zA-Z0-9]{20,}')
 MAX_ENTRIES = 100000
 MAX_BYTES = 4 * 1024 ** 3
+# Same limits the canvas server reads with: marks save up to 128 KB (MARKS_LIMITS.maxFileBytes)
+# and older files may run 8 KB over (variant-marks-io.mjs), sketches.json and its pasted
+# images follow sketch-store.mjs.
+MAX_MARKS_BYTES = 128 * 1024 + 8 * 1024
+MAX_SKETCH_BYTES = 2 * 1024 * 1024
+MAX_SKETCH_ASSET_BYTES = 15 * 1024 * 1024
+SKETCH_ASSET = re.compile(r'[\da-f-]{36}\.(?:png|jpg|webp|gif)', re.ASCII)
 
 def read_json(path):
     return json.loads(path.read_bytes())
@@ -97,6 +104,67 @@ def add_source(z, canvas, folder):
         else:
             copy_tree(z, source, ref_path, source=True)
     z.writestr('variants/' + folder.name + '/source.json', json.dumps({'path': ref_path}))
+
+def valid_marks(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_MARKS_BYTES:
+        return None
+    parsed = read_json(path)
+    if parsed.get('version') != 1 or not isinstance(parsed.get('marks'), list) or type(parsed.get('revision')) is not int or parsed['revision'] < 0:
+        return None
+    return parsed
+
+def export_review_extras(z, canvas, map_ids):
+    # Official-screen feedback: screens/<frameId>/marks.json (official-screen-marks.mjs).
+    # Guardrail: see docs/decisions/official-screen-feedback.md
+    screens = canvas / 'screens'
+    if screens.is_symlink():
+        raise ValueError('Unexpected official screen feedback link')
+    if screens.is_dir():
+        for folder in sorted(screens.iterdir()):
+            if not FRAME_ID.fullmatch(folder.name):
+                continue
+            marks = folder / 'marks.json'
+            if folder.is_symlink() or marks.is_symlink():
+                raise ValueError('Unexpected official screen marks link')
+            if marks.exists():
+                parsed_marks = valid_marks(marks)
+                if parsed_marks is None:
+                    raise ValueError('Invalid official screen marks: ' + folder.name)
+                if folder.name not in map_ids and not isinstance(parsed_marks.get('detached'), dict):
+                    raise ValueError('Official screen feedback names a screen missing from the packaged map: ' + folder.name)
+                write_file(z, marks, 'screens/' + folder.name + '/marks.json')
+    # Canvas drawings and the pasted images they show. Unreferenced images stay behind.
+    sketches = canvas / 'sketches.json'
+    if sketches.is_symlink():
+        raise ValueError('Unexpected sketch link')
+    if not sketches.exists():
+        return
+    if not sketches.is_file() or sketches.stat().st_size > MAX_SKETCH_BYTES:
+        raise ValueError('Invalid saved sketches')
+    write_file(z, sketches, 'sketches.json')
+    assets = canvas / 'sketch-assets'
+    if assets.is_symlink():
+        raise ValueError('Unexpected sketch image link')
+    for name in sorted(sketch_assets(read_json(sketches))):
+        image = assets / name
+        if image.is_symlink():
+            raise ValueError('Unexpected sketch image link')
+        if image.is_file():
+            if image.stat().st_size > MAX_SKETCH_ASSET_BYTES:
+                raise ValueError('Sketch image exceeds size limit: ' + name)
+            write_file(z, image, 'sketch-assets/' + name)
+
+def sketch_assets(document):
+    if (not isinstance(document, dict) or document.get('version') != 1 or type(document.get('revision')) is not int
+            or document['revision'] < 0 or not isinstance(document.get('objects'), list) or len(document['objects']) > 5000):
+        raise ValueError('Unknown sketch format')
+    names = set()
+    for item in document['objects']:
+        if isinstance(item, dict) and item.get('kind') == 'image':
+            if not isinstance(item.get('asset'), str) or not SKETCH_ASSET.fullmatch(item['asset']):
+                raise ValueError('Invalid sketch image reference')
+            names.add(item['asset'])
+    return names
 
 def frame_stores(folder, frame):
     if frame.get('steps', []) == []:
@@ -252,6 +320,7 @@ def export(directory, output, app, inspector_state=None):
                 if not (gathered(frame) and not (folder / 'preview').exists()):
                     copy_tree(z, folder / 'preview', prefix + '/preview')
                 add_source(z, canvas, folder)
+            export_review_extras(z, canvas, map_ids)
             copy_tree(z, app, 'original')
         os.link(temp.name, output)  # publish once; keep an existing archive intact
 
@@ -273,11 +342,18 @@ def unpack(archive, destination):
                 if folded in names or stat.S_ISLNK(entry.external_attr >> 16) or excluded(rel):
                     raise ValueError('Unsafe or duplicate package entry: ' + str(rel))
                 names.add(folded)
-                if not (rel.parts[0] in {'variants', 'original', 'sources', 'sections'} or
-                        str(rel) in ('package.json', 'canvas-project.json', 'inspector-state.json') or CAPTURE.fullmatch(str(rel))):
+                if not (rel.parts[0] in {'variants', 'original', 'sources', 'sections', 'screens', 'sketch-assets'} or
+                        str(rel) in ('package.json', 'canvas-project.json', 'inspector-state.json', 'sketches.json') or CAPTURE.fullmatch(str(rel))):
                     raise ValueError('Unexpected package file: ' + str(rel))
                 if rel.parts[0] == 'sections' and (len(rel.parts) != 2 or not (rel.name.endswith('.md') or rel.name == 'queue-state.json')):
                     raise ValueError('Invalid section doc path: ' + str(rel))
+                if rel.parts[0] == 'screens' and (len(rel.parts) != 3 or not FRAME_ID.fullmatch(rel.parts[1]) or rel.name != 'marks.json'):
+                    raise ValueError('Invalid official screen feedback path: ' + str(rel))
+                if rel.parts[0] == 'sketch-assets' and (len(rel.parts) != 2 or not SKETCH_ASSET.fullmatch(rel.name)):
+                    raise ValueError('Invalid sketch image path: ' + str(rel))
+                limit = {'screens': MAX_MARKS_BYTES, 'sketch-assets': MAX_SKETCH_ASSET_BYTES, 'sketches.json': MAX_SKETCH_BYTES}.get(rel.parts[0])
+                if limit and entry.file_size > limit:
+                    raise ValueError('Package file exceeds size limit: ' + str(rel))
                 path = root / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with z.open(entry) as src, path.open('xb') as dest:
@@ -312,12 +388,8 @@ def unpack(archive, destination):
                         raise ValueError('Invalid packaged variant context')
                     context.read_text('utf8')
                 marks = store / 'marks.json'
-                if marks.exists():
-                    if marks.is_symlink() or not marks.is_file() or marks.stat().st_size > 65536:
-                        raise ValueError('Invalid packaged variant marks')
-                    parsed_marks = read_json(marks)
-                    if parsed_marks.get('version') != 1 or not isinstance(parsed_marks.get('marks'), list) or type(parsed_marks.get('revision')) is not int or parsed_marks['revision'] < 0:
-                        raise ValueError('Unknown variant marks format')
+                if marks.exists() and valid_marks(marks) is None:
+                    raise ValueError('Invalid packaged variant marks')
             if (frame / 'context.md').exists():
                 fc = frame / 'context.md'
                 if fc.is_symlink() or not fc.is_file() or fc.stat().st_size > 16384:
@@ -344,6 +416,20 @@ def unpack(archive, destination):
                     sec.read_text('utf8')
         if not isinstance(mapped['frames'], list) or any(v['id'] not in registered for v in mapped.get('variants', [])):
             raise ValueError('Missing packaged canvas frame')
+        screens_dir = root / 'screens'
+        if screens_dir.exists():
+            for folder in screens_dir.iterdir():
+                parsed_marks = valid_marks(folder / 'marks.json')
+                if parsed_marks is None:
+                    raise ValueError('Invalid packaged official screen marks')
+                # A screen's feedback names a packaged map screen, or was kept detached by a refresh.
+                if folder.name not in map_ids and not isinstance(parsed_marks.get('detached'), dict):
+                    raise ValueError('Official screen feedback names a screen missing from the packaged map')
+        if (root / 'sketch-assets').exists() and not (root / 'sketches.json').exists():
+            raise ValueError('Sketch images without sketches.json')
+        if (root / 'sketches.json').exists():
+            # The canvas server checks every sketch field on read; here the shape and image references.
+            sketch_assets(read_json(root / 'sketches.json'))
         root.rename(target)
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: Keep the tab and floating feed lifecycle together with its message controls.
-import { CORE_REACTIONS, REACTION_GLYPHS, REACTION_LABELS } from './variant-review-marks.mjs'
+import { COMMENT_MAX, CORE_REACTIONS, REACTION_GLYPHS, REACTION_LABELS } from './variant-review-comment-box.mjs'
 
 const SMILEY_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M5.5 9.5a3 3 0 0 0 5 0M6 6.5h.01M10 6.5h.01"/></svg>'
 const TRASH_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 4.5h9M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5"/></svg>'
@@ -16,7 +16,7 @@ function formatRelativeTime(iso) {
 
 export function createFeedbackRail(dock, {
   editable, onFocusVariant, onHoverVariant, onHoverMark, onSelectMark,
-  onUpdateMark, onDeleteMark, onReactComment, onDeleteComment, onSelectSketch, onHoverSketch, onTabActivated,
+  onUpdateMark, onDeleteMark, onReactComment, onDeleteComment, onComment, onSelectSketch, onHoverSketch, onTabActivated,
 }) {
   const ui = window.LocalhostInspector
   const rail = ui.element('aside', 'vr-feedback-rail')
@@ -29,6 +29,8 @@ export function createFeedbackRail(dock, {
   let wantTab = false, entries = [], canvasSketches = []
   let focusedVariantId = null, activeMarkId = null, openPickerKey = null, errorText = null
   let boundHost = null
+  // The reply field under the selected mark survives re-renders so typed text is kept.
+  let reply = null
 
   const isUiVisible = () => dock.hasAttribute('data-inspector-open')
   const isFloating = () => dock.hasAttribute('data-inspector-floating')
@@ -167,6 +169,39 @@ export function createFeedbackRail(dock, {
     return msg
   }
 
+  // Replies and new comments on an existing mark (also on a detached screen, which refuses new marks).
+  function replyField(variantId, mark, parentId) {
+    if (reply?.markId !== mark.id) {
+      const form = ui.element('form', 'vr-fb-reply')
+      const input = ui.element('input', 'vr-cb-input')
+      input.type = 'text'
+      input.maxLength = COMMENT_MAX
+      input.placeholder = 'Reply…'
+      input.autocomplete = 'off'
+      const send = ui.element('button', 'vr-cb-send')
+      send.type = 'submit'
+      send.setAttribute('aria-label', 'Send reply')
+      send.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.75 7.5 8 3.25l4.25 4.25"/></svg>'
+      send.hidden = true
+      input.addEventListener('input', () => { send.hidden = !input.value.trim() })
+      form.append(input, send)
+      reply = { markId: mark.id, form, input, send }
+    }
+    const { form, input, send } = reply
+    input.setAttribute('aria-label', `Reply to ${mark.callsign || 'mark'}`)
+    form.onsubmit = event => {
+      event.preventDefault()
+      const body = input.value.trim()
+      if (!body) return
+      input.value = ''
+      send.hidden = true
+      void Promise.resolve(onComment?.(variantId, { markId: mark.id, parentId, body })).catch(() => {
+        if (!input.value) { input.value = body; send.hidden = false }
+      })
+    }
+    return form
+  }
+
   function renderVariantGroup(entry) {
     const group = ui.element('section', 'vr-fb-group')
     group.dataset.variantId = entry.id
@@ -178,6 +213,11 @@ export function createFeedbackRail(dock, {
     heading.addEventListener('pointerleave', () => onHoverVariant?.(null))
     heading.addEventListener('click', () => onFocusVariant?.(entry.id))
     group.append(heading)
+    if (entry.detached) group.append(ui.element('p', 'vr-fb-note', 'No longer in this map. Replies, reactions and deletes still work; new marks are off.'))
+    if (entry.invalidMarks) {
+      group.append(ui.element('p', 'vr-fb-note', 'Saved feedback for this screen could not be read.'))
+      return group
+    }
 
     const marks = entry.marks ?? []
     const marksById = new Map(marks.map(m => [m.id, m]))
@@ -230,7 +270,8 @@ export function createFeedbackRail(dock, {
     }
 
     for (const mark of marks) {
-      if (linkedMarkIds.has(mark.id)) continue
+      // A comment mark's own reaction still shows beside its linked comment.
+      if (linkedMarkIds.has(mark.id) && !(mark.reaction && REACTION_GLYPHS[mark.reaction])) continue
       count++
       const isAgent = mark.source === 'agent' || mark.kind === 'changed'
       group.append(buildMessageRow({
@@ -245,6 +286,8 @@ export function createFeedbackRail(dock, {
       }))
     }
 
+    const activeMark = editable && activeMarkId ? marksById.get(activeMarkId) : null
+    if (activeMark) group.append(replyField(entry.id, activeMark, roots.find(c => c.markId === activeMark.id)?.id))
     return count ? group : null
   }
 
@@ -277,8 +320,11 @@ export function createFeedbackRail(dock, {
     }
     const sketchGroup = renderCanvasSketches()
     if (sketchGroup) nodes.push(sketchGroup)
-    if (!nodes.length) nodes.push(ui.element('p', 'vr-fb-empty', 'No feedback yet. Press R, ⇧L, L, or T to annotate.'))
+    if (!nodes.length) nodes.push(ui.element('p', 'vr-fb-empty', 'No feedback yet. Press C to comment, or R, ⇧L, L, or T to annotate.'))
+    const replyFocused = reply?.form.contains(document.activeElement)
     feed.replaceChildren(...nodes)
+    if (reply && !reply.form.isConnected) reply = null
+    else if (replyFocused) reply.input.focus({ preventScroll: true })
   }
 
   function scrollToVariant(variantId) {
@@ -328,12 +374,16 @@ export function createFeedbackRail(dock, {
       for (const group of feed.querySelectorAll('.vr-fb-group')) group.toggleAttribute('data-focused', group.dataset.variantId === variantId)
       if (scroll) scrollToVariant(variantId)
     },
-    setActiveMark(markId) {
+    setActiveMark(markId, { scroll = false } = {}) {
+      const changed = activeMarkId !== markId
       activeMarkId = markId
+      if (changed && editable) render()
+      let target = null
       for (const msg of feed.querySelectorAll('.vr-fb-msg[data-mark-id]')) {
-        if (msg.dataset.markId === activeMarkId) msg.dataset.active = 'true'
+        if (msg.dataset.markId === activeMarkId) { msg.dataset.active = 'true'; target = msg }
         else delete msg.dataset.active
       }
+      if (scroll && target && isVisible()) target.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     },
     setHoverMark(markId) {
       for (const msg of feed.querySelectorAll('.vr-fb-msg[data-mark-id]')) {

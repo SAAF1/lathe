@@ -1,6 +1,7 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: The existing workspace entry point coordinates shared camera, selection and preview state.
 import { connectSketch } from './sketch.mjs'
 import { createCanvasScreenMarks } from './canvas-screen-marks.mjs'
+import { createScreenExplorations } from './screen-explorations.mjs'
 import { createCanvasFind } from './canvas-find.mjs'
 import { VariantOverview } from './variant-overview.mjs'
 import { createVariantReview } from './variant-review.mjs'
@@ -8,12 +9,12 @@ import './dom.js'
 import './tooltip.js'
 import { overviewMinimum, VariantWindow, WindowedVariant } from './variant-window.mjs'
 import { prepareWorkspaceInspector } from './inspector-request.mjs'
-import { mountVariantSections, sectionBounds, sectionColumns, variantSectionName } from './variant-sections.mjs'
+import { mountVariantSections, sectionBounds, sectionColumns, sectionPadding, sectionSummarySpace, variantSectionName } from './variant-sections.mjs'
 import { addLinkedFrame, addVariantFrame, localPreviewUrl, proposalEntry, resolveProposalFrame, trackContext, variantPreviewUrl } from './proposal-view.mjs'
 import { addGatheredFrame, gatheredStatus } from './gathered-frame.mjs'
 import { describeElement } from './variant-inspection.mjs'
 import { connectSidebar } from './workspace-sidebar.mjs'
-import { canvasCamera, frameGap, flowHeadingSpace, groupFlowFrames, renderFrames } from './render-frames.mjs'
+import { canvasCamera, frameGap, flowHeadingSpace, groupFlowFrames, laneGap, renderFrames } from './render-frames.mjs'
 import { flowRoute, hasRenderedText, observeOverlays, observeSurfaces, tierTwoRoles } from './page-state.mjs'
 import { frameLiveAllowed, frameWrites, isAuthRoute, matchesCheckpoint, replayFrame, replayStepsAndCheckpoint, resetScrollPositions, routesEquivalent, waitFor } from './replay.mjs'
 import { isRecipeFrame } from './replay-actions.mjs'
@@ -35,6 +36,9 @@ const initialSketch = new URLSearchParams(location.hash.slice(1)).get('sketch')
 const map = document.querySelector('#map')
 const projectCamera = canvasCamera(map)
 let preview = document.querySelector('#app-preview')
+const liveStepMarks = document.createElement('div')
+liveStepMarks.id = 'live-step-marks'
+preview.after(liveStepMarks)
 const viewport = document.querySelector('#viewport')
 const toggle = document.querySelector('#flow-toggle')
 const zoom = document.querySelector('#zoom')
@@ -81,7 +85,8 @@ const saveView = (id, view) => {
   else heights.delete(key)
 }
 const recordedFlows = data.recordedFlows ?? []
-const groups = [...groupFlowFrames(data.frames), ...recordedFlows]
+// A map that is still capturing keeps its URL rows until capture settles and the page reloads.
+const groups = [...groupFlowFrames(data.frames, data.connections, { split: !data.capturing }), ...recordedFlows]
 const canvasData = { ...data, frames: [...data.frames, ...recordedFlows.flatMap(flow => flow.frames)],
   connections: [...data.connections, ...recordedFlows.flatMap(flow => flow.connections)] }
 const groupByFrame = new Map(groups.flatMap(group => group.frames.map(frame => [frame.id, group])))
@@ -94,6 +99,7 @@ let sketches
 let layoutVariantSections
 let focusedVariant
 let outlinesByFlow
+let sidebarFlows
 let selectedSection
 let selectedFrameSurface
 let selectedFlow
@@ -108,80 +114,171 @@ let disclosureRequest
 let disclosureVersion = 0
 let focusedSection
 let focusedRoots = new Set()
+// Official screens a filter keeps visible beside its explorations: the section's anchor and
+// every screen its gathered steps come from. A view-only state; positions never change.
+// Guardrail: see docs/decisions/filter-camera-and-popover.md
+let focusedSources = new Set()
 // The gathered card (a saved flow step with `sourceFrame`) that currently hosts
 // the one live #app-preview. `active` stays the map screen it shows.
 // Guardrail: see docs/decisions/gathered-live-screens.md
 let liveStep = null
-const { cards, headings, layout: layoutFrames, updateVisible: updateFlowWindow, ensureMounted: ensureFlowMounted, updateFrames, boardArea } = renderFrames(map, canvasData, groups, activate, viewOf, previewIndex,
-  anchor => changeView({ preset: 'desktop', anchor }), { windowing: true })
+const { cards, headings, layout: layoutFrames, updateVisible: updateFlowWindow, ensureMounted: ensureFlowMounted, updateFrames, regroup, boardArea } = renderFrames(map, canvasData, groups, activate, viewOf, previewIndex,
+  anchor => changeView({ preset: 'desktop', anchor }), { windowing: true, onOrigin: id => panToScreen(id) })
+// Explorations sit in a lane under their screen's row; a section gathered from 2 or more
+// screens goes to the audit zone at the bottom. Neither is ever placed between two screens.
+// Guardrail: see docs/decisions/canvas-three-zone-layout.md
+function placeGroups(card, groups, base, dryRun = false) {
+  const members = groups.flatMap(([, frames]) => frames)
+  const slotWidth = members.reduce((widest, frame) => Math.max(widest, frame.customWidth ?? 0), card.width)
+  const perRow = Number.isSafeInteger(data.variantGroupsPerRow) && data.variantGroupsPerRow > 0
+    ? data.variantGroupsPerRow : Infinity
+  let columns = 0
+  let widestRow = 0
+  let groupsInRow = 0
+  let rowTop = 0
+  let extraHeight = 0
+  for (const [root, frames] of groups) {
+    if (groupsInRow === perRow) {
+      rowTop = extraHeight + card.height + frameGap
+      groupsInRow = columns = 0
+    }
+    groupsInRow++
+    let width = 1
+    let row = 0
+    // A top-level summary sits under the title, above the first row of cards.
+    let noteOffset = sectionSummarySpace(root)
+    const firstRows = new Map()
+    for (const [section, members] of Map.groupBy(frames, frame => frame.section)) {
+      const size = Math.min(members.length, sectionColumns)
+      width = Math.max(width, size)
+      const ancestors = []
+      for (let group = section; group; group = group.parentElement.closest('.variant-section')) {
+        if (!firstRows.has(group)) firstRows.set(group, row)
+        ancestors.push(group)
+      }
+      let visibleRows = 0
+      let rowNoteHeight = 0
+      members.forEach((frame, index) => {
+        if (index && index % size === 0) { noteOffset += rowNoteHeight; rowNoteHeight = 0 }
+        const localRow = Math.floor(index / size)
+        const hidden = !focusedSection?.ids.has(frame.variant) &&
+          ancestors.some(group => group.hasAttribute('data-collapsed') && row + localRow > firstRows.get(group))
+        if (!hidden && index % size === 0) {
+          let tallest = 0
+          for (let i = index; i < Math.min(members.length, index + size); i++) {
+            const member = members[i]
+            tallest = Math.max(tallest, member.captionAtWidth?.(member.customWidth ?? card.width) ?? 0)
+          }
+          noteOffset += Math.max(0, tallest - frameGap)
+        }
+        const offset = rowTop + (row + localRow) * (card.height + frameGap) + noteOffset
+        if (!dryRun) frame.place(base, columns + 1 + index % size, offset, hidden, slotWidth)
+        if (!hidden) {
+          visibleRows = localRow + 1
+          const frameHeight = frame.bounds?.height ?? card.height
+          rowNoteHeight = Math.max(rowNoteHeight, (frame.reviewHeight ?? 0) + Math.max(0, frameHeight - card.height))
+          extraHeight = Math.max(extraHeight, offset + rowNoteHeight)
+        }
+      })
+      noteOffset += rowNoteHeight
+      row += visibleRows
+    }
+    columns += width
+    widestRow = Math.max(widestRow, columns)
+  }
+  return { columns: widestRow, extraHeight, slotWidth }
+}
+
+// A lane block starts at `left`; the frames' own place() counts columns from beside a card.
+function placeBlock(card, groups, left, top) {
+  const base = { x: left - card.width - frameGap, y: top, width: card.width, height: card.height, labelHeight: card.labelHeight }
+  const { columns, extraHeight, slotWidth } = placeGroups(card, groups, base)
+  return { right: left + (slotWidth + frameGap) * columns - frameGap, bottom: top + extraHeight + card.height + card.labelHeight }
+}
+
+// Top-level section keys whose gathered screens come from 2 or more map screens.
+let auditSectionKeys = new Set()
+function syncAuditSections(definitions) {
+  const sources = new Map()
+  for (const item of definitions) {
+    if (typeof item?.sourceFrame !== 'string' || !framesById.has(item.anchor)) continue
+    const key = 'section:' + JSON.stringify([item.anchor, variantSectionName(item, framesById.get(item.anchor))])
+    if (!sources.has(key)) sources.set(key, new Set())
+    sources.get(key).add(item.sourceFrame)
+  }
+  auditSectionKeys = new Set([...sources].filter(([, frames]) => frames.size >= 2).map(([key]) => key))
+}
+
 function layout() {
-  const extras = linkedFrame ? [linkedFrame, ...variantFrames.values()] : [...variantFrames.values()]
-  const byAnchor = Map.groupBy(extras, frame => frame.id)
-  layoutFrames(card => {
-    const members = byAnchor.get(card.id) ?? []
-    const roots = new Map()
+  const byAnchor = Map.groupBy(variantFrames.values(), frame => frame.id)
+  const lanes = new Map()
+  const audits = []
+  const roots = new Map()
+  const allByAnchor = new Map()
+  for (const [anchor, members] of byAnchor) {
+    const card = cards.get(anchor)
+    if (!card) continue
     const groups = Map.groupBy(members, frame => {
       const section = frame.section
       if (!section) return frame
       if (!roots.has(section)) roots.set(section, section.closest('#map > .variant-section') ?? section)
       return roots.get(section)
     })
-    const slotWidth = members.reduce((widest, frame) => Math.max(widest, frame.customWidth ?? 0), card.width)
-    const perRow = Number.isSafeInteger(data.variantGroupsPerRow) && data.variantGroupsPerRow > 0
-      ? data.variantGroupsPerRow : Infinity
-    let columns = 0
-    let widestRow = 0
-    let groupsInRow = 0
-    let rowTop = 0
-    let extraHeight = 0
-    for (const frames of groups.values()) {
-      if (groupsInRow === perRow) {
-        rowTop = extraHeight + card.height + frameGap
-        groupsInRow = columns = 0
+    allByAnchor.set(anchor, [...groups])
+    for (const entry of groups) {
+      if (auditSectionKeys.has(entry[0].dataset?.sectionKey)) audits.push({ card, groups: [entry] })
+      else {
+        if (!lanes.has(anchor)) lanes.set(anchor, [])
+        lanes.get(anchor).push(entry)
       }
-      groupsInRow++
-      let width = 1
-      let row = 0
-      let noteOffset = 0
-      const firstRows = new Map()
-      for (const [section, members] of Map.groupBy(frames, frame => frame.section)) {
-        const size = Math.min(members.length, sectionColumns)
-        width = Math.max(width, size)
-        const ancestors = []
-        for (let group = section; group; group = group.parentElement.closest('.variant-section')) {
-          if (!firstRows.has(group)) firstRows.set(group, row)
-          ancestors.push(group)
-        }
-        let visibleRows = 0
-        let rowNoteHeight = 0
-        members.forEach((frame, index) => {
-          if (index && index % size === 0) { noteOffset += rowNoteHeight; rowNoteHeight = 0 }
-          const localRow = Math.floor(index / size)
-          const hidden = !focusedSection?.ids.has(frame.variant) &&
-            ancestors.some(group => group.hasAttribute('data-collapsed') && row + localRow > firstRows.get(group))
-          if (!hidden && index % size === 0) {
-            let tallest = 0
-            for (let i = index; i < Math.min(members.length, index + size); i++) {
-              const member = members[i]
-              tallest = Math.max(tallest, member.captionAtWidth?.(member.customWidth ?? card.width) ?? 0)
-            }
-            noteOffset += Math.max(0, tallest - frameGap)
-          }
-          const offset = rowTop + (row + localRow) * (card.height + frameGap) + noteOffset
-          frame.place(card, columns + 1 + index % size, offset, hidden, slotWidth)
-          if (!hidden) {
-            visibleRows = localRow + 1
-            rowNoteHeight = Math.max(rowNoteHeight, (frame.reviewHeight ?? 0) + Math.max(0, frame.bounds.height - card.height))
-            extraHeight = Math.max(extraHeight, offset + rowNoteHeight)
-          }
-        })
-        noteOffset += rowNoteHeight
-        row += visibleRows
-      }
-      columns += width
-      widestRow = Math.max(widestRow, columns)
     }
-    return { columns: widestRow, extraHeight, slotWidth }
+  }
+  layoutFrames({
+    // The paired proposal comparison is the one frame that stays beside its screen.
+    inline: card => linkedFrame?.id === card.id ? placeGroups(card, [[linkedFrame, [linkedFrame]]], card) : null,
+    legacyInline(card) {
+      const entries = [...(linkedFrame?.id === card.id ? [[linkedFrame, [linkedFrame]]] : []), ...(allByAnchor.get(card.id) ?? [])]
+      if (entries.length) return placeGroups(card, entries, card, true)
+      if (variantFrames.size || !data.variants?.length) return null
+      // Before variants mount on canvas open, compute their pre-split inline footprint from data.variants.
+      const items = data.variants.filter(item => item.anchor === card.id)
+      if (!items.length) return null
+      let columns = 0, extraHeight = 0
+      for (const [, members] of Map.groupBy(items, item => variantSectionName(item, framesById.get(card.id)))) {
+        const size = Math.min(members.length, sectionColumns)
+        columns += size
+        extraHeight = Math.max(extraHeight, (Math.ceil(members.length / size) - 1) * (card.height + frameGap))
+      }
+      return { columns, extraHeight, slotWidth: card.width }
+    },
+    lane(rowCards, top) {
+      let left = -Infinity, right = -Infinity, bottom = -Infinity
+      for (const card of rowCards) {
+        const groups = lanes.get(card.id)
+        if (!groups) continue
+        const block = placeBlock(card, groups, Math.max(card.x, left), top)
+        left = block.right + frameGap
+        right = Math.max(right, block.right)
+        bottom = Math.max(bottom, block.bottom)
+      }
+      return right === -Infinity ? null : { right, bottom: bottom + sectionPadding }
+    },
+    bottom(top, width) {
+      let left = 0, right = -Infinity, rowBottom = -Infinity, bottom = -Infinity
+      for (const { card, groups } of audits) {
+        let block = placeBlock(card, groups, left, top)
+        if (left > 0 && block.right > width) {
+          top = rowBottom + sectionPadding + frameGap + laneGap
+          block = placeBlock(card, groups, 0, top)
+          rowBottom = -Infinity
+        }
+        left = block.right + frameGap
+        right = Math.max(right, block.right)
+        rowBottom = Math.max(rowBottom, block.bottom)
+        bottom = Math.max(bottom, block.bottom)
+      }
+      return right === -Infinity ? null : { right, bottom: bottom + sectionPadding }
+    },
   })
   layoutVariantSections?.()
   const scoped = focusedFrames()
@@ -194,24 +291,35 @@ function layout() {
     if (!live?.bounds || live.hidden) leaveLiveStep()
     else if (expanded) {
       sizeFrame(preview, live.bounds)
+      sizeFrame(liveStepMarks, live.bounds)
       drawCamera(displayedCamera)
     }
   }
+  sketches?.followScreens()
+  canvasMarks?.syncScreens()
+  explorations?.syncPlaces()
   schedulePreviewUpdate()
 }
 const updateSharpPreviews = createSharpPreviews(cards)
 const framesById = new Map(data.frames.map(frame => [frame.id, frame]))
 let canvasMarks
+let explorations
 const review = createVariantReview(viewport, framesById, {
   dock,
   onSelectSection: key => toggleFilterSection(key),
   onChooseLens: lens => setFilterLens(lens),
   onFocusCanvasVariant: variantId => {
-    if (variantId === liveStep) leaveLiveStep()
+    const panelWidth = document.querySelector('#variant-properties')?.offsetWidth || dock.offsetWidth
+    if (typeof variantId === 'string' && variantId.startsWith('screen:')) {
+      const card = cards.get(variantId.slice(7))
+      if (!card) return
+      fitCards([card], Math.max(240, viewport.clientWidth - panelWidth), viewport.clientHeight)
+      return
+    }
     const frame = variantFrames.get(variantId)
     if (!frame || frame.hidden) return
-    const panelWidth = document.querySelector('#variant-properties')?.offsetWidth || dock.offsetWidth
     fitCards([frame.bounds], Math.max(240, viewport.clientWidth - panelWidth), viewport.clientHeight)
+    if (frame.definition?.sourceFrame && liveStep !== variantId) void openGathered(frame, null, { focusReview: false })
   },
   onHoverCanvasVariant: variantId => {
     for (const node of map.querySelectorAll('[data-variant]')) {
@@ -224,6 +332,7 @@ const review = createVariantReview(viewport, framesById, {
   },
   onHoverSketch: id => sketches?.hoverOutline(id),
   onMarksChange: variantId => {
+    if (!variantId && layoutVariantSections?.syncSummaries()) layout()
     if (!canvasMarks) return
     if (variantId) canvasMarks.renderVariant(variantId)
     else canvasMarks.syncFrames(variantFrames)
@@ -233,24 +342,55 @@ const review = createVariantReview(viewport, framesById, {
   onHoverMarkChange: markId => canvasMarks?.syncHover(markId),
   getSketchCallsigns: () => sketches?.callsigns() ?? [],
 })
+// Official screens take Comment marks (`screen:<frameId>`); recorded journeys never do.
+// Guardrail: see docs/decisions/comment-vs-design-tools.md
+const officialScreens = {
+  at(clientX, clientY) {
+    if (!expanded || review.visible) return null
+    const view = displayedCamera
+    const box = viewport.getBoundingClientRect()
+    const x = (clientX - box.left - view.x) / view.scale
+    const y = (clientY - box.top - view.y) / view.scale
+    for (const card of cards.values()) {
+      // A filter hides every screen except its sources; hidden screens never take a comment.
+      if (!officialScreens.visible(card.id)) continue
+      const top = card.y + card.labelHeight
+      if (x < card.x || x > card.x + card.width || y < top || y > top + card.height) continue
+      return { frameId: card.id, recorded: Boolean(card.recorded), label: officialScreens.label(card.id) }
+    }
+    return null
+  },
+  place(frameId) {
+    const card = cards.get(frameId)
+    return card && !card.recorded && Number.isFinite(card.x)
+      ? { x: card.x, y: card.y + card.labelHeight, width: card.width, height: card.height } : null
+  },
+  label(frameId) {
+    const frame = framesById.get(frameId)
+    return frame ? frame.label || frame.title || frame.heading || frame.route || frame.id : frameId
+  },
+  visible: frameId => !focusedSection || focusedSources.has(frameId),
+}
 canvasMarks = createCanvasScreenMarks({
-  map, store: review.store, editable: document.body.hasAttribute('data-canvas-editor'),
+  map, store: review.store, editable: document.body.hasAttribute('data-canvas-editor'), screens: officialScreens,
   getActiveMarkId: () => review.activeMarkId,
   getActiveTool: () => sketches?.activeTool ?? null,
   onEnsureVisible: () => review.setAnnotationsVisible(true),
   onSelectMark: (variantId, markId) => {
-    if (variantId === liveStep) leaveLiveStep()
     review.openFloatingFeedback()
     review.focusVariant(variantId, { scrollRail: true })
-    review.setActiveMark(markId)
+    review.setActiveMark(markId, { scroll: true })
+    const frame = variantFrames.get(variantId)
+    if (frame?.definition?.sourceFrame && liveStep !== variantId) void openGathered(frame, null, { focusReview: false })
   },
   onHoverMark: (_, markId) => review.setHoverMark(markId),
-  onSaveMark: (variantId, payload) => {
+  onSaveMark: (variantId, payload, options) => {
     sketches?.setTool(null)
-    return review.addMark(variantId, payload)
+    return review.addMark(variantId, payload, options)
   },
   onUpdateMark: (variantId, markId, patch) => review.updateMark(variantId, markId, patch),
   onDeleteMark: (variantId, markId) => review.deleteMark(variantId, markId),
+  onComment: (variantId, comment) => review.addComment(variantId, comment),
   onClickPageComments: variantId => {
     review.setActiveMark(null)
     review.openFloatingFeedback()
@@ -261,7 +401,13 @@ canvasMarks = createCanvasScreenMarks({
       node.toggleAttribute('data-fb-hover', Boolean(variantId) && node.dataset.variant === variantId)
     }
   },
-  onError: () => {},
+  onError: message => review.reportError(message),
+})
+explorations = createScreenExplorations({
+  map,
+  place: frameId => officialScreens.place(frameId),
+  onFilter: frameId => filterScreenInPlace(frameId),
+  onOpen: variantId => openExploration(variantId),
 })
 review.update(data.variants, data.activity)
 void review.refreshContext()
@@ -368,8 +514,11 @@ async function changeView(change) {
   resizing = true
   refreshViewControls()
   const current = () => preview === iframe && expanded && active === id
-  const anchor = cards.get(change.anchor ?? id)
-  const { x, y } = anchor
+  const explicitAnchor = change.anchor ? cards.get(change.anchor) : null
+  const holdTarget = explicitAnchor ? { read: cardAnchor(explicitAnchor) }
+    : focusedSection && !focusedSources.has(id) ? filterFocusCard()
+    : { read: cardAnchor(cards.get(id)) }
+  const before = holdTarget?.read?.() ?? null
   const hiddenControl = previewIndex?.[id]?.[preset]?.unavailable === 'hidden-control'
   try {
     let fitted = hiddenControl ? null : await fitFrame(iframe, frame, wanted, presets[preset], current)
@@ -384,9 +533,7 @@ async function changeView(change) {
     }
     device = preset
     if (fitted) saveView(id, fitted)
-    layout()
-    camera.x += (x - anchor.x) * camera.scale
-    camera.y += (y - anchor.y) * camera.scale
+    holdCamera(holdTarget?.read, layout, before)
     position()
     message('')
     if (!fitted) {
@@ -402,6 +549,22 @@ async function changeView(change) {
     refreshViewControls()
   }
 }
+
+// Keeps one card at the same place on screen across a relayout: read its canvas position, make the
+// change, then move the camera by however far the card moved. `read` returns null for a hidden card.
+// Guardrail: see docs/decisions/filter-camera-and-popover.md
+function holdCamera(read, change, before = read?.()) {
+  const result = change()
+  const after = before && read()
+  if (after) {
+    camera.x += (before.x - after.x) * camera.scale
+    camera.y += (before.y - after.y) * camera.scale
+    position()
+  }
+  return result
+}
+const cardAnchor = card => card && (() => Number.isFinite(card.x) ? { x: card.x, y: card.y } : null)
+const variantAnchor = frame => frame && (() => frame.bounds && !frame.hidden ? { x: frame.bounds.x, y: frame.bounds.y } : null)
 
 function message(text, action) {
   if (action && text) {
@@ -589,15 +752,21 @@ function syncZoomPreset(scale) {
 function drawCamera(view, fromWheel = false) {
   Object.assign(displayedCamera, view)
   canvasMarks?.setScale(view.scale)
+  explorations?.setScale(view.scale)
   updateMapLayer(view.scale)
   projectCamera(view, !fromWheel)
+  explorations?.follow()
   sketches?.project(view)
   if (expanded && active) {
     const card = liveCard()
     const x = view.x + card.x * view.scale
     const y = view.y + (card.y + card.labelHeight) * view.scale
-    preview.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + view.scale + ')'
+    const transform = 'translate(' + x + 'px,' + y + 'px) scale(' + view.scale + ')'
+    preview.style.transform = transform
     preview.style.visibility = ''
+    // Marks on the live screen (a gathered card or the official screen) float above the app.
+    liveStepMarks.style.transform = transform
+    sizeFrame(liveStepMarks, card)
   } else if (expanded) {
     preview.style.visibility = 'hidden'
   }
@@ -648,10 +817,54 @@ function getOutline() {
       for (const item of items) collect(item, null)
       return [group.key, { key: group.key, label: group.label, items, keys }]
     }))
+    // Wrapped continuation rows rejoin their first part, so the sidebar lists each flow once.
+    const merged = new Map()
+    for (const group of groups) {
+      const { key, label, items, keys } = outlinesByFlow.get(group.key)
+      const parent = merged.get(group.continues)
+      if (parent) {
+        parent.items = parent.items.concat(items)
+        for (const [k, v] of keys) parent.keys.set(k, v)
+      } else merged.set(key, { key, label, items, keys: new Map(keys) })
+    }
+    sidebarFlows = [...merged.values()]
   }
-  const flowKey = groupByFrame.get(flowFrameId)?.key
-  const scope = outlinesByFlow.get(flowKey)
-  const liveKey = inspectedVariant ? 'variant:' + inspectedVariant : liveStep ? 'variant:' + liveStep : active && !focusedSection ? 'frame:' + active : null
+  const flowGroup = groupByFrame.get(flowFrameId)
+  const flowKey = flowGroup?.key
+  const mergedFlowKey = flowGroup?.continues ?? flowKey
+  const sidebarFlowKey = key => {
+    const parent = key?.startsWith('flow:') && groups.find(group => group.key === key.slice(5))?.continues
+    return parent ? 'flow:' + parent : key
+  }
+  // A filtered outline lists its explorations and every kept source screen across all flows.
+  const visibleRoots = focusedSection && new Set([...focusedRoots].map(root =>
+    root.dataset.sectionKey ?? (root.dataset.frame ? 'frame:' + root.dataset.frame : 'variant:' + root.dataset.variant)))
+  let scope
+  let items
+  if (visibleRoots) {
+    const seen = new Set()
+    items = []
+    const keys = new Map()
+    const collectKeys = (item, parent) => {
+      keys.set(item.key, parent)
+      for (const child of item.children) collectKeys(child, item.key)
+    }
+    for (const flow of sidebarFlows) {
+      for (const item of flow.items) {
+        if (!visibleRoots.has(item.key) || seen.has(item.key)) continue
+        seen.add(item.key)
+        items.push(item)
+        collectKeys(item, null)
+      }
+    }
+    const anchor = sidebarFlows.find(flow => flow.key === mergedFlowKey) ?? outlinesByFlow.get(flowKey)
+    scope = { key: anchor?.key ?? focusedSection.key, label: anchor?.label ?? focusedSection.name, items, keys }
+  } else {
+    scope = sidebarFlows.find(flow => flow.key === mergedFlowKey) ?? outlinesByFlow.get(flowKey)
+    items = scope?.items ?? []
+  }
+  const liveKey = inspectedVariant ? 'variant:' + inspectedVariant : liveStep ? 'variant:' + liveStep
+    : active && officialScreens.visible(active) ? 'frame:' + active : null
   const sourceKey = scope?.keys.has(liveKey) ? liveKey : null
   const activeKey = inspectedVariant || preview.hasAttribute('data-frame-selected') ? sourceKey : null
   let selectedKey = activeKey
@@ -668,13 +881,11 @@ function getOutline() {
       while (key && !pathKeys.has(key)) { pathKeys.add(key); key = scope.keys.get(key) }
     }
   }
-  const visibleRoots = focusedSection && new Set([...focusedRoots].map(root => root.dataset.sectionKey ?? 'variant:' + root.dataset.variant))
-  const items = visibleRoots ? (scope?.items ?? []).filter(item => visibleRoots.has(item.key)) : scope?.items ?? []
-  const flows = visibleRoots && scope ? [{ key: scope.key, label: scope.label, items }] :
-    [...outlinesByFlow.values()].map(({ key, label, items }) => ({ key, label, items }))
-  return { sketchItems: sketches?.outline(focusedSection?.key ?? null), primarySketch: sketches?.primaryKey, sketchSelection: sketches?.selectedKeys, large, pathKeys: [...pathKeys], items, flows, flowKey, flowFrameId, activeKey, sourceKey, disclosureRequest,
-    hoverKey: scope?.keys.has(hoverKey) || isFlowKey(hoverKey) ? hoverKey : null,
-    selectedKey: scope?.keys.has(selectedKey) || isFlowKey(selectedKey) ? selectedKey : null }
+  const flows = visibleRoots && scope ? [{ key: scope.key, label: scope.label, items }] : sidebarFlows.map(({ key, label, items }) => ({ key, label, items }))
+  return { sketchItems: sketches?.outline(focusedSection?.key ?? null), primarySketch: sketches?.primaryKey, sketchSelection: sketches?.selectedKeys, large, pathKeys: [...pathKeys], items, flows,
+    flowKey: mergedFlowKey, flowFrameId, activeKey, sourceKey, disclosureRequest,
+    hoverKey: scope?.keys.has(hoverKey) || isFlowKey(hoverKey) ? sidebarFlowKey(hoverKey) : null,
+    selectedKey: scope?.keys.has(selectedKey) || isFlowKey(selectedKey) ? sidebarFlowKey(selectedKey) : null }
 }
 
 function revealSectionRow(frame) {
@@ -746,7 +957,9 @@ async function onOpenOutline(key, options) {
     review.focusVariant(key.slice(8), { scrollCard: true, scrollRail: true })
     return
   }
-  if (focusedSection && !key.startsWith('section:') && !focusedSection.ids.has(key.slice('variant:'.length))) clearFilter()
+  const visibleSource = key.startsWith('frame:') && focusedSources.has(key.slice('frame:'.length))
+  if (focusedSection && !key.startsWith('section:') && !visibleSource && !focusedSection.ids.has(key.slice('variant:'.length))) clearFilter()
+  else if (review.visible && focusedSection) setFilterLens('canvas', null, visibleSource ? cardAnchor(cards.get(key.slice(6))) : null)
   else setReview(false)
   if (key.startsWith('flow:')) {
     const group = groups.find(group => group.key === key.slice(5) && (groups.length > 1 || group.recorded))
@@ -871,8 +1084,24 @@ function applyLiveStep(step) {
   live?.setLive(true)
   live?.setStatus(null)
   document.body.toggleAttribute('data-live-step', Boolean(liveStep))
-  if (live) sizeFrame(preview, live.bounds)
-  else if (previous && active) sizeFrame(preview, viewOf(active))
+  syncFocusLiveSource()
+  if (live) {
+    sizeFrame(preview, live.bounds)
+    sizeFrame(liveStepMarks, live.bounds)
+  } else if (previous && active) {
+    sizeFrame(preview, viewOf(active))
+  }
+  syncLiveMarks()
+}
+
+// While filtered, the live app stays over its screen only when that screen is one of the filter's sources.
+function syncFocusLiveSource() {
+  document.body.toggleAttribute('data-focus-live-source', Boolean(focusedSection && !liveStep && active && focusedSources.has(active)))
+}
+
+// Guardrail: see docs/decisions/comment-vs-design-tools.md
+function syncLiveMarks() {
+  canvasMarks?.setLiveStep(liveStep ?? (active ? 'screen:' + active : null), liveStepMarks)
 }
 
 // Return a gathered card to its photo. The live app goes back to its map card.
@@ -889,10 +1118,10 @@ const gatheredPhotoOnly = item => Boolean(item.photo?.screenshotOnly) || isScree
 
 // Plain click and Command-click both open the real app over the card. Regular
 // clicks inside it stay blocked by lockAppClick, exactly as on the map.
-async function openGathered(handle, event) {
+async function openGathered(handle, event, { focusReview = true } = {}) {
   const item = handle.definition
   if (!expanded || resizing || event?.currentTarget?.getAttribute?.('aria-disabled') === 'true') return
-  review.focusCanvasVariant(item.id)
+  if (focusReview) review.focusCanvasVariant(item.id)
   const frame = framesById.get(item.sourceFrame)
   if (item.sourceMissing || !frame || gatheredPhotoOnly(item)) return
   if (!clearCanvasSelection(frame.id)) return
@@ -1039,6 +1268,14 @@ function clearCanvasInspection() {
   if (clearCanvasSelection()) dismissInspectorPopover()
 }
 
+// A split row's "From" link: pan to the screen the row continues from, keeping the zoom.
+function panToScreen(id) {
+  if (!expanded || !cards.has(id)) return
+  ensureFlowMounted(id)
+  center(id, viewport.clientWidth - dock.offsetWidth)
+  position()
+}
+
 function center(id, width = viewport.clientWidth) {
   centerCard(cards.get(id), width)
 }
@@ -1076,6 +1313,21 @@ function isBoxInExposedViewport(box, { minScale = 0 } = {}) {
   const oy = Math.min(y2, bottom) - Math.max(y1, top)
   if (ox <= 0 || oy <= 0) return false
   return ox >= Math.min(Math.max(1, x2 - x1), width) * .25 && oy >= Math.min(Math.max(1, y2 - y1), height) * .25
+}
+
+function isBoxFullyInExposedViewport(box) {
+  if (!box) return false
+  const { view, left, right, top, bottom } = exposedCanvasBounds()
+  const width = right - left, height = bottom - top
+  if (width <= 0 || height <= 0) return false
+  const x1 = view.left + camera.x + box.x * camera.scale
+  const y1 = view.top + camera.y + box.y * camera.scale
+  const w = box.width * camera.scale
+  const h = ((box.labelHeight ?? 0) + box.height) * camera.scale
+  const pad = 12
+  const fitX = w <= width - pad * 2 ? (x1 >= left + pad && x1 + w <= right - pad) : (x1 <= left + pad && x1 + w >= right - pad)
+  const fitY = h <= height - pad * 2 ? (y1 >= top + pad && y1 + h <= bottom - pad) : (y1 <= top + pad && y1 + h >= bottom - pad)
+  return fitX && fitY
 }
 
 // Sidebar navigation centers on the exposed canvas after the new panels mount.
@@ -1822,6 +2074,8 @@ function refreshVariants() {
       variantFrames.delete(id)
     }
   }
+  syncAuditSections(definitions)
+  syncExplorationPills(definitions)
   layoutVariantSections = mountVariantSections(map, definitions, framesById, (parent, item) => {
     const existing = variantFrames.get(item.id)
     // Live-only apps and persisted custom geometry retain their DOM surfaces.
@@ -1845,7 +2099,7 @@ function refreshVariants() {
       if (!lazy && frame.paintSurface) background.restore(frame.paintSurface)
     }
     return frame
-  }, selectSection, layout, focusVariantSection)
+  }, selectSection, layout, focusVariantSection, name => review.store.section(name))
   if (selectedSection && !selectedSection.isConnected) markSection(null)
   if (savedSurfaces.size) {
     for (const section of map.querySelectorAll('.variant-section')) {
@@ -1856,6 +2110,20 @@ function refreshVariants() {
   layout()
   canvasMarks?.syncFrames(variantFrames)
   sidebar?.refreshOutline()
+}
+
+// One pill per official screen with explorations in its lane; audits live at the bottom, not under a screen.
+function syncExplorationPills(definitions) {
+  const byScreen = new Map()
+  for (const item of definitions) {
+    const card = typeof item?.id === 'string' && cards.get(item.anchor)
+    if (!card || card.recorded) continue
+    if (isAuditSection(JSON.stringify([item.anchor, variantSectionName(item, framesById.get(item.anchor))]))) continue
+    if (!byScreen.has(item.anchor)) byScreen.set(item.anchor, { label: officialScreens.label(item.anchor), items: [] })
+    byScreen.get(item.anchor).items.push({ id: item.id, label: item.label || item.id, created: item.updated ?? item.created })
+  }
+  for (const entry of byScreen.values()) entry.items.sort((a, b) => (b.created ?? 0) - (a.created ?? 0))
+  explorations?.update(byScreen)
 }
 
 function focusedFrames() {
@@ -1876,14 +2144,33 @@ function syncFocusedRoots(frames) {
     }
     if (root) roots.add(root)
   }
+  for (const id of focusedSources) {
+    ensureFlowMounted(id)
+    const card = cards.get(id)
+    if (card) roots.add(card.button)
+  }
   for (const root of focusedRoots) if (!roots.has(root)) root.removeAttribute('data-focus-root')
   for (const root of roots) root.setAttribute('data-focus-root', '')
   focusedRoots = roots
 }
 
+function sectionSources(section) {
+  const ids = new Set()
+  for (const item of section?.entries ?? []) {
+    for (const id of [item.anchor, item.sourceFrame]) if (typeof id === 'string' && cards.has(id) && !cards.get(id).recorded) ids.add(id)
+  }
+  return ids
+}
+
+// A cross-screen audit section sits in the bottom zone, away from its source screens.
+const isAuditSection = key => auditSectionKeys.has('section:' + key)
+
 function setFocusedSection(section, { syncCanvas = true } = {}) {
   focusedSection = section && { key: section.key, name: section.name, ids: new Set(section.entries.map(item => item.id)) }
+  focusedSources = sectionSources(focusedSection && section)
   if (liveStep && focusedSection && !focusedSection.ids.has(liveStep)) leaveLiveStep()
+  syncFocusLiveSource()
+  explorations?.close()
   document.body.toggleAttribute('data-variant-focus', Boolean(focusedSection))
   focusBar.hidden = !focusedSection
   review.lensPill.setVisible(Boolean(focusedSection))
@@ -1894,12 +2181,42 @@ function setFocusedSection(section, { syncCanvas = true } = {}) {
   if (syncCanvas) review.setCanvasFocus(section ?? null)
 }
 
+// The card a cleared filter keeps in place: the selected or live one (a variant, or the official source
+// screen), else whichever visible card, explorations and sources alike, sits nearest the middle.
+// Returns { frame, read } where `read` gives the card's canvas position, or null.
+function filterFocusCard() {
+  for (const id of [inspectedVariant, liveStep, selectedFrameSurface?.variant]) {
+    const frame = id && variantFrames.get(id)
+    if (frame?.bounds && !frame.hidden) return { frame, read: variantAnchor(frame) }
+  }
+  if (active && selectedOriginal === active && focusedSources.has(active)) return { read: cardAnchor(cards.get(active)) }
+  const middleX = (viewport.clientWidth / 2 - camera.x) / camera.scale
+  const middleY = (viewport.clientHeight / 2 - camera.y) / camera.scale
+  let best = null, bestDistance = Infinity
+  const consider = (box, choice) => {
+    const distance = Math.hypot(box.x + box.width / 2 - middleX, box.y + box.labelHeight + box.height / 2 - middleY)
+    if (distance < bestDistance) { best = choice; bestDistance = distance }
+  }
+  for (const frame of focusedFrames()) {
+    if (frame.bounds && !frame.hidden) consider(frame.bounds, { frame, read: variantAnchor(frame) })
+  }
+  for (const id of focusedSources) consider(cards.get(id), { read: cardAnchor(cards.get(id)) })
+  return best
+}
+
 function clearFilter() {
   if (!focusedSection && !review.visible) return
+  const onCanvas = expanded && !review.visible
   setReview(false)
   if (focusedSection) {
-    setFocusedSection(null)
-    layout()
+    // Clearing a filter never hides or moves the card in focus: open its collapsed
+    // sections and keep it at the same place on screen.
+    const pinned = onCanvas ? filterFocusCard() : null
+    holdCamera(pinned?.read, () => {
+      setFocusedSection(null)
+      layout()
+      if (pinned?.frame?.hidden) revealSectionRow(pinned.frame)
+    })
     canvasMarks?.syncFrames(variantFrames)
     sidebar?.refreshOutline()
   }
@@ -1916,7 +2233,9 @@ function toggleFilterSection(key) {
   applyFilter(key, review.visible ? 'grid' : 'canvas')
 }
 
-function applyFilter(key, lens = 'canvas', anchorCard = null) {
+// `hold` keeps one card still on screen while the filter applies (filtering in place); without it
+// the Canvas lens fits the explorations and, for a lane section, the screen above them.
+function applyFilter(key, lens = 'canvas', anchorCard = null, hold = null) {
   if (resizing) return false
   if (!expanded) toggleView()
   const section = review.section(key)
@@ -1926,10 +2245,10 @@ function applyFilter(key, lens = 'canvas', anchorCard = null) {
   review.select(key)
   setFocusedSection(section, { syncCanvas: false })
   flowFrameId = frames[0].id
-  return setFilterLens(lens, anchorCard)
+  return setFilterLens(lens, anchorCard, hold)
 }
 
-function setFilterLens(lens, anchorCard = null) {
+function setFilterLens(lens, anchorCard = null, hold = null) {
   if (!focusedSection) return false
   const section = review.section(focusedSection.key)
   if (!section) return false
@@ -1944,11 +2263,12 @@ function setFilterLens(lens, anchorCard = null) {
   }
   setReview(false)
   review.setCanvasFocus(section)
-  layout()
+  holdCamera(hold, layout)
   canvasMarks?.syncFrames(variantFrames)
-  const frames = focusedFrames()
   const anchored = anchorCard && variantFrames.get(anchorCard.variantId)
-  if (anchored && !anchored.hidden && anchored.bounds.width > 0 && anchorCard.previewRect?.width > 0) {
+  if (hold) {
+    // Filtering in place: the camera already kept the chosen card still.
+  } else if (anchored && !anchored.hidden && anchored.bounds.width > 0 && anchorCard.previewRect?.width > 0) {
     const vp = viewport.getBoundingClientRect()
     const b = anchored.bounds
     camera.scale = Math.min(1, Math.max(minZoom, anchorCard.previewRect.width / b.width))
@@ -1957,14 +2277,75 @@ function setFilterLens(lens, anchorCard = null) {
     position()
   } else {
     const width = viewport.clientWidth - (document.querySelector('#variant-properties')?.offsetWidth || dock.offsetWidth)
-    fitCards(frames.filter(frame => !frame.hidden).map(frame => frame.bounds), width, viewport.clientHeight)
+    fitCards(filteredFitCards(), width, viewport.clientHeight)
   }
   sidebar?.refreshOutline()
   return true
 }
 
+function filteredFitCards() {
+  const board = focusedFrames().filter(frame => !frame.hidden).map(frame => frame.bounds)
+  // A lane sits right under its screen, so both fit; an audit's sources are spread over many rows.
+  if (focusedSection && !isAuditSection(focusedSection.key)) for (const id of focusedSources) board.push(cards.get(id))
+  return board
+}
+
+// A section's focus icon filters in place when its screen or its first card is already in view.
 function focusVariantSection(key) {
-  applyFilter(key, 'canvas')
+  const section = review.section(key)
+  if (!expanded || review.visible || !section) { applyFilter(key, 'canvas'); return }
+  const visibleCard = [...sectionSources(section)].map(id => cards.get(id)).find(card => isBoxInExposedViewport(card))
+  const first = section.entries.map(item => variantFrames.get(item.id)).find(frame => frame?.bounds && !frame.hidden)
+  const anyExplorationVisible = section.entries.some(item => {
+    const frame = variantFrames.get(item.id)
+    return frame?.bounds && !frame.hidden && isBoxInExposedViewport(frame.bounds)
+  })
+  const hold = anyExplorationVisible
+    ? (visibleCard ? cardAnchor(visibleCard) : first && isBoxInExposedViewport(first.bounds) ? variantAnchor(first) : null)
+    : null
+  applyFilter(key, 'canvas', null, hold)
+}
+
+// The exploration pill's sections: lane sections anchored to the screen, in lane order.
+function screenSectionKeys(frameId) {
+  const keys = []
+  for (const item of data.variants ?? []) {
+    if (item.anchor !== frameId) continue
+    const key = JSON.stringify([item.anchor, variantSectionName(item, framesById.get(item.anchor))])
+    if (!isAuditSection(key) && !keys.includes(key)) keys.push(key)
+  }
+  return keys
+}
+
+// The pill and the popover's filter icon: keep the screen still when at least one of its
+// explorations is already in view; otherwise fit the screen and its explorations together.
+function filterScreenInPlace(frameId) {
+  const key = screenSectionKeys(frameId)[0]
+  if (!key || resizing) return false
+  if (focusedSection?.key === key) return true
+  const section = review.section(key)
+  const anyExplorationVisible = Boolean(section?.entries.some(item => {
+    const frame = variantFrames.get(item.id)
+    return frame?.bounds && !frame.hidden && isBoxInExposedViewport(frame.bounds)
+  }))
+  return applyFilter(key, 'canvas', null, anyExplorationVisible ? cardAnchor(cards.get(frameId)) : null)
+}
+
+// A popover row: filter in place to the row's section, then select the exploration,
+// panning unless it already fits fully inside the visible canvas. Never opens a live screen.
+function openExploration(variantId) {
+  const item = data.variants?.find(variant => variant.id === variantId)
+  if (!item) return
+  const key = JSON.stringify([item.anchor, variantSectionName(item, framesById.get(item.anchor))])
+  if (focusedSection?.key !== key && !applyFilter(key, 'canvas', null, cardAnchor(cards.get(item.anchor)))) return
+  const frame = variantFrames.get(variantId)
+  if (!frame?.bounds || frame.hidden) return
+  frame.mount?.()
+  if (!isBoxFullyInExposedViewport(frame.bounds)) {
+    const b = frame.bounds
+    focusSidebarPoint(b.x + b.width / 2, b.y + b.labelHeight + b.height / 2, camera.scale)
+  }
+  inspectVariant({ variant: variantId }, 'surface')
 }
 
 let reviewPinch = 0
@@ -1972,6 +2353,7 @@ let lastReviewPinch = -Infinity
 function setReview(open) {
   if (open === review.visible) return
   if (open) {
+    explorations?.close()
     reviewPinch = 0
     lastReviewPinch = -Infinity
     clearHover()
@@ -1984,6 +2366,7 @@ function setReview(open) {
 
 function toggleView() {
   if (resizing) return
+  explorations?.close()
   pendingInspectTarget = null
   expanded = !expanded
   document.body.toggleAttribute('data-expanded', expanded)
@@ -2167,7 +2550,7 @@ zoomPreset.addEventListener('change', () => {
   const height = viewport.clientHeight
   if (zoomPreset.value === 'fit') {
     if (focusedSection) {
-      fitCards(focusedFrames().map(frame => frame.bounds), width, height)
+      fitCards(filteredFitCards(), width, height)
       return
     }
     const board = [...cards.values(), ...(sketches?.bounds() ?? [])]
@@ -2351,7 +2734,8 @@ createCanvasFind({
   },
   focusItem(item) {
     const previous = selectedFrameSurface
-    if (focusedSection && (item.kind === 'flow' || !focusedSection.ids.has(item.id))) clearFilter()
+    if (focusedSection && (item.kind === 'flow' ? !focusedSources.has(item.id) : !focusedSection.ids.has(item.id))) clearFilter()
+    else if (review.visible && focusedSection) setFilterLens('canvas', null, item.kind === 'flow' ? cardAnchor(cards.get(item.id)) : null)
     else setReview(false)
     if (item.kind === 'flow') {
       if (selectFrameSurface(item.id)) focusSidebarFrame(cards.get(item.id), camera.scale)
@@ -2606,7 +2990,9 @@ viewport.addEventListener('click', event => {
 }, true)
 
 viewport.addEventListener('click', event => {
-  if (event.isTrusted && !event.composedPath().some(node => node.matches?.('.flow-frame, .linked-frame, .variant-section-surface, #workspace-toolbar, #sketch-toolbar, #localhost-inspector-dock, #variant-properties, #canvas-sketch, #sketch-save, #variant-review, .variant-focus-bar'))) {
+  // A Comment click places a draft; it must not close the Feedback panel it opens.
+  if (viewport.dataset.sketchTool === 'comment') return
+  if (event.isTrusted && !event.composedPath().some(node => node.matches?.('.flow-frame, .linked-frame, .variant-section-surface, .screen-mark-anchor, #live-step-marks, #workspace-toolbar, #sketch-toolbar, #localhost-inspector-dock, #variant-properties, #canvas-sketch, #sketch-save, #variant-review, .variant-focus-bar'))) {
     clearCanvasInspection()
   }
 })
@@ -2625,6 +3011,11 @@ window.addEventListener('keydown', event => {
     if (review.activeMarkId) { review.setActiveMark(null); return }
     if (sketches?.hasSelection) { sketches.clearSelection(); return }
     clearFilter()
+    return
+  }
+  if (event.isTrusted && !event.defaultPrevented && event.key === 'Escape' && canvasMarks?.hasDraft()) {
+    event.preventDefault()
+    canvasMarks.clearDrafts()
     return
   }
   updateInspectModifier(event)
@@ -2660,7 +3051,7 @@ viewport.addEventListener('pointerdown', event => {
       prepare(frame)
     }
   }
-  if (!review.visible && review.activeMarkId && !event.target.closest('.vr-reaction-strip, .variant-review-box, .vr-vector-mark, .vr-vector-tag, .vr-text-mark, .vr-text-input, .vr-feedback-rail')) {
+  if (!review.visible && review.activeMarkId && !event.target.closest('.vr-reaction-strip, .vr-comment-box, .vr-pin-mark, .variant-review-box, .vr-vector-mark, .vr-vector-tag, .vr-text-mark, .vr-text-input, .vr-feedback-rail')) {
     review.setActiveMark(null)
   }
 }, true)
@@ -2964,8 +3355,10 @@ sidebar = connectSidebar({
   },
 })
 if (document.body.hasAttribute('data-canvas-editor')) {
+  // Compute pre-split legacy card positions before sketches load so legacy sketches anchor to the right screen.
+  if (data.variants?.length) layout()
   sketches = connectSketch({ viewport, dock, background, getCamera: () => displayedCamera, onOutline: () => sidebar?.refreshOutline(),
-    onHover: key => sidebar?.hoverSketch(key), sketchesPromise,
+    onHover: key => sidebar?.hoverSketch(key), sketchesPromise, screens: () => cards,
     onToggleAnnotations: () => review.toggleAnnotations(),
     onScreenToolPointerDown: (tool, event) => canvasMarks?.handleToolPointerDown(tool, event) ?? false,
     onToolChange: tool => {
@@ -3079,7 +3472,18 @@ if (data.capturing) {
   const unknown = new Set()
   watchFrameStream(update => {
     const result = updateFrames(update)
-    if (result.needsLayout) layout()
+    if (update.capturing === false && data.capturing) {
+      // Capture settled: split long rows now, once, and never while pictures still arrive.
+      data.capturing = false
+      const captured = data.frames.filter(frame => cards.has(frame.id))
+      regroup([...groupFlowFrames(captured, data.connections), ...recordedFlows])
+      groupByFrame.clear()
+      for (const group of groups) for (const frame of group.frames) groupByFrame.set(frame.id, group)
+      if (selectedFlow && !groups.includes(selectedFlow)) markFlow(null)
+      outlinesByFlow = null
+      layout()
+      sidebar?.refreshOutline()
+    } else if (result.needsLayout) layout()
     if (result.updated) schedulePreviewUpdate()
     const before = unknown.size
     for (const id of result.unknown) unknown.add(id)

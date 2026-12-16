@@ -1,16 +1,30 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: Frame and wire windowing share the same layout, spatial index and mount lifecycle.
+import { splitFlowRows } from './flow-rows.mjs'
 import { restoreStandardPreview } from './sharp-previews.mjs'
 
 const frameLabelHeight = 45
 
 export const flowHeadingSpace = 80
 export const frameGap = 240
+// Room between a row and its exploration lane, for section titles and summaries.
+export const laneGap = 200
+const rowGap = 320
 
 // Keep CSS lengths small near the camera. Browsers clamp absolute layout
 // positions near 33 million pixels, even when the final screen position is 0.
 export function positionOnCanvas(element, x, y) {
   element.style.left = 'calc((' + x + ' - var(--canvas-origin-x, 0)) * 1px)'
   element.style.top = 'calc((' + y + ' - var(--canvas-origin-y, 0)) * 1px)'
+}
+
+// Only render-frames positions screen cards and row headings. A relayout writes positions for
+// mounted ones that moved; a windowed card or heading takes its place when it mounts.
+const placedAt = new WeakMap()
+function placeOnce(element, x, y) {
+  const at = placedAt.get(element)
+  if (at?.x === x && at.y === y) return
+  placedAt.set(element, { x, y })
+  positionOnCanvas(element, x, y)
 }
 
 export function canvasCamera(map) {
@@ -39,7 +53,7 @@ export function canvasCamera(map) {
   }
 }
 
-export function groupFlowFrames(frames) {
+export function groupFlowFrames(frames, connections = [], options) {
   // Keep hash-router pages distinct and put query variants under their base screen.
   const paths = new Set(frames.map(frame => flowPath(frame.route)))
   function flowPath(route) {
@@ -69,11 +83,26 @@ export function groupFlowFrames(frames) {
   for (const group of groups.values()) {
     if (labels.get(group.label) > 1) group.label += ' · ' + group.key
   }
-  return [...groups.values()]
+  return splitFlowRows([...groups.values()], connections, options)
+}
+
+// A split row links back to the screen it continues from: wires only join screens in one row.
+function originLink(group, onOrigin) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'flow-origin'
+  button.dataset.originFrame = group.origin.id
+  button.textContent = 'From ' + group.origin.label
+  button.setAttribute('aria-label', 'Go to ' + group.origin.label + ', where ' + group.label + ' starts')
+  button.addEventListener('click', event => {
+    event.stopPropagation()
+    onOrigin?.(group.origin.id)
+  })
+  return button
 }
 
 export function renderFrames(map, data, groups, activate, viewOf, previews, switchToDesktop,
-  { gap = frameGap, ordered = false, windowing = false } = {}) {
+  { gap = frameGap, ordered = false, windowing = false, onOrigin } = {}) {
   const cards = new Map()
   const headings = new Map()
   const useWindowing = windowing && data.frames.length >= 40
@@ -132,25 +161,30 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
     cards.set(frame.id, card)
     if (!useWindowing) map.append(button)
   }
-  for (const group of groups) {
-    const first = cards.get(group.frames[0].id)
-    if (group.frames.length === 1) {
-      first.labelHeight = 0
-      first.button.classList.add('single-screen')
-      const title = first.button.firstElementChild
-      title.textContent = group.label
-      title.className = 'flow-heading'
-      title.style.top = -flowHeadingSpace + 'px'
-      continue
+  function titleRows() {
+    for (const group of groups) {
+      const first = cards.get(group.frames[0].id)
+      // A one-screen row titles its card; a linked row keeps a heading for its origin link.
+      if (group.frames.length === 1 && !group.origin) {
+        first.labelHeight = 0
+        first.button.classList.add('single-screen')
+        const title = first.button.firstElementChild
+        title.textContent = group.label
+        title.className = 'flow-heading'
+        title.style.top = -flowHeadingSpace + 'px'
+        continue
+      }
+      const heading = document.createElement('h2')
+      heading.className = 'flow-heading'
+      heading.dataset.outlineFlow = 'flow:' + group.key
+      heading.textContent = group.label
+      if (group.origin) heading.append(originLink(group, onOrigin))
+      if (group.recorded) heading.dataset.recordedFlow = ''
+      headings.set(group, heading)
+      if (!useWindowing) first.button.before(heading)
     }
-    const heading = document.createElement('h2')
-    heading.className = 'flow-heading'
-    heading.dataset.outlineFlow = 'flow:' + group.key
-    heading.textContent = group.label
-    if (group.recorded) heading.dataset.recordedFlow = ''
-    headings.set(group, heading)
-    if (!useWindowing) first.button.before(heading)
   }
+  titleRows()
   const wireLayer = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
   wireLayer.classList.add('connections')
   const wirePath = document.createElementNS(wireLayer.namespaceURI, 'path')
@@ -188,12 +222,21 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
     if (mountedCards.has(card)) return
     mountedCards.add(card)
     applyCardSrc(card)
+    if (card.view) placeOnce(card.button, card.x, card.y)
     map.append(card.button)
+  }
+
+  function mountHeading(heading) {
+    mountedHeadings.add(heading)
+    const rect = headingRects.get(heading)
+    if (rect) placeOnce(heading, 0, rect.y)
+    map.append(heading)
   }
 
   function releaseCard(card) {
     if (!mountedCards.has(card)) return
-    if (card.button.classList.contains('active') || card.button.getAttribute('aria-busy') === 'true' ||
+    // A filter's source screen stays mounted while the filter keeps it visible.
+    if (card.button.classList.contains('active') || card.button.hasAttribute('data-focus-root') || card.button.getAttribute('aria-busy') === 'true' ||
         card.button.getAttribute('aria-pressed') === 'true' || card.button.contains(document.activeElement)) return
     mountedCards.delete(card)
     restoreStandardPreview(card)
@@ -248,7 +291,7 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
     const activeWindowing = useWindowing && expanded && lastView
     if (!activeWindowing) {
       if (allMounted) return
-      for (const heading of headings.values()) if (!mountedHeadings.has(heading)) { mountedHeadings.add(heading); map.append(heading) }
+      for (const heading of headings.values()) if (!mountedHeadings.has(heading)) mountHeading(heading)
       for (const card of cards.values()) mountCard(card)
       drawWires(null)
       allMounted = true
@@ -273,7 +316,7 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
     for (const card of wanted) mountCard(card)
     for (const [heading, rect] of headingRects) {
       const show = rect.y + 80 >= bounds.top && rect.y <= bounds.bottom && rect.right >= bounds.left && rect.left <= bounds.right
-      if (show && !mountedHeadings.has(heading)) { mountedHeadings.add(heading); map.append(heading) }
+      if (show && !mountedHeadings.has(heading)) mountHeading(heading)
       else if (!show && mountedHeadings.has(heading)) { mountedHeadings.delete(heading); heading.remove() }
     }
     drawWires(bounds)
@@ -376,7 +419,43 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
     if (card) mountCard(card)
   }
 
-  function layout(placeExtras) {
+  // Where each screen sits in the clean reference layout (one URL row, nothing between screens)
+  // and where it sat in the legacy pre-split layout (explorations inline beside their screen).
+  function placeReference(legacyInline) {
+    let y = 0
+    let ly = 0
+    for (const source of new Set(groups.map(group => group.source ?? group))) {
+      y += flowHeadingSpace
+      ly += flowHeadingSpace
+      let x = 0
+      let lx = 0
+      let rowHeight = 0
+      let legacyRowHeight = 0
+      const labelHeight = source.frames.length === 1 ? 0 : frameLabelHeight
+      for (const frame of source.frames) {
+        const card = cards.get(frame.id)
+        if (!card?.view) continue
+        // Fixed desktop sizes, so a device switch or a hugged screen never changes saved positions.
+        const view = card.recorded ? card : viewOf(card.id, 'desktop')
+        const width = view.width, height = view.fixedHeight ?? view.height
+        card.reference = { x, y, width, height: height + labelHeight }
+        card.legacy = { x: lx, y: ly, width, height: height + labelHeight }
+        x += width + gap
+        rowHeight = Math.max(rowHeight, height + labelHeight)
+        const occupied = legacyInline?.(card)
+        lx += width + gap + ((occupied?.slotWidth ?? width) + gap) * (occupied?.columns ?? 0)
+        legacyRowHeight = Math.max(legacyRowHeight, height + labelHeight + (occupied?.extraHeight ?? 0))
+      }
+      y += rowHeight + rowGap
+      ly += legacyRowHeight + rowGap
+    }
+  }
+
+  // Three zones, top to bottom: each official row with its exploration lane directly under it,
+  // then the cross-screen audits. `inline` places only the paired comparison beside its card;
+  // `lane(rowCards, top)` and `bottom(top, width)` return the { right, bottom } they used.
+  // Guardrail: see docs/decisions/canvas-three-zone-layout.md
+  function layout({ inline, lane, bottom, legacyInline } = {}) {
     cells.clear()
     headingRects.clear()
     allMounted = false
@@ -385,10 +464,11 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
     for (const group of groups) {
       const heading = headings.get(group)
       const groupY = y
-      if (heading) positionOnCanvas(heading, 0, y)
+      if (heading && mountedHeadings.has(heading)) placeOnce(heading, 0, y)
       y += flowHeadingSpace
       let x = 0
       let rowHeight = 0
+      const rowCards = []
       for (const frame of group.frames) {
         const card = cards.get(frame.id)
         const recordedWidth = card.recorded && Math.min(data.viewport.width, frame.width)
@@ -415,7 +495,7 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
             card.unavailable.replaceChildren(reason, detail, action)
           } else card.unavailable.textContent = missingPreview
         }
-        positionOnCanvas(card.button, x, y)
+        if (mountedCards.has(card)) placeOnce(card.button, x, y)
         card.button.style.width = width + 'px'
         assignFiles(card, frame)
         card.unavailable.style.height = cardHeight + 'px'
@@ -425,18 +505,50 @@ export function renderFrames(map, data, groups, activate, viewOf, previews, swit
           if (!bucket) cells.set(key, bucket = [])
           bucket.push(card)
         })
-        const occupied = placeExtras?.(card)
+        rowCards.push(card)
+        const occupied = inline?.(card)
         x += width + gap + ((occupied?.slotWidth ?? width) + gap) * (occupied?.columns ?? 0)
         if (x > maxRight) maxRight = x
         rowHeight = Math.max(rowHeight, cardHeight + card.labelHeight + (occupied?.extraHeight ?? 0))
       }
       if (heading) headingRects.set(heading, { left: 0, right: Math.max(x, 1200), y: groupY })
-      y += rowHeight + 320
+      y += rowHeight
+      const explored = lane?.(rowCards, y + laneGap)
+      if (explored) {
+        y = Math.max(y, explored.bottom)
+        maxRight = Math.max(maxRight, explored.right)
+      }
+      y += rowGap
     }
+    const audits = bottom?.(y + laneGap, Math.max(maxRight, 1200))
+    if (audits) {
+      y = Math.max(y, audits.bottom + rowGap)
+      maxRight = Math.max(maxRight, audits.right)
+    }
+    placeReference(legacyInline)
     boardArea = maxRight * y
     if (lastView) updateVisible(true, lastView.view, lastView.width, lastView.height)
     else drawWires(null)
   }
   layout()
-  return { cards, headings, layout, updateVisible, ensureMounted, updateFrames, boardArea: () => boardArea }
+  // Capture settled: swap in the split rows once. The caller lays the board out again.
+  function regroup(next) {
+    for (const heading of headings.values()) heading.remove()
+    headings.clear()
+    mountedHeadings.clear()
+    headingRects.clear()
+    for (const group of groups) {
+      const card = group.frames.length === 1 ? cards.get(group.frames[0].id) : null
+      if (!card?.button.classList.contains('single-screen')) continue
+      card.labelHeight = frameLabelHeight
+      card.button.classList.remove('single-screen')
+      Object.assign(card.title, { textContent: frameById.get(card.id)?.label ?? '', className: '' })
+      card.title.style.top = ''
+    }
+    groups.splice(0, groups.length, ...next)
+    titleRows()
+    if (!useWindowing) for (const heading of headings.values()) mountedHeadings.add(heading)
+    allMounted = false
+  }
+  return { cards, headings, layout, updateVisible, ensureMounted, updateFrames, regroup, boardArea: () => boardArea }
 }

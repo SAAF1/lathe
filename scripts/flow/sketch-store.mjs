@@ -43,8 +43,10 @@ function validate(document) {
         (typeof object.sectionKey !== 'string' || !object.sectionKey.trim() || object.sectionKey.length > 240 || /[\r\n]/.test(object.sectionKey))) return false
     if (Object.hasOwn(object, 'callsign') &&
         (typeof object.callsign !== 'string' || !object.callsign.trim() || object.callsign.length > 40 || /[\r\n]/.test(object.callsign))) return false
+    if (Object.hasOwn(object, 'anchorFrame') && object.anchorFrame !== null &&
+        (typeof object.anchorFrame !== 'string' || !object.anchorFrame.trim() || object.anchorFrame.length > 160 || /[\r\n]/.test(object.anchorFrame))) return false
     const keys = Object.keys(object).length - Number(Object.hasOwn(object, 'name')) - Number(Object.hasOwn(object, 'parentId')) -
-      Number(Object.hasOwn(object, 'sectionKey')) - Number(Object.hasOwn(object, 'callsign'))
+      Number(Object.hasOwn(object, 'sectionKey')) - Number(Object.hasOwn(object, 'callsign')) - Number(Object.hasOwn(object, 'anchorFrame'))
     if (kind === 'text') {
       const wide = Object.hasOwn(object, 'width')
       const tall = Object.hasOwn(object, 'height')

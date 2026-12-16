@@ -1045,6 +1045,9 @@
     pendingNotice.toggleAttribute('data-error', error)
   }
   const send = (message) => window.phaseABridge(message)
+  // A saved app change makes the next canvas Cmd+Z undo app edits rather than sketches.
+  // Guardrail: see docs/decisions/sketch-storage-and-undo.md
+  const touchAppUndo = () => host.dispatchEvent(new Event('inspector-app-edit'))
   async function write(message, path, version) {
     if (journalRevision === null || !isCurrentRoute(path, version)) throw Error('Reload the page and try again.')
     try {
@@ -1064,6 +1067,7 @@
         return send({ ...message, expectedRevision: snapshot.revision })
       })
       if (!Number.isSafeInteger(result?.revision)) throw Error('Reload the page with the updated local helper.')
+      touchAppUndo()
       if (isCurrentRoute(path, version)) {
         journalRevision = result.revision
         if (Array.isArray(result.pending)) pendingRows = result.pending
@@ -1253,6 +1257,11 @@
       else if (event.detail?.design) editsUI.showDesign()
       setWorkspaceOpen(true, event.detail?.floating && usePopover())
     })
+    // Cmd+Z on the canvas after an app edit. A closed panel still undoes; an unavailable Undo stays a no-op.
+    host.addEventListener('request-inspector-undo', () => {
+      const undo = get('undo')
+      if (!root.querySelector('dialog[open]') && !undo.hidden && !undo.disabled) undo.click()
+    })
     host.addEventListener('hide-workspace-inspector', () => { closeVariablesForm(); setWorkspaceOpen(false) })
     host.addEventListener('clear-workspace-selection', event => {
       if (root.querySelector('dialog[open]')) event.preventDefault()
@@ -1268,7 +1277,7 @@
       focusTarget.focus({ preventScroll: true })
     }
   }
-  ui.bindInspectorShortcuts({ root, panel, selection, undo: get('undo'), parent: get('parent') })
+  ui.bindInspectorShortcuts({ host, root, panel, selection, undo: get('undo'), parent: get('parent') })
   window.addEventListener('pagehide', () => { ui.dismissTooltip(); ui.closeMenu(); revertDialog.dismiss() })
   async function commitEdit(node, property, requested, tokenOptions, selectionOnly = false, gridLayout = false) {
     if (comparing || !canEdit(node, property)) {
@@ -2009,7 +2018,10 @@
   }
 
   get('undo').onclick = () => run(async () => {
-    if (!comparing && effectsSession.undoLocal()) return
+    if (!comparing && effectsSession.undoLocal()) {
+      touchAppUndo()
+      return
+    }
     const id = recovery.lastSavedId
     if (!id || comparing) return
     const requestedRoute = currentRoute

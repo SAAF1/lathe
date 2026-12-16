@@ -163,7 +163,27 @@
 }
 .workspace-layers-tree[data-flow-sections] .workspace-layer-line { gap: 3px; }
 .workspace-layers-tree[data-flow-sections] .workspace-layer-caret { width: 12px; }
-[data-flow-scrolling] { scrollbar-width: none; }
+[data-flow-scrolling], [data-flow-scrolling] .workspace-layer-scroller { scrollbar-width: none; }
+
+/* Drilled-in flow: earlier flows, the open flow and later flows in three native scrollers.
+   Guardrail: see docs/decisions/sidebar-sticky-sandwich.md */
+.li-variables-layers:has(> .workspace-layers-tree[data-sandwich]) { display: flex; flex-direction: column; overflow: hidden; }
+.workspace-layers-tree[data-sandwich] {
+  flex: 1 1 0; min-block-size: 0; inline-size: auto; min-inline-size: 0;
+  container-type: size; gap: 0; padding-inline-start: 0;
+}
+.workspace-layer-scroller { overflow: auto; overscroll-behavior: none; outline: none; padding-inline-start: var(--li-gap); }
+.workspace-layer-scroller:is([data-area="top"], [data-area="bottom"]) { flex: none; max-block-size: 64px; }
+.workspace-layer-scroller[data-area="top"] { padding-block-end: 4px; border-block-end: 1px solid var(--li-border); }
+.workspace-layer-scroller[data-area="bottom"] { padding-block-start: 4px; border-block-start: 1px solid var(--li-border); }
+.workspace-layer-scroller[data-area="middle"] { flex: 1 1 0; min-block-size: 0; padding-block: 4px; }
+.workspace-layer-area {
+  display: flex; flex-direction: column; gap: var(--layer-row-gap);
+  inline-size: max-content; min-inline-size: 100%; box-sizing: border-box;
+}
+@container (max-height: 255.98px) {
+  .workspace-layer-scroller:is([data-area="top"], [data-area="bottom"]) { max-block-size: 32px; }
+}
 .workspace-layer-flow-overlay:popover-open {
   display: block; position: fixed; inset: auto; margin: 0; padding: 0 0 0 4px;
   border: 0; overflow: visible; background: transparent; color: var(--li-text);

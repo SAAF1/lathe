@@ -1,6 +1,6 @@
 (() => {
   const ui = window.LocalhostInspector
-  ui.bindInspectorShortcuts = ({ root, panel, selection, undo, parent }) => {
+  ui.bindInspectorShortcuts = ({ host, root, panel, selection, undo, parent }) => {
     const mac = /Mac|iPhone|iPad/i.test(navigator.platform)
     undo.setAttribute('aria-keyshortcuts', mac ? 'Meta+Z' : 'Control+Z')
     parent.setAttribute('aria-keyshortcuts', 'Shift+Enter')
@@ -18,7 +18,17 @@
           (target !== document.body && target !== document.documentElement))) return
       const primary = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
       let action
-      if (primary && !event.shiftKey && event.key.toLowerCase() === 'z') action = undo
+      if (primary && !event.shiftKey && event.key.toLowerCase() === 'z') {
+        // On the canvas, Undo follows the side edited last and never falls through to app edits.
+        // Guardrail: see docs/decisions/sketch-storage-and-undo.md
+        if (host.parentElement?.dataset.undoDomain === 'sketch') {
+          event.preventDefault()
+          event.stopPropagation()
+          host.dispatchEvent(new Event('request-sketch-undo'))
+          return
+        }
+        action = undo
+      }
       if (!event.metaKey && !event.ctrlKey && event.shiftKey && event.key === 'Enter') action = parent
       if (!action || action.hidden || action.disabled) return
       event.preventDefault()
