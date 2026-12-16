@@ -17,6 +17,71 @@ try {
   }
 } catch {}
 </script>
+<style>
+#notice[data-startup-error] {
+  inset: 50% auto auto 50%; transform: translate(-50%, -50%); z-index: 20; display: grid !important;
+  gap: 6px; width: min(440px, calc(100% - 32px)); box-sizing: border-box; padding: 16px 18px;
+  font: 14px/1.45 system-ui, sans-serif; color: #252823;
+}
+#notice[data-startup-error] strong { font-size: 15px; }
+#notice[data-startup-error] p { margin: 0; }
+#notice[data-startup-error] .notice-action { justify-self: start; margin-top: 6px; padding: 4px 12px; font-size: 13px; }
+</style>
+<script>
+// Until workspace.mjs marks the page ready, any uncaught failure replaces the blank canvas with
+// a plain message and a Reload button. Text goes in through textContent only.
+(() => {
+  const ready = () => Boolean(document.body?.hasAttribute('data-workspace-ready'))
+  const messageOf = reason => String(reason?.message || reason || '').replace(/^Uncaught (?:\w*Error: )?/, '').trim()
+  function show(detail) {
+    if (ready()) return
+    const notice = document.getElementById('notice')
+    if (!notice) {
+      document.addEventListener('DOMContentLoaded', () => show(detail), { once: true })
+      return
+    }
+    if (notice.hasAttribute('data-startup-error')) return
+    const title = document.createElement('strong')
+    title.textContent = 'This canvas could not open'
+    const message = document.createElement('p')
+    message.textContent = detail || 'Something went wrong while the canvas was starting.'
+    const hint = document.createElement('p')
+    hint.textContent = 'Make sure Lathe is still running in your terminal, then reload this page.'
+    const reload = document.createElement('button')
+    reload.type = 'button'
+    reload.className = 'notice-action'
+    reload.textContent = 'Reload'
+    reload.addEventListener('click', () => location.reload())
+    notice.replaceChildren(title, message, hint, reload)
+    notice.setAttribute('role', 'alert')
+    notice.setAttribute('data-startup-error', '')
+    notice.hidden = false
+  }
+  window.addEventListener('error', event => {
+    if (ready()) return
+    // Capture also sees script elements that failed to load; other resources are not startup failures.
+    if (event.target instanceof HTMLScriptElement) show('A canvas script could not be loaded: ' + (event.target.src || 'inline script'))
+    else if (event instanceof ErrorEvent) show(messageOf(event.error) || messageOf(event.message))
+  }, true)
+  window.addEventListener('unhandledrejection', event => { if (!ready()) show(messageOf(event.reason)) })
+  // A failure that the workspace recovered from should not cover the working canvas.
+  function clearOnceReady(observer) {
+    if (!ready()) return
+    observer?.disconnect()
+    const notice = document.getElementById('notice')
+    if (!notice?.hasAttribute('data-startup-error')) return
+    notice.removeAttribute('data-startup-error')
+    notice.removeAttribute('role')
+    notice.replaceChildren()
+    notice.hidden = true
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    if (ready()) return clearOnceReady()
+    new MutationObserver((_, observer) => clearOnceReady(observer))
+      .observe(document.body, { attributes: true, attributeFilter: ['data-workspace-ready'] })
+  }, { once: true })
+})()
+</script>
 <script type="module" src="./workspace.mjs"></script>
 <body>
 <aside id="workspace-sidebar" aria-label="Workspace sidebar" hidden></aside>
