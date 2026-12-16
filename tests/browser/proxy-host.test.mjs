@@ -125,6 +125,11 @@ async function createTestEnv(proxyOptions = {}) {
       res.end(JSON.stringify({ receivedBytes: body.length, sha256: createHash('sha256').update(body).digest('hex') }))
       return
     }
+    if (req.url === '/vite-dep.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'max-age=31536000,immutable' })
+      res.end('export const dep = 1\n')
+      return
+    }
     res.writeHead(404).end('Not found')
   })
   const closeWsSockets = attachWsEchoServer(upstream, req => wsRequests.push({ url: req.url, host: req.headers.host, origin: req.headers.origin }))
@@ -231,6 +236,9 @@ test('HTML injection strips stale headers, handles gzipped HTML, and rewrites re
     assert.equal(redirRes.status, 302)
     assert.equal(redirRes.headers.get('location'), `${env.proxy.origin}/after?ok=1`)
     assert.deepEqual(redirRes.headers.getSetCookie(), ['session=abc; Path=/', 'theme=dark; Path=/'])
+    const depRes = await fetch(env.proxy.origin + '/vite-dep.js')
+    assert.equal(depRes.status, 200)
+    assert.equal(depRes.headers.get('cache-control'), 'no-cache')
     assert.equal(env.proxy.getStats().htmlInjections, 2)
   } finally { await env.close() }
 })

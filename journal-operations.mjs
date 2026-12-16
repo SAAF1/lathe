@@ -17,7 +17,7 @@ export function journalSnapshot(message, journal, journalRoute, buttonSize) {
 // unsupported request never reports a bogus "changed in another tab" conflict.
 export const journalOperationTypes = new Set(['saveTextStyleDefinition', 'save', 'saveButtonSize', 'saveComponentProperty',
   'saveSharedPadding', 'savePairedPadding', 'saveCornerRadii', 'saveFlexLayout', 'saveGap', 'saveStroke', 'saveEffects', 'saveSelectionPaint',
-  'saveTextStyle', 'setPreviewVisibility', 'removeEdit', 'undo', 'resetAll', 'reset'])
+  'saveTypography', 'saveGridTracks', 'saveTextStyle', 'setPreviewVisibility', 'removeEdit', 'undo', 'resetAll', 'reset'])
 
 export function requireRevision(message, journal) {
   if (!Number.isSafeInteger(message.expectedRevision) || message.expectedRevision !== journal.revision) {
@@ -69,6 +69,10 @@ export async function applyJournalOperation(message, journal, { validators, jour
     journal.edits.push(...effectEdits(message.records, journal, editFrom))
   } else if (message.type === 'saveStroke') {
     journal.edits.push(...strokeEdits(message.records, journal, editFrom))
+  } else if (message.type === 'saveTypography') {
+    journal.edits.push(...typographyEdits(message.records, journal, editFrom))
+  } else if (message.type === 'saveGridTracks') {
+    journal.edits.push(...gridTrackEdits(message.records, journal, editFrom))
   } else if (message.type === 'saveSelectionPaint') {
     if (!Array.isArray(message.records) || message.records.length < 2) throw Error('Invalid selection color edit')
     const edits = message.records.map(record => editFrom(record, null))
@@ -204,5 +208,35 @@ function effectEdits(records, journal, editFrom) {
       edit.frameState !== first.frameState || edit.restore !== first.restore || JSON.stringify(edit.target) !== JSON.stringify(first.target))) {
     throw invalid()
   }
+  return edits.map(edit => ({ ...edit, group: first.id }))
+}
+
+// One Typography value applied to several text layers of one selection (one Undo step).
+const typographyProperties = new Set(['font-family', 'font-weight', 'font-size', 'line-height', 'letter-spacing', 'text-align'])
+function typographyEdits(records, journal, editFrom) {
+  const invalid = () => Error('Invalid grouped Typography operation')
+  if (!Array.isArray(records) || records.length < 2 || records.length > 50) throw invalid()
+  const edits = records.map(record => editFrom(record, null))
+  const [first] = edits
+  const ids = new Set(edits.map(edit => edit.id))
+  if (ids.size !== edits.length || journal.edits.some(edit => ids.has(edit.id)) || !typographyProperties.has(first.property) ||
+      edits.some(edit => edit.property !== first.property || edit.requested !== first.requested || edit.template ||
+        edit.route !== first.route || edit.intent !== first.intent || edit.frameState !== first.frameState ||
+        edit.colorToken || edit.spacingToken || edit.pendingColor || edit.gridLayout)) throw invalid()
+  return edits.map(edit => ({ ...edit, group: first.id }))
+}
+
+// A Grid quick pick that changes both axes of one container (one Undo step).
+function gridTrackEdits(records, journal, editFrom) {
+  const invalid = () => Error('Invalid grouped Grid tracks operation')
+  if (!Array.isArray(records) || records.length !== 2) throw invalid()
+  const edits = records.map(record => editFrom(record, null))
+  const [first] = edits
+  const ids = new Set(edits.map(edit => edit.id))
+  if (edits.map(edit => edit.property).join(' ') !== 'grid-template-columns grid-template-rows' ||
+      ids.size !== edits.length || journal.edits.some(edit => ids.has(edit.id)) ||
+      edits.some(edit => !edit.gridLayout || edit.template || edit.intent !== 'selected occurrence only' ||
+        edit.route !== first.route || edit.frameState !== first.frameState || edit.restore !== first.restore ||
+        JSON.stringify(edit.target) !== JSON.stringify(first.target))) throw invalid()
   return edits.map(edit => ({ ...edit, group: first.id }))
 }

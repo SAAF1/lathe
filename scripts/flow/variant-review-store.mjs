@@ -211,10 +211,32 @@ export function buildGlassCardHead(ui, item, { focused = false, pageCommentCount
 
 const DIGEST = /^[a-f0-9]{64}$/
 
+const MAP_PHOTO = /^frame-\d+[\w-]*\.(?:webp|png)$/
+
+// A gathered screen's photo is the map's own file (see gathered-steps.mjs).
+function buildMapPhoto(ui, preview, fallback, photo) {
+  const img = ui.element('img')
+  img.alt = ''
+  img.loading = 'lazy'
+  img.decoding = 'async'
+  fallback.textContent = 'Loading preview…'
+  img.addEventListener('load', () => { fallback.hidden = true })
+  img.onerror = () => {
+    img.remove()
+    fallback.textContent = 'Preview unavailable'
+    fallback.hidden = false
+  }
+  const best = [photo.midFile, photo.file, photo.sharpFile].find(name => MAP_PHOTO.test(name ?? ''))
+  img.src = './' + best + (photo.rev ? '?v=' + encodeURIComponent(photo.rev) : '')
+  preview.append(img)
+  return preview
+}
+
 export function buildPreviewSurface(ui, snapshot) {
   const preview = ui.element('span', 'variant-review-preview')
   const fallback = ui.element('span', 'variant-review-fallback', 'Preview unavailable')
   preview.append(fallback)
+  if (MAP_PHOTO.test(snapshot?.file ?? '')) return buildMapPhoto(ui, preview, fallback, snapshot)
   const picture = snapshot?.small
   if (DIGEST.test(picture)) {
     const img = ui.element('img')

@@ -217,11 +217,15 @@ export function componentMatrixPlugin(spec) {
 export async function captureComponentMatrix(repoRoot, canvasDir, options = {}) {
   const { themes = ['light', 'dark'], perGroup = false, maxGroups = 48, viewport = { width: 1440, height: 900 } } = options
   const spec = await buildComponentMatrixSpec(repoRoot, { maxGroups })
+  const appRoot = await realpath(spec.appRoot)
+  const settings = await captureDataSettings(appRoot, options.data ? { data: options.data } : {})
+  // Guardrail: see docs/decisions/sandbox-declarative.md. The matrix's own Vite server would run outside the sandbox.
+  if (settings.sandbox) throw Error('Component matrix capture refused: sandbox mode is on, and the matrix runs its own dev server outside the sandbox. ' +
+    'Turn sandbox off for this capture (node scripts/flow/config-cli.mjs <repo> unset sandbox) or skip the component matrix. Nothing was written.')
   const output = resolve(canvasDir)
   await mkdir(output, { recursive: true })
-  const appRoot = await realpath(spec.appRoot)
   const { createServer } = await loadVite(appRoot)
-  const synthetic = (await captureDataSettings(appRoot, options.data ? { data: options.data } : {})).data === 'synthetic'
+  const synthetic = settings.data === 'synthetic'
   const prevCwd = process.cwd()
   process.chdir(appRoot)
   const server = await createServer({
@@ -241,11 +245,9 @@ export async function captureComponentMatrix(repoRoot, canvasDir, options = {}) 
     const audit = await createAuditCapture(context, appRoot)
     const page = await context.newPage()
 
-    let map = await readFile(join(output, 'map.json'), 'utf8').then(JSON.parse).catch(() => null)
+    const map = await readFile(join(output, 'map.json'), 'utf8').then(JSON.parse).catch(() => null) ??
+      { projectName: spec.projectName, origin, viewport, frames: [], connections: [], gaps: [], coverage: {} }
     const existingAudit = await readFile(join(output, 'audit.json'), 'utf8').then(JSON.parse).catch(() => ({ scans: [] }))
-    if (!map) {
-      map = { projectName: spec.projectName, origin, viewport, frames: [], connections: [], gaps: [], coverage: {} }
-    }
     const takenIds = new Set(map.frames.map(f => f.id))
     const targets = perGroup
       ? spec.groups.flatMap(g => themes.map(theme => ({ theme, route: `${MATRIX_PATH}?group=${encodeURIComponent(g.id)}&theme=${theme}`, label: `Component · ${g.id}${theme === 'dark' ? ' (Dark)' : ''}` })))
@@ -273,11 +275,7 @@ export async function captureComponentMatrix(repoRoot, canvasDir, options = {}) 
       results.push({ id, ...target, ...ready })
     }
     await encoder.close().catch(() => {})
-    map.coverage = {
-      ...(map.coverage ?? {}),
-      componentMatrixGroups: spec.groups.length,
-      componentMatrixFrames: results.length,
-    }
+    map.coverage = { ...(map.coverage ?? {}), componentMatrixGroups: spec.groups.length, componentMatrixFrames: results.length }
     await writeAudit(output, existingAudit.scans)
     await writeFile(join(output, 'map.json'), JSON.stringify(map, null, 2))
     return { spec, captured: results }

@@ -7,7 +7,6 @@
     ['bottom-right', 'Bottom-right', 'cornerBottomRight'],
   ].map(([side, label, icon]) => ({ property: 'border-' + side + '-radius', label: label + ' corner radius', icon }))
   ui.corners = corners
-  const decimal = /^[+-]?(?:\d+\.?\d*|\.\d+)$/
   ui.simpleCornerRadius = value => /^(?:\d+\.?\d*|\.\d+)(?:e-\d+)?px$/.test(value)
 
   // CSSOM can serialize small decimals with an exponent. Journal literals use decimal notation.
@@ -25,11 +24,11 @@
 
   function parseDraft(draft, opacity) {
     const text = draft.trim()
-    const numberText = opacity ? text.replace(/%$/, '').trimEnd() : text
-    const number = Number(numberText)
+    // Accepts arithmetic such as "100-15%" or "24/2".
+    const number = ui.evaluateNumber(text, opacity ? '%' : 'px')
     const name = opacity ? 'opacity' : 'radius'
     if (!text) return { error: 'Enter ' + (opacity ? 'an opacity.' : 'a radius.') }
-    if (!decimal.test(numberText) || !Number.isFinite(number)) return { error: 'Enter a valid ' + name + '.' }
+    if (!Number.isFinite(number)) return { error: 'Enter a valid ' + name + '.' }
     if (!opacity && number > 2000) return { error: 'Enter a radius of 2,000 px or less.' }
     return { value: Math.max(0, opacity ? Math.min(100, number) : number) }
   }

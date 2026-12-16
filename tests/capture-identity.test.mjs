@@ -50,7 +50,8 @@ test('legacy frame-N anchors map to the stable ID of the same screen and recorde
 })
 
 test('repeated detail URLs collapse to two examples and priorities run Viewport, Core flows, then Rest', () => {
-  assert.equal(routePattern('/orders/17?tab=items'), '/orders/:id')
+  // A query keeps its own pattern, so ?tab=items is a different screen of the same detail page.
+  assert.equal(routePattern('/orders/17?tab=items'), '/orders/:id?tab=items')
   assert.equal(routePattern('/teams/3f2b8c1d-0000-4000-8000-1234567890ab/members'), '/teams/:id/members')
   assert.equal(routePattern('/settings/profile'), '/settings/profile')
   const queue = createRouteQueue()
@@ -61,6 +62,42 @@ test('repeated detail URLs collapse to two examples and priorities run Viewport,
   assert.deepEqual(queue.collapsedGaps(), [{ route: '/orders/:id', reason: 'Similar detail pages collapsed to 2 examples', skipped: 78 }])
   queue.setPriority({ viewport: ['/reports'], core: ['/billing'] })
   assert.deepEqual([queue.take(), queue.take(), queue.take()], ['/reports', '/billing', '/orders/1'])
+})
+
+test('query URLs: record-like values collapse, screen keys stay, and each page keeps at most 8 query URLs', () => {
+  const kept = routes => {
+    const queue = createRouteQueue()
+    for (const route of routes) queue.add(route)
+    return { kept: queue.remaining(), gaps: queue.collapsedGaps() }
+  }
+  const range = (from, to, route) => Array.from({ length: to - from + 1 }, (_, i) => route(from + i))
+  assert.equal(routePattern('/tasks?sort=due&page=12'), '/tasks?page=:id&sort=due', 'keys are sorted and page numbers are record-like')
+  assert.equal(routePattern('/setup?step=3'), '/setup?step=3', 'a numeric screen key keeps its value')
+  assert.equal(routePattern('/?a=1#/orders?page=4'), '/?a=:id#/orders?page=:id', 'a hash route keeps its own query')
+
+  const pages = kept(range(2, 56, n => '/tasks?page=' + n))
+  assert.deepEqual(pages.kept, ['/tasks?page=2', '/tasks?page=3'])
+  assert.deepEqual(pages.gaps, [{ route: '/tasks?page=:id', reason: 'Similar detail pages collapsed to 2 examples', skipped: 53 }])
+  assert.equal(kept([...['members', 'billing', 'security', 'audit'].map(tab => '/settings?tab=' + tab), '/settings?modal=invite']).kept.length, 5)
+  assert.equal(kept(['a', 'b', 'c', 'd', 'e'].map(tab => '/org?org=acme&tab=' + tab)).kept.length, 5)
+  assert.equal(kept(range(0, 4, n => '/settings?tab=' + n)).kept.length, 5)
+  assert.equal(kept(range(1, 5, n => '/setup?step=' + n)).kept.length, 5)
+
+  const filters = []
+  for (const status of ['todo', 'doing', 'done', 'blocked']) for (const priority of ['low', 'mid', 'high', 'urgent'])
+    for (const sort of ['asc', 'desc', 'due']) filters.push(`/tasks?status=${status}&priority=${priority}&sort=${sort}`)
+  const combos = kept(['/tasks', ...filters])
+  assert.equal(combos.kept.length, 9, 'the base page plus 8 of 48 filter combinations')
+  assert.deepEqual(combos.gaps, [{ route: '/tasks', reason: 'Query URLs capped at 8 per page', skipped: 40 }])
+  assert.equal(kept([...'abcdefghijklmnopqrstuvwxyz'].map(tag => '/posts?tag=' + tag)).kept.length, 8)
+  const cursors = kept(range(1, 30, n => '/feed?cursor=' + Buffer.from(JSON.stringify({ after: n })).toString('base64url')))
+  assert.equal(cursors.kept.length, 8)
+  assert.equal(kept(range(1, 30, n => '/calendar?date=2026-01-' + String(n).padStart(2, '0'))).kept.length, 8)
+  assert.deepEqual(kept(range(2, 10, n => '/#/orders?page=' + n)).kept, ['/#/orders?page=2', '/#/orders?page=3'])
+  assert.equal(kept(range(1, 12, n => `/product/${n}?name=item-${n}`)).kept.length, 8, 'detail routes with unique query values share the 8-per-page cap')
+  const seeded = createRouteQueue()
+  for (const tag of 'abcdefghij') seeded.add('/posts?tag=' + tag, { exact: true })
+  assert.equal(seeded.remaining().length, 10, 'explicit seeds are never capped')
 })
 
 test('streamed frame statuses validate and unknown statuses fail', () => {

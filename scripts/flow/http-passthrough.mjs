@@ -1,8 +1,9 @@
 import { request as httpRequest } from 'node:http'
 import { connect } from 'node:net'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
-import { flowPath } from '../../extension/flow-attachment.js'
+import { flowPath } from './flow-path.mjs'
 import { forwardedRule } from './proxy-paths.mjs'
+import { credentialFreeHeaders, readBody, SANDBOX_HEADER, sandboxCsp } from './sandbox-guard.mjs'
 
 const DECODERS = { gzip: gunzipSync, 'x-gzip': gunzipSync, deflate: inflateSync, br: brotliDecompressSync }
 
@@ -45,6 +46,7 @@ function isBlockedByCsp(cspHeader, publicOrigin) {
 // Mock-first apps may replace window.fetch. This classic script runs before any
 // app script, so the Inspector keeps the browser's own fetch.
 const NATIVE_FETCH_TAG = '<script src="' + flowPath + 'native-fetch.js"></script>'
+const SANDBOX_FRAME_TAG = '<script src="' + flowPath + 'sandbox-frame.js"></script>'
 // Runs before the app's own worker listeners, so a strict mock worker never
 // answers or rejects the Inspector's own requests and event streams.
 export const SERVICE_WORKER_BYPASS = "self.addEventListener('fetch', e => { if (new URL(e.request.url).pathname.startsWith(" +
@@ -55,12 +57,12 @@ function afterTag(html, lower, name) {
   return match ? match.index + match[0].length : -1
 }
 
-export function injectBridge(html, canvas) {
+export function injectBridge(html, canvas, sandbox = false) {
   const src = flowPath + 'proxy-bridge.mjs' + (canvas ? '?canvas' : '')
   const tag = '<script type="module" src="' + src + '"></script>'
   let lower = html.toLowerCase()
   const head = [afterTag(html, lower, 'head'), afterTag(html, lower, 'html'), afterTag(html, lower, '!doctype')].find(index => index >= 0) ?? 0
-  html = html.slice(0, head) + NATIVE_FETCH_TAG + html.slice(head)
+  html = html.slice(0, head) + NATIVE_FETCH_TAG + (sandbox ? SANDBOX_FRAME_TAG : '') + html.slice(head)
   lower = html.toLowerCase()
   const idx = lower.lastIndexOf('</body>') >= 0 ? lower.lastIndexOf('</body>') : lower.lastIndexOf('</head>')
   return idx >= 0 ? html.slice(0, idx) + tag + html.slice(idx) : html + tag
@@ -108,9 +110,38 @@ function blockedBackendPath(blockedApi, req, isUpgrade = false) {
   return forwardedRule(blockedApi, pathname, resourceType) ? pathname : null
 }
 
-export function createPassThrough({ targetHost, targetPort, stats, canvas, blockedApi = [] }) {
+const sandboxJson = (res, status, headers, payload, head = false) => {
+  const body = JSON.stringify(payload)
+  res.writeHead(status, { ...headers, 'content-type': headers['content-type'] ?? 'application/json', 'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff', 'content-length': Buffer.byteLength(body) }).end(head ? undefined : body)
+}
+
+export function createPassThrough({ targetHost, targetPort, stats, canvas, blockedApi = [], sandbox = null }) {
   const activeSockets = new Set()
+  // Guardrail: see docs/decisions/sandbox-declarative.md
+  // Sandbox mode: a stub answers, or the request is refused (every unstubbed write and API read), or a
+  // credential-free GET/HEAD reaches the app server. Nothing else is ever forwarded.
+  async function sandboxHttp(req, res, origin) {
+    const pathname = URL.parse(req.url, 'http://upstream.invalid')?.pathname ?? req.url
+    const body = ['GET', 'HEAD'].includes(req.method) ? '' : await readBody(req)
+    if (body === null) return sandboxJson(res, 413, {}, { ok: false, error: 'Sandbox request body is too large' })
+    const decision = await sandbox.decide({ method: req.method, pathname, dest: req.headers['sec-fetch-dest'], body,
+      session: sandbox.verifyTag(req.headers[SANDBOX_HEADER]), serviceWorker: req.headers['service-worker'] === 'script' })
+    if (decision.reply) {
+      stats.sandboxReplies = (stats.sandboxReplies ?? 0) + 1
+      return sandboxJson(res, decision.reply.status, decision.reply.headers, decision.reply.json, req.method === 'HEAD')
+    }
+    if (decision.refuse) {
+      stats.sandboxRefusals = (stats.sandboxRefusals ?? 0) + 1
+      return sandboxJson(res, 403, {}, { ok: false, error: decision.message, reason: decision.refuse })
+    }
+    forward(req, res, origin)
+  }
   function proxyHttp(req, res, origin) {
+    if (sandbox) return void sandboxHttp(req, res, origin).catch(() => { if (!res.headersSent) res.writeHead(502).end(); else res.destroy() })
+    forward(req, res, origin)
+  }
+  function forward(req, res, origin) {
     const blocked = blockedBackendPath(blockedApi, req)
     if (blocked) {
       stats.blockedBackendRequests = (stats.blockedBackendRequests ?? 0) + 1
@@ -119,18 +150,39 @@ export function createPassThrough({ targetHost, targetPort, stats, canvas, block
           '. Mock this path in the app, or open without --data synthetic.' }))
       return
     }
-    const upstreamHeaders = { ...req.headers, host: authority(targetHost, targetPort) }
+    const upstreamHeaders = { ...(sandbox ? credentialFreeHeaders(req.headers) : req.headers), host: authority(targetHost, targetPort) }
     if (upstreamHeaders.origin === origin) upstreamHeaders.origin = 'http://' + upstreamHeaders.host
-    if (req.method === 'GET' && (req.headers['service-worker'] === 'script' || String(req.headers.accept ?? '').toLowerCase().includes('text/html'))) upstreamHeaders['accept-encoding'] = 'identity'
+    if (req.method === 'GET' && (req.headers['service-worker'] === 'script' || String(req.headers.accept ?? '').toLowerCase().includes('text/html'))) {
+      upstreamHeaders['accept-encoding'] = 'identity'
+      delete upstreamHeaders['if-none-match']
+      delete upstreamHeaders['if-modified-since']
+    }
     const proxyReq = httpRequest({ hostname: targetHost, port: targetPort, path: req.url, method: req.method, headers: upstreamHeaders }, proxyRes => {
       const resHeaders = { ...proxyRes.headers }
       if (canvas) canvasFrameHeaders(resHeaders)
+      if (sandbox) {
+        delete resHeaders['set-cookie']
+        resHeaders['content-security-policy'] = [resHeaders['content-security-policy'], sandboxCsp].flat().filter(Boolean)
+      }
       proxyRes.on('error', () => res.destroy())
       res.on('close', () => proxyRes.destroy())
       if (resHeaders.location) resHeaders.location = rewriteLocation(resHeaders.location, targetHost, targetPort, origin)
+      // A sandboxed frame never follows the app server to another host.
+      if (sandbox && resHeaders.location && URL.parse(resHeaders.location, origin)?.origin !== origin) {
+        proxyRes.resume()
+        stats.sandboxRefusals = (stats.sandboxRefusals ?? 0) + 1
+        return sandboxJson(res, 403, {}, { ok: false, error: 'Sandbox mode refused a redirect to another host', reason: 'cross-host-redirect' })
+      }
       if (req.method === 'GET' && req.headers['service-worker'] === 'script' && proxyRes.statusCode === 200) return prependWorker(proxyRes, res, resHeaders)
       const isHtml = req.method === 'GET' && String(resHeaders['content-type'] ?? '').toLowerCase().includes('text/html')
-      if (!isHtml) { res.writeHead(proxyRes.statusCode ?? 502, resHeaders); proxyRes.pipe(res); return }
+      if (!isHtml) {
+        // Different dev servers or restarted Vite dep caches share one proxy port; never let
+        // immutable browser disk cache pin stale chunk imports (Vite 504 Outdated Optimize Dep).
+        if (/immutable|max-age\s*=\s*[1-9]\d{3,}/i.test(String(resHeaders['cache-control'] ?? ''))) {
+          resHeaders['cache-control'] = 'no-cache'
+        }
+        res.writeHead(proxyRes.statusCode ?? 502, resHeaders); proxyRes.pipe(res); return
+      }
       if (isBlockedByCsp(resHeaders['content-security-policy'], origin)) {
         resHeaders['x-inspector-proxy-injection'] = 'blocked-by-csp'
         res.writeHead(proxyRes.statusCode ?? 200, resHeaders); proxyRes.pipe(res); return
@@ -149,8 +201,10 @@ export function createPassThrough({ targetHost, targetPort, stats, canvas, block
           resHeaders['x-inspector-proxy-injection'] = 'decode-failed'
           res.writeHead(proxyRes.statusCode ?? 200, resHeaders).end(raw); return
         }
-        const body = Buffer.from(injectBridge(decoded.toString('utf8'), canvas), 'utf8')
+        const html = injectBridge(decoded.toString('utf8'), canvas, Boolean(sandbox))
+        const body = Buffer.from(html, 'utf8')
         delete resHeaders['content-length']; delete resHeaders.etag; delete resHeaders['content-encoding']
+        resHeaders['cache-control'] = 'no-store'
         stats.htmlInjections++
         res.writeHead(proxyRes.statusCode ?? 200, resHeaders).end(body)
       })
@@ -181,7 +235,9 @@ export function createPassThrough({ targetHost, targetPort, stats, canvas, block
   }
 
   function upgrade(req, clientSocket, head, publicHost, origin) {
-    if (req.headers.host !== publicHost || blockedBackendPath(blockedApi, req, true)) { clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return }
+    // Sandbox mode has no WebSocket stubs: every upgrade is refused, including bundler HMR.
+    if (sandbox) stats.sandboxRefusals = (stats.sandboxRefusals ?? 0) + 1
+    if (sandbox || req.headers.host !== publicHost || blockedBackendPath(blockedApi, req, true)) { clientSocket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return }
     const upstream = connect(targetPort, targetHost)
     activeSockets.add(clientSocket); activeSockets.add(upstream)
     let closed = false

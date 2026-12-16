@@ -116,6 +116,8 @@ export async function signInOnce(repo, address, { data, headless = false, timeou
   const root = await realpath(repo)
   const settings = await captureDataSettings(root, data ? { data } : {})
   refuseUnattestedSignIn(settings.data)
+  // Guardrail: see docs/decisions/sandbox-declarative.md
+  if (settings.sandbox) throw Error('Sign-in is not used in sandbox mode: stubs answer the app\'s sign-in calls, and real sessions never reach the app server.')
   const { appRoot } = await repoSettings(root)
   // The same backend block as capture: unmocked forwarded paths never reach a real API.
   const guard = await captureGuard(appRoot ?? root, target.origin, data ? { data } : {})

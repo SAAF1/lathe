@@ -8,6 +8,8 @@
   },
   "scripts": {
     "open": "node scripts/flow/open.mjs",
+    "workbench": "node scripts/workbench/open.mjs",
+    "workbench:map": "node scripts/workbench/open.mjs --map",
     "doctor": "node scripts/flow/doctor.mjs",
     "dev:extension": "node scripts/dev.mjs",
     "dev": "node scripts/dev.mjs",

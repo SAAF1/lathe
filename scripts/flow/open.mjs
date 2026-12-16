@@ -148,6 +148,9 @@ async function run() {
   const repoRoot = values.repo ? await realpath(values.repo) : root
   const loaded = await loadRepoConfig(repoRoot, { ...values, app: values.app ?? (repoRoot === root ? undefined : root) })
   const { config, entry } = loaded
+  // Guardrail: see docs/decisions/sandbox-declarative.md
+  if (config.sandbox && entry.reactViteHost) throw guardrail('SANDBOX_NEEDS_PROXY', 'Sandbox mode runs only in the Proxy-Canvas, which answers API calls from stubs.',
+    'Start the app yourself and open its loopback URL: ' + proxyCommand('http://localhost:<port>', entry.appRoot, entry.repoRoot))
   // Only a React app with its own vite.config.* runs inside the Inspector's Vite host.
   if (!entry.reactViteHost) {
     const vite = ['vite', 'vite-plus'].includes(entry.bundler)

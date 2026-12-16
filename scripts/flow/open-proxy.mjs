@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 export { enclosingProxyRepo } from './repo-config.mjs'
 import { privateRepoState } from './repo-config.mjs'
 import { validateMap } from './map-validate.mjs'
+import { flowPath } from './flow-path.mjs'
 import { prepareEmptyCanvas, prepareStreamingCanvas, spawnStreamingMap, watchStreamingMap } from './stream-canvas.mjs'
 
 const exec = promisify(execFile)
@@ -51,6 +52,9 @@ export async function launchProxy(url, { entry, state, config, values, port, noA
   if (Number(url.port || 80) === port) throw Error('The upstream and public proxy must use different ports')
   if (values['page-only'] && (values.canvas || values.stream))
     throw Error('--page-only cannot be combined with --canvas or --stream.')
+  // Guardrail: see docs/decisions/sandbox-declarative.md
+  if (values['page-only'] && config.sandbox) throw guardrail('SANDBOX_NEEDS_CANVAS', 'Sandbox mode runs only in the Proxy-Canvas; --page-only would forward API calls unstubbed.',
+    'Open without --page-only, or remove sandbox: node scripts/flow/config-cli.mjs <repo> unset sandbox')
   // Guardrail: see docs/decisions/stable-default-port.md
   if ((await listenerPids(port)).length) throw guardrail('PORT_IN_USE', 'Port ' + port + ' is already in use. Choose another --port.',
     'Stop the process on port ' + port + ' or pass --port <free port>. Inspector never picks a random port.')
@@ -193,7 +197,7 @@ export async function launchProxy(url, { entry, state, config, values, port, noA
     }
     const mode = canvas ? 'proxy-canvas' : 'proxy'
     console.log(JSON.stringify({ ok: true, mode,
-      url: canvas ? host.origin + '/__inspector-flow/' : host.origin, ...(canvas && { canvas }),
+      url: canvas ? host.origin + flowPath : host.origin, ...(canvas && { canvas }),
       ...(temporaryCanvas ? { temporary: true, pageUrl: host.origin + '/' } : {}), port, targetUrl: url.origin, appRoot,
       reused: false, editingPosture: { aiFallback: noAi ? 'disabled' : 'allowed', directSourceWrite: allowDirectWrite ? 'allowed' : 'disabled' },
       capabilities: capabilities(mode, allowDirectWrite) }))

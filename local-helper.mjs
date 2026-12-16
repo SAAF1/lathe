@@ -558,7 +558,7 @@ async function handle(message) {
   await atomic(file, journal)
   if (removed.length) await removeVisualEvidence(root, binding, removed.map(edit => edit.id))
   return { file, ...value,
-    ...(binding.visualEvidence === true && ['save', 'saveTextStyle', 'saveSharedPadding', 'savePairedPadding', 'saveCornerRadii', 'saveFlexLayout', 'saveGap', 'saveStroke', 'saveEffects'].includes(message.type) ? { visualEvidence: true } : {}),
+    ...(binding.visualEvidence === true && ['save', 'saveTextStyle', 'saveSharedPadding', 'savePairedPadding', 'saveCornerRadii', 'saveFlexLayout', 'saveGap', 'saveStroke', 'saveEffects', 'saveTypography', 'saveGridTracks'].includes(message.type) ? { visualEvidence: true } : {}),
   }
 }
 let helperHost

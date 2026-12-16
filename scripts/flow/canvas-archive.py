@@ -114,6 +114,12 @@ def frame_stores(folder, frame):
         stores.append((frame['id'] + '~' + key, step, folder / 'steps' / key))
     return stores
 
+def gathered(frame):
+    # Gathered sections point at mapped screens and have no built preview.
+    # Guardrail: see docs/decisions/gathered-live-screens.md
+    steps = frame.get('steps')
+    return isinstance(steps, list) and bool(steps) and all(isinstance(s, dict) and isinstance(s.get('sourceFrame'), str) for s in steps)
+
 def saved_edits(folder):
     database = folder / 'edits.sqlite'
     if database.exists():
@@ -182,6 +188,7 @@ def export(directory, output, app, inspector_state=None):
             folders = sorted(f for f in (canvas / 'variants').iterdir() if FRAME_ID.fullmatch(f.name))
             registered = {id for f in folders for id, _, _ in frame_stores(f, read_json(f / 'frame.json'))}
             mapped = read_json(canvas / 'map.json')
+            map_ids = {f.get('id') for f in mapped['frames']} if isinstance(mapped.get('frames'), list) else set()
             if any(v['id'] not in registered for v in mapped.get('variants', [])):
                 raise ValueError('Save the preview files for every linked variant before exporting')
             for v in mapped.get('variants', []):
@@ -211,6 +218,8 @@ def export(directory, output, app, inspector_state=None):
                 frame = read_json(folder / 'frame.json')
                 if frame['id'] != folder.name:
                     raise ValueError('Invalid saved frame ID')
+                if gathered(frame) and any(step['sourceFrame'] not in map_ids for step in frame['steps']):
+                    raise ValueError('Gathered screen is missing from the packaged map')
                 prefix = 'variants/' + folder.name
                 for id, entry, store in frame_stores(folder, frame):
                     if id in responses:
@@ -240,7 +249,8 @@ def export(directory, output, app, inspector_state=None):
                 if SENSITIVE.search(data):
                     raise ValueError('Possible credential in frame metadata')
                 z.writestr(prefix + '/frame.json', data)
-                copy_tree(z, folder / 'preview', prefix + '/preview')
+                if not (gathered(frame) and not (folder / 'preview').exists()):
+                    copy_tree(z, folder / 'preview', prefix + '/preview')
                 add_source(z, canvas, folder)
             copy_tree(z, app, 'original')
         os.link(temp.name, output)  # publish once; keep an existing archive intact
@@ -279,9 +289,14 @@ def unpack(archive, destination):
         variant_dir = root / 'variants'
         variant_dir.mkdir(exist_ok=True)
         registered = set()
+        mapped = read_json(root / 'map.json')
+        map_ids = {f.get('id') for f in mapped['frames']} if isinstance(mapped.get('frames'), list) else set()
         for frame in variant_dir.iterdir():
-            if not FRAME_ID.fullmatch(frame.name) or read_json(frame / 'frame.json')['id'] != frame.name or not (frame / 'preview/index.html').is_file():
+            record = read_json(frame / 'frame.json') if FRAME_ID.fullmatch(frame.name) else {}
+            if record.get('id') != frame.name or not ((frame / 'preview/index.html').is_file() or gathered(record)):
                 raise ValueError('Invalid packaged variant')
+            if gathered(record) and any(step['sourceFrame'] not in map_ids for step in record['steps']):
+                raise ValueError('Gathered screen is missing from the packaged map')
             for id, _, store in frame_stores(frame, read_json(frame / 'frame.json')):
                 registered.add(id)
                 store.mkdir(parents=True, exist_ok=True)
@@ -327,7 +342,6 @@ def unpack(archive, destination):
                     raise ValueError('Invalid packaged section doc')
                 else:
                     sec.read_text('utf8')
-        mapped = read_json(root / 'map.json')
         if not isinstance(mapped['frames'], list) or any(v['id'] not in registered for v in mapped.get('variants', [])):
             raise ValueError('Missing packaged canvas frame')
         root.rename(target)

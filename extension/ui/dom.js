@@ -160,10 +160,16 @@
     ui.setTooltip(button, (visible ? 'Hide ' : 'Show ') + subject)
     return button
   }
+  // A translucent color shows its solid RGB on the left half and the color over a checkerboard on the right.
   ui.colorSwatch = value => {
     const swatch = ui.element('span', 'li-swatch')
     swatch.style.backgroundColor = value ?? ''
     swatch.setAttribute('aria-hidden', 'true')
+    if (value && ui.colorAlpha?.(value) < 1) {
+      swatch.classList.add('li-swatch-alpha')
+      swatch.style.setProperty('--li-swatch-paint', value)
+      swatch.style.setProperty('--li-swatch-solid', ui.opaqueColor(value))
+    }
     return swatch
   }
   ui.colorSwatchTrigger = (label, value, onOpen, disabled = false) => {

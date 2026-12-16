@@ -22,7 +22,7 @@ function guardCanvasOverscroll() {
 }
 
 if (window.parent !== window) {
-  const themeMatch = /^li-frame-theme:(light|dark)$/.exec(window.name)
+  const themeMatch = /^li-frame-theme:(light|dark)(?:#lathe-sandbox=[\w.-]+)?$/.exec(window.name)
   if (themeMatch) {
     applyFrameTheme(document, themeMatch[1])
     guardCanvasOverscroll()

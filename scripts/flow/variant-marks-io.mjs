@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { appendFile, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { resolveVariantStore } from './context-docs.mjs'
+import { canvasVariants } from './canvas-catalog.mjs'
+import { gatheredPhoto } from './gathered-steps.mjs'
 
 export const MARKS_FILE = 'marks.json'
 export const TRAIL_FILE = 'review-marks.jsonl'
@@ -40,17 +42,27 @@ export function withMarksLock(key, task) {
 
 export async function readSnapshotDigests(canvasDir) {
   const raw = await readFile(join(canvasDir, 'variant-previews.json'), 'utf8').catch(missing)
-  if (!raw) return new Map()
+  const map = new Map()
   try {
-    const parsed = JSON.parse(raw)
-    const map = new Map()
-    for (const [id, entry] of Object.entries(parsed ?? {})) {
+    for (const [id, entry] of Object.entries(raw ? JSON.parse(raw) ?? {} : {})) {
       const digest = DIGEST_PATTERN.test(entry?.sharp) ? entry.sharp : DIGEST_PATTERN.test(entry?.small) ? entry.small : null
       if (digest) map.set(id, digest)
     }
-    return map
-  } catch {
-    return new Map()
+  } catch { map.clear() }
+  await addGatheredDigests(canvasDir, map)
+  return map
+}
+
+// A gathered step shows its map screen's photo, so a recapture of that screen
+// makes the step's marks stale. Guardrail: see docs/decisions/gathered-live-screens.md
+async function addGatheredDigests(canvasDir, digests) {
+  const gathered = (await canvasVariants(canvasDir).catch(() => [])).filter(row => row.sourceFrame)
+  if (!gathered.length) return
+  const readJson = name => readFile(join(canvasDir, name), 'utf8').then(JSON.parse).catch(() => null)
+  const [map, previews] = await Promise.all([readJson('map.json'), readJson('previews.json')])
+  for (const row of gathered) {
+    const rev = gatheredPhoto(canvasDir, map, previews, row.sourceFrame)?.rev
+    if (rev) digests.set(row.id, rev)
   }
 }
 

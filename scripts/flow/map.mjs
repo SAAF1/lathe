@@ -1,10 +1,10 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: The mapper owns one crawl: warm tabs, base pass, probe pass, streaming writes and deferred previews.
 import { execFile } from 'node:child_process'
-import { mkdir, readFile, readdir } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm } from 'node:fs/promises'
 import { constants as osConstants, getPriority, setPriority } from 'node:os'
 import { basename, resolve, join } from 'node:path'
 import { launchBrowser } from './browser-launch.mjs'
-import { locateTrigger, observePage, routeTopology } from './discover.mjs'
+import { clickTrigger, observePage, routeTopology } from './discover.mjs'
 import { captureContext, captureGuard, unmockedApis } from './capture-context.mjs'
 import { coverageLedger } from './coverage-ledger.mjs'
 import { capturePreviews, encodeWebpSizes } from './capture-previews.mjs'
@@ -16,8 +16,12 @@ import { flowRoute, renderedText, withoutRedirectEcho } from './page-state.mjs'
 import { createAuditCapture, prepareAuditCapture, writeAudit } from './capture-variables.mjs'
 import { captureEdgeStates, captureScenarios, captureThemeSweeps, resolveSessionOptions, signedInSession } from './map-sweeps.mjs'
 import { loginWallWarning } from './map-health.mjs'
-import { baseScreenIdentity, createCaptureRegistry, matchesBaseline, openedStateIdentity, readThemeFlags, tryResetWithEscape, waitForVisualReady } from './map-probe.mjs'
-import { createRouteQueue } from './route-queue.mjs'
+import { baseScreenIdentity, createCaptureRegistry, createProbeGate, createRepeatGate, matchesBaseline, openedKind, openedStateIdentity, readThemeFlags, routeRank,
+  settledSurfaces, tryResetWithEscape, waitForVisualReady } from './map-probe.mjs'
+import { createRouteQueue, routePattern } from './route-queue.mjs'
+import { countSocketSends, watchWrites, writeFields, writeKind, writeSignature } from './map-writes.mjs'
+import { linkRecipeFrame } from './recipe-links.mjs'
+import { mapRecipes, recipeFrameFields } from './recipe-runner.mjs'
 import { resolveWebAppRoot } from './setup.mjs'
 import { isPendingScaffold, settleInterruptedCapture } from './stream-canvas.mjs'
 
@@ -46,6 +50,8 @@ function parseArgs(argv) {
   let stream = false
   let intoCanvas = false
   let pass1Only = false
+  let recipes = false
+  let approveRecipes = false
   let priorityRoutes = []
   let priorityFrames = []
   let data
@@ -69,12 +75,14 @@ function parseArgs(argv) {
     else if (arg === '--stream') stream = true
     else if (arg === '--into-canvas') intoCanvas = true
     else if (arg === '--pass1-only') pass1Only = true
+    else if (arg === '--recipes') recipes = true
+    else if (arg === '--approve-recipes') approveRecipes = true
     else if (arg === '--seed' && argv[i + 1]) seeds.push(argv[++i])
     else if (arg === '--data' && argv[i + 1]) data = argv[++i]
     else positional.push(arg)
   }
   return {
-    positional, seeds, bootstrapUrl, storageStatePath, presets, themes, onlyRoutes, edgeStates, stream, intoCanvas, pass1Only, priorityRoutes, priorityFrames, data,
+    positional, seeds, bootstrapUrl, storageStatePath, presets, themes, onlyRoutes, edgeStates, stream, intoCanvas, pass1Only, priorityRoutes, priorityFrames, data, recipes, approveRecipes,
     routeLimit: Math.max(1, Number.isFinite(routeLimit) ? routeLimit : 80),
     triggerLimit: Math.max(1, Number.isFinite(triggerLimit) ? triggerLimit : 24),
     concurrency: Math.max(1, Math.min(8, Number.isFinite(concurrency) ? concurrency : 4)),
@@ -91,7 +99,7 @@ const options = parseArgs(process.argv.slice(2))
 const { positional, seeds, bootstrapUrl, storageStatePath, presets, themes, onlyRoutes, edgeStates, stream, intoCanvas, pass1Only, routeLimit, triggerLimit, concurrency, maxDepth, pickerLimit, previewConcurrency } = options
 const [repo, url, destination, stateRoute, stateLabel] = positional
 if (!repo || !url || !destination || Boolean(stateRoute) !== Boolean(stateLabel)) {
-  throw Error('Usage: node scripts/flow/map.mjs REPO DISPOSABLE_LOCALHOST_URL OUTPUT_DIRECTORY [STATE_ROUTE STATE_LABEL] [--stream] [--pass1-only] [--concurrency N] [--preview-concurrency N (default 2, 1 with --stream)] [--trigger-limit N] [--picker-limit N|Infinity (default 2)] [--priority-routes /a,/b] [--data synthetic]')
+  throw Error('Usage: node scripts/flow/map.mjs REPO DISPOSABLE_LOCALHOST_URL OUTPUT_DIRECTORY [STATE_ROUTE STATE_LABEL] [--stream] [--pass1-only] [--concurrency N] [--preview-concurrency N (default 2, 1 with --stream)] [--trigger-limit N] [--picker-limit N|Infinity (default 2)] [--priority-routes /a,/b] [--data synthetic] [--recipes] [--approve-recipes]')
 }
 const start = new URL(url)
 if (start.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(start.hostname) ||
@@ -114,6 +122,9 @@ try {
   guard = await captureGuard(workspace.appRoot, start.origin, options.data ? { data: options.data } : {})
   // A flag or the private signIn setting; either is refused here without synthetic data.
   session = await signedInSession(workspace.appRoot, { bootstrapUrl, storageStatePath, data: options.data, guard })
+  if (options.recipes && !guard?.synthetic && !guard?.sandbox) {
+    throw Error('--recipes requires --data synthetic or sandbox mode so live app text is never sent to AI')
+  }
 } catch (error) { await refuseRun(error) }
 const appRoot = workspace.appRoot
 const candidates = topology.routes
@@ -129,8 +140,12 @@ const duplicateRoutes = new Map()
 // Scheduled routes that landed on a sign-in route, for the login-wall health check.
 const authLandings = new Map()
 let healthWarning = null
-const baseScreens = createCaptureRegistry()
-const openedStates = createCaptureRegistry()
+// Shared screens and states go to the best-ranked route, not the fastest tab.
+const rankRoutes = routeRank(flowRoute(start))
+const baseScreens = createCaptureRegistry(rankRoutes)
+const openedStates = createCaptureRegistry(rankRoutes)
+// Base routes repeating a kept screen; their gaps are written once owners are final.
+const sameScreenRoutes = new Set()
 const claimedRoutes = new Set()
 const pendingLinks = []
 const takenIds = new Set()
@@ -199,7 +214,8 @@ async function lowerPriority() {
   return childrenLowered > 0 ? 'all' : selfLowered ? 'self' : false
 }
 
-const timings = { session: 0, open: 0, probe: 0, sweep: 0, screenshot: 0, audit: 0, previews: 0 }
+const brokenTab = error => /Target (?:page, context or browser )?(?:has been )?closed|crash/i.test(error?.message ?? '')
+const timings = { session: 0, open: 0, probe: 0, wait: 0, sweep: 0, screenshot: 0, audit: 0, recipes: 0, previews: 0 }
 const timed = async (key, fn) => { const t = Date.now(); try { return await fn() } finally { timings[key] += Date.now() - t } }
 let thumbEncoder = null
 
@@ -219,9 +235,9 @@ async function writeFrameImages(id, png) {
 }
 
 async function capture(page, route, label, steps = [], checkpoint = [], heading, extra = {}) {
-  const { png: shot, ...fields } = extra
+  const { png: shot, writeCount, ...fields } = extra
   const cleanSteps = steps.map(step => ({ ...step }))
-  const key = frameKey({ scenario: fields.scenario, route, steps: cleanSteps, theme: fields.theme, state: fields.edgeState })
+  const key = frameKey({ scenario: fields.scenario, route, steps: cleanSteps, theme: fields.theme, state: fields.edgeState, startRoute: fields.startRoute })
   // A retried probe (after a tab crash) reuses the screen it already captured.
   const existing = frames.find(frame => frame.frameKey === key)
   if (existing) return existing
@@ -229,7 +245,9 @@ async function capture(page, route, label, steps = [], checkpoint = [], heading,
   const id = claimFrameId(key, takenIds)
   const files = await timed('screenshot', () => writeFrameImages(id, png))
   if (!cleanSteps.length && !fields.theme && !fields.edgeState && !fields.scenario) baseShots.set(id, sha256(png))
-  const frame = { id, frameKey: key, route, label, steps: cleanSteps, checkpoint, checkpointVersion: 2, heading, status: 'captured', ...files, ...fields }
+  // Every frame says whether replaying it sends changes; a recipe brings its own verified count.
+  const writes = writeFields(writeCount ?? fields.recipe?.nonGetRequests ?? 0)
+  const frame = { id, frameKey: key, route, label, steps: cleanSteps, checkpoint, checkpointVersion: 2, heading, status: 'captured', ...files, ...writes, ...fields }
   frames.push(frame)
   frameIds.add(id)
   writeMapSoon()
@@ -264,46 +282,83 @@ async function open(page, route) {
   })
 }
 
-async function waitSurfaceDelta(page, route, baseSurfaces, baseId, actionLabel) {
-  const deadline = Date.now() + 850
+// Tier-1 surfaces win whenever they appear during the full 850 ms window. A Tier-2 overlay or
+// pressed toggle is remembered once it holds still past the settle delay, and accepted only at
+// the deadline if no Tier-1 dialog or menu arrived (so a backdrop never beats a slower dialog).
+const tierTwoSettleMs = 300
+const tierTwoHoldMs = 150
+async function waitSurfaceDelta(page, route, baseSurfaces, baseId, actionLabel, routeOverlays = []) {
+  const started = Date.now()
+  const deadline = started + 850
+  let lastTierTwo = null
+  let heldSince = 0
+  let stableTierTwo = null
   do {
     const actual = new URL(page.url())
     if (actual.origin !== start.origin) return { navigated: true }
     if (flowRoute(actual) !== route) {
       const path = schedule(actual.href)
       if (path) pendingLinks.push({ from: baseId, route: path, action: actionLabel })
-      return { navigated: true }
+      return { navigated: true, to: flowRoute(actual) }
     }
     const after = await page.evaluate(observePage, 'page-v2')
     const additions = after.surfaces.filter(surface => !baseSurfaces.some(old =>
       old.role === surface.role && old.label === surface.label))
     if (additions.length) return { additions, after }
+    if (Date.now() - started >= tierTwoSettleMs) {
+      const { overlays } = await page.evaluate(observePage, 'overlays')
+      const fresh = overlays.filter(item => !routeOverlays.includes(item.sig)).map(({ role, label }) => ({ role, label }))
+      const key = fresh.length ? JSON.stringify(fresh) : null
+      if (key !== lastTierTwo) { heldSince = Date.now(); stableTierTwo = null }
+      else if (key && Date.now() - heldSince >= tierTwoHoldMs) stableTierTwo = { additions: fresh, after, overlaySigs: overlays.map(item => item.sig) }
+      lastTierTwo = key
+    }
     await new Promise(resolve => setTimeout(resolve, 50))
   } while (Date.now() < deadline)
-  return { additions: [] }
+  return stableTierTwo ?? { additions: [] }
 }
 
-// Value pickers are tracked by object, never as a field: steps (and so frame IDs,
+// Value pickers and probe hints are tracked by object, never as a field: steps (and so frame IDs,
 // which hash each step's role and label) stay exactly as they were.
 const valuePickers = new WeakSet()
+const hints = new WeakMap()
 const isPicker = trigger => valuePickers.has(trigger)
+const hintOf = trigger => hints.get(trigger) ?? { tier: 1 }
+const isDestructive = trigger => Boolean(hintOf(trigger).destructive)
+// Sign-out controls are probed only where nothing real can be signed out of.
+const probeable = trigger => !hintOf(trigger).auth || Boolean(guard?.sandbox || guard?.synthetic)
 function adoptTriggers(items) {
-  return items.map(({ picker, ...trigger }) => {
+  return items.map(({ picker, tier = 1, destructive, auth, group, inAlert, ...trigger }) => {
     if (picker) valuePickers.add(trigger)
+    hints.set(trigger, { tier, destructive: Boolean(destructive), auth: Boolean(auth), group, inAlert: Boolean(inAlert) })
     return trigger
   })
 }
 // Pickers last, so dialogs, tabs, menus and drawers get every budget first.
-const pickersLast = triggers => [...triggers.filter(t => !isPicker(t)), ...triggers.filter(isPicker)]
-// One per-route allowance, shared by base controls and follow-ups inside opened surfaces.
+// One per-route allowance, shared by base controls and follow-ups inside opened states.
 function takePicker(pickers) {
   if (pickers.used >= pickerLimit) { pickers.skipped++; return false }
   pickers.used++
   return true
 }
+// Follow-ups: controls that appeared with an opened state. Popups, then tabs, then other buttons,
+// destructive-sounding ones and value pickers last, at most eight.
+const followupLimit = 8
+const followupRank = trigger => isPicker(trigger) ? 4 : isDestructive(trigger) ? 3 : trigger.popup ? 0 : trigger.role === 'tab' ? 1 : 2
+const controlKeyOf = item => [item.role, item.label, Boolean(item.popup)].join('\0')
 
-async function observeInteraction(page, { route, steps, parentId, seenStates, depth, baseline, routeSurfaces, pickers, reuseCurrent = false, startStep = 0 }) {
+function stepGap(route, steps, depth, reason) {
+  gaps.push({ route, action: steps[steps.length - 1].label, reason, ...(depth > 1 ? { depth, path: steps.map(step => step.label) } : {}) })
+}
+
+async function observeInteraction(page, { route, steps, parentId, seenStates, depth, baseline, routeSurfaces, routeOverlays, pickers, gate,
+  reuseCurrent = false, startStep = 0, wantKind = false, inheritedWrites = 0 }) {
   if (!reuseCurrent && baseline?.storage) {
+    // A probed toggle can persist through a cookie (a collapsed sidebar); every probe starts from the base page's.
+    if (baseline.storage.cookies) {
+      await page.context().clearCookies().catch(() => {})
+      await page.context().addCookies(baseline.storage.cookies).catch(() => {})
+    }
     await page.evaluate(snapshot => {
       try {
         localStorage.clear()
@@ -314,76 +369,124 @@ async function observeInteraction(page, { route, steps, parentId, seenStates, de
     }, baseline.storage).catch(() => {})
   }
   const before = reuseCurrent && baseline ? { surfaces: baseline.surfaces } : await open(page, route)
-  const guardWrites = req => (['GET', 'HEAD', 'OPTIONS'].includes(req.request().method()) ? req.fallback() : req.abort()).catch(() => {})
-  await page.route('**/*', guardWrites)
+  // From the first click on, writes are refused (or stubbed in sandbox mode) and counted.
+  const writes = await watchWrites(page, { origin: start.origin, sandbox: Boolean(guard?.sandbox), ignore: baseline?.writes })
   let capturedFrame = null
   let followups = []
   let surfacesAfterCapture = null
+  let overlaysAfterCapture = null
   let signature = null
+  let hasTierTwo = false
+  let kind
   try {
     let currentSurfaces = before.surfaces
+    let currentOverlays = reuseCurrent && baseline?.overlays ? baseline.overlays : routeOverlays
+    const overlaySigsNow = async () => (await page.evaluate(observePage, 'overlays')).overlays.map(item => item.sig)
+    let clickedAt = 0
     for (let i = startStep; i < steps.length; i++) {
       const trigger = steps[i]
-      const control = locateTrigger(page, trigger)
-      if (await control.count() !== 1) {
-        if (i === steps.length - 1 && depth === 1) gaps.push({ route, action: trigger.label, reason: 'Control is missing or ambiguous' })
+      const last = i === steps.length - 1
+      if (!await clickTrigger(page, trigger)) {
+        if (last) stepGap(route, steps, depth, 'Control is missing or ambiguous')
         return { opened: false }
       }
-      await control.click({ timeout: 1500 })
-      const delta = await waitSurfaceDelta(page, route, currentSurfaces, parentId, trigger.label)
-      if (delta.navigated) return { opened: false }
+      clickedAt = Date.now()
+      const delta = await waitSurfaceDelta(page, route, currentSurfaces, parentId, trigger.label, currentOverlays)
+      if (delta.navigated) return { opened: false, kind: wantKind ? 'route:' + (delta.to ? routePattern(delta.to) : 'elsewhere') : undefined }
       if (!delta.additions.length) {
-        if (i === steps.length - 1 && depth === 1) gaps.push({ route, action: trigger.label, reason: 'No distinct state appeared after activation' })
-        return { opened: false }
+        if (last) stepGap(route, steps, depth, 'No distinct state appeared after activation')
+        return { opened: false, kind: wantKind ? 'none' : undefined }
       }
       currentSurfaces = delta.after.surfaces
-      if (i === steps.length - 1) {
-        // A deeper step must open something the base page does not already show:
-        // closing a menu can un-hide the page's own surfaces.
-        const additions = depth > 1 ? delta.additions.filter(surface => !routeSurfaces.some(old =>
-          old.role === surface.role && old.label === surface.label)) : delta.additions
-        if (!additions.length) return { opened: false }
-        signature = JSON.stringify(additions)
-        if (seenStates.has(signature)) return { opened: true, signature }
-        seenStates.add(signature)
-        const identity = await openedStateIdentity(page, trigger, additions)
-        // Checked and reserved in one synchronous step, before the screenshot.
-        if (identity && openedStates.claim(identity, route)) {
-          writeMapSoon()
-          return { opened: true, signature }
+      if (!last) {
+        // An opening panel can still be mounting (and resetting its own tabs); the next click waits for it.
+        currentSurfaces = await settledSurfaces(page, currentSurfaces)
+        currentOverlays = [...new Set([...currentOverlays, ...(delta.overlaySigs ?? await overlaySigsNow())])]
+        continue
+      }
+      // A deeper step must open something the base page does not already show:
+      // closing a menu can un-hide the page's own surfaces.
+      const additions = depth > 1 ? delta.additions.filter(surface => !routeSurfaces.some(old =>
+        old.role === surface.role && old.label === surface.label)) : delta.additions
+      if (!additions.length) {
+        stepGap(route, steps, depth, 'No distinct state appeared after activation')
+        return { opened: false, kind: wantKind ? 'none' : undefined }
+      }
+      if (wantKind) kind = await openedKind(page, additions).catch(() => undefined)
+      if (additions.some(item => item.role === 'overlay' || item.role === 'pressed-button')) hasTierTwo = true
+      signature = JSON.stringify(additions)
+      if (seenStates.has(signature)) return { opened: true, signature, kind }
+      seenStates.add(signature)
+      const identity = await openedStateIdentity(page, steps, additions)
+      // A better-ranked route may still open this same state: let it decide first.
+      const waited = identity && !openedStates.has(identity) ? await timed('wait', () => gate.waitForBetter(route, steps[0])) : false
+      // If we actually waited and nobody else claimed it, confirm the opened state is still
+      // visible before photographing (so a menu that auto-closed during the wait is never saved empty).
+      if (waited && (!identity || !openedStates.has(identity))) {
+        const still = await page.evaluate(observePage, 'page-v2')
+        const needsOverlays = additions.some(item => item.role === 'overlay' || item.role === 'pressed-button')
+        const stillOverlays = needsOverlays ? (await page.evaluate(observePage, 'overlays')).overlays : []
+        const live = [...still.surfaces, ...stillOverlays]
+        if (!additions.every(item => live.some(cur => cur.role === item.role && cur.label === item.label))) {
+          stepGap(route, steps, depth, 'State closed before capture')
+          return { opened: false, kind }
         }
-        try { capturedFrame = await capture(page, route, trigger.label, steps, additions) } catch (error) {
-          if (identity) openedStates.release(identity)
-          throw error
-        }
-        if (identity) openedStates.settle(identity, capturedFrame)
-        connections.push({ from: parentId, to: capturedFrame.id, action: trigger.label, observed: true })
-        surfacesAfterCapture = currentSurfaces
-        if (depth < maxDepth) {
-          const next = adoptTriggers(await page.evaluate(observePage, 'surface-triggers'))
-          const uniqueNext = new Map(next.map(item => [item.role + ':' + item.label, item]))
-          const sortedNext = pickersLast([...uniqueNext.values()])
-          pickers.skipped += sortedNext.slice(4).filter(isPicker).length
-          followups = sortedNext.slice(0, 4).filter(item => !isPicker(item) || takePicker(pickers))
+      }
+      // Checked and reserved in one synchronous step, before the screenshot.
+      if (identity && openedStates.claim(identity, route)) {
+        writeMapSoon()
+        return { opened: true, signature, kind }
+      }
+      try {
+        const png = await timed('screenshot', () => page.screenshot({ animations: 'disabled', timeout: 5000 }))
+        const writeCount = inheritedWrites || await writes.settled(clickedAt)
+        capturedFrame = await capture(page, route, trigger.label, steps, additions, undefined, { png, writeCount })
+      } catch (error) {
+        if (identity) openedStates.release(identity, route)
+        throw error
+      }
+      if (identity) openedStates.settle(identity, capturedFrame)
+      connections.push({ from: parentId, to: capturedFrame.id, action: trigger.label, observed: true })
+      surfacesAfterCapture = currentSurfaces
+      // Stop at a confirmation: nothing is pressed inside what a destructive-sounding control opened.
+      if (depth < maxDepth && !steps.some(isDestructive)) {
+        // Controls that were not on the base page: inside a new dialog, menu or drawer, or a toolbar
+        // or panel the click revealed. Confirmation dialogs' own buttons are never follow-ups.
+        const { controls } = await page.evaluate(observePage, 'controls')
+        const fresh = adoptTriggers(controls.filter(item => !item.inAlert && !baseline?.controls?.has(controlKeyOf(item))))
+        const unique = [...new Map(fresh.filter(probeable).map(item => [item.role + ':' + item.label, item])).values()]
+        const ordered = unique.sort((a, b) => followupRank(a) - followupRank(b))
+        pickers.skipped += ordered.slice(followupLimit).filter(isPicker).length
+        followups = ordered.slice(0, followupLimit).filter(item => !isPicker(item) || takePicker(pickers))
+        if (followups.length) {
+          overlaysAfterCapture = [...new Set([...currentOverlays, ...(delta.overlaySigs ?? await overlaySigsNow())])]
         }
       }
     }
   } finally {
-    await page.unroute('**/*', guardWrites)
+    await writes.stop()
   }
   if (capturedFrame && followups.length) {
+    const repeats = createRepeatGate(trigger => hintOf(trigger).group)
     for (let f = 0; f < followups.length; f++) {
       const nextTrigger = followups[f]
       const nextSteps = [...steps, nextTrigger]
+      const group = repeats.enter(nextTrigger)
+      if (group === 'skip') continue
       const canReuseOpen = f === 0 && surfacesAfterCapture && flowRoute(new URL(page.url())) === route
       try {
-        await observeInteraction(page, { route, steps: nextSteps, parentId: capturedFrame.id, seenStates, depth: depth + 1,
-          baseline: canReuseOpen ? { surfaces: surfacesAfterCapture } : baseline, routeSurfaces, pickers,
-          reuseCurrent: canReuseOpen, startStep: canReuseOpen ? nextSteps.length - 1 : 0 })
-      } catch { /* Skip secondary triggers that fail to reopen cleanly. */ }
+        repeats.record(group, await observeInteraction(page, { route, steps: nextSteps, parentId: capturedFrame.id, seenStates, depth: depth + 1,
+          baseline: canReuseOpen ? { surfaces: surfacesAfterCapture, overlays: overlaysAfterCapture, writes: baseline?.writes } : baseline, routeSurfaces, routeOverlays, pickers, gate,
+          reuseCurrent: canReuseOpen, startStep: canReuseOpen ? nextSteps.length - 1 : 0, inheritedWrites: canReuseOpen ? capturedFrame.writeCount : 0,
+          wantKind: Boolean(group) }))
+      } catch (error) {
+        // A follow-up that fails to reopen is a gap, never a silent drop.
+        stepGap(route, nextSteps, depth + 1, brokenTab(error) ? 'Browser tab failed' : 'Could not reopen the control')
+      }
     }
+    gaps.push(...repeats.gaps(route, { path: steps.map(step => step.label) }))
   }
-  return { opened: Boolean(signature), signature }
+  return { opened: Boolean(signature), signature, hasTierTwo, kind }
 }
 
 // Batched atomic map.json writes while streaming into an open canvas.
@@ -475,13 +578,13 @@ try {
   async function openTab(tab = {}) {
     await tab.context?.close().catch(() => {})
     const context = await freshContext()
+    await context.addInitScript(countSocketSends)
     const audit = await createAuditCapture(context, appRoot, preparedAudit)
     const page = await context.newPage()
     Object.assign(tab, { context, audit, page, uses: 0, crashed: false })
     page.on('crash', () => { if (tab.page === page) tab.crashed = true })
     return tab
   }
-  const brokenTab = error => /Target (?:page, context or browser )?(?:has been )?closed|crash/i.test(error?.message ?? '')
   async function withTab(tab, work) {
     if (tab.crashed || tab.uses >= 75) await openTab(tab)
     tab.uses++
@@ -515,9 +618,12 @@ try {
     const { page, audit } = tab
     await resetStorage(page)
     const requested = new Set()
+    // Writes the page makes while loading are its own (a heartbeat), not a later click's.
+    const loadWrites = new Set()
     const noteApi = request => {
       const address = new URL(request.url())
       if (address.origin === start.origin && ['fetch', 'xhr'].includes(request.resourceType())) requested.add(address.pathname)
+      if (writeKind(request, start.origin)) loadWrites.add(writeSignature(request))
     }
     page.on('request', noteApi)
     let observed
@@ -552,7 +658,7 @@ try {
     if (sameScreen) {
       duplicateRoutes.set(targetRoute, sameScreen)
       if (actual !== route && !isAuthRoute(actual)) duplicateRoutes.set(route, sameScreen)
-      gaps.push({ route: targetRoute, reason: 'Same screen as ' + sameScreen.route })
+      sameScreenRoutes.add(targetRoute)
       settlePlaceholder(targetRoute)
       writeMapSoon()
       return
@@ -561,11 +667,16 @@ try {
     const storage = await page.evaluate(() => ({
       local: Object.entries(localStorage),
       session: Object.entries(sessionStorage),
-    })).catch(() => null)
-    const baseline = { surfaces: observed.surfaces, surfacesKey: JSON.stringify(observed.surfaces), theme: await readThemeFlags(page), storage }
+    })).then(async snapshot => ({ ...snapshot, cookies: await page.context().cookies() })).catch(() => null)
+    // Tier-2 overlays already on the page (a fixed sidebar, a clock) are never a probe's result.
+    const overlays = await page.evaluate(observePage, 'overlays').then(found => found.overlays.map(item => item.sig)).catch(() => [])
+    // Every control already on the base page; what a click adds beyond these becomes a follow-up.
+    const controls = await page.evaluate(observePage, 'controls').then(found => new Set(found.controls.map(controlKeyOf))).catch(() => new Set())
+    const baseline = { surfaces: observed.surfaces, surfacesKey: JSON.stringify(observed.surfaces), overlays, theme: await readThemeFlags(page), storage,
+      writes: loadWrites, controls }
     let base
     try { base = await capture(page, targetRoute, observed.heading, [], observed.surfaces, observed.heading) } catch (error) {
-      if (screenIdentity) baseScreens.release(screenIdentity)
+      if (screenIdentity) baseScreens.release(screenIdentity, targetRoute)
       throw error
     }
     if (screenIdentity) baseScreens.settle(screenIdentity, base)
@@ -586,19 +697,22 @@ try {
       const path = schedule(link.href)
       if (path && path !== targetRoute && link.label) pendingLinks.push({ from: base.id, route: path, action: link.label })
     }
-    const distinct = new Map(adoptTriggers(observed.triggers).map(trigger => [trigger.role + ':' + trigger.label, trigger]))
-    // <main> only orders controls before the budget cut; shell controls still get probed when they fit.
+    const distinct = new Map(adoptTriggers(observed.triggers).filter(probeable).map(trigger => [trigger.role + ':' + trigger.label, trigger]))
+    // Before the budget cut: explicit ARIA triggers, then ordinary buttons, then destructive-sounding ones;
+    // <main> first within each. Shell controls still get probed when they fit.
     const byMain = (a, b) => Number(b.inMain) - Number(a.inMain)
+    const byPriority = (a, b) => hintOf(a).tier - hintOf(b).tier || byMain(a, b)
     const pickers = [...distinct.values()].filter(isPicker).sort(byMain)
     // Pickers past the per-route cap never take a control-budget slot; probeRoute reports them.
-    const ordered = [...[...distinct.values()].filter(t => !isPicker(t)).sort(byMain), ...pickers.slice(0, pickerLimit)]
+    const ordered = [...[...distinct.values()].filter(t => !isPicker(t)).sort(byPriority), ...pickers.slice(0, pickerLimit)]
     if (ordered.length > triggerLimit) gaps.push({ route: targetRoute, reason: 'Control budget reached', skipped: ordered.length - triggerLimit })
     probeTargets.push({ route: targetRoute, base, baseline, triggers: ordered.slice(0, triggerLimit),
       pickersSkipped: Math.max(0, pickers.length - pickerLimit) })
   }
 
   // Probing runs after every known base screen is on disk, so later screens never wait behind Screen 1's clicks.
-  async function probeRoute(tab, { route, base, baseline, triggers, pickersSkipped }) {
+  async function probeRoute(tab, target, gate) {
+    const { route, base, baseline, pickersSkipped } = target
     const { page } = tab
     await resetStorage(page)
     try {
@@ -607,18 +721,25 @@ try {
       // Fresh on each attempt, so a tab-crash retry counts the route once.
       const pickers = { used: 0, skipped: pickersSkipped }
       let atBaseline = await matchesBaseline(page, route, baseline)
-      for (const trigger of triggers) {
-        if (isPicker(trigger) && !takePicker(pickers)) continue
+      const repeats = createRepeatGate(trigger => hintOf(trigger).group)
+      for (const trigger of gate.order(target)) {
         try {
+          if (isPicker(trigger) && !takePicker(pickers)) continue
+          const group = repeats.enter(trigger)
+          if (group === 'skip') continue
           const result = await timed('probe', () => observeInteraction(page, { route, steps: [trigger], parentId: base.id, seenStates, depth: 1,
-            baseline, routeSurfaces: baseline.surfaces, pickers, reuseCurrent: atBaseline }))
-          atBaseline = result?.opened ? await tryResetWithEscape(page, route, baseline) : false
+            baseline, routeSurfaces: baseline.surfaces, routeOverlays: baseline.overlays, pickers, gate, reuseCurrent: atBaseline, wantKind: Boolean(group) }))
+          repeats.record(group, result)
+          atBaseline = result?.opened && !result.hasTierTwo ? await tryResetWithEscape(page, route, baseline) : false
         } catch (error) {
           if (brokenTab(error)) throw error
           atBaseline = false
           gaps.push({ route, action: trigger.label, reason: 'Could not reopen the control' })
+        } finally {
+          gate.done(route, trigger)
         }
       }
+      gaps.push(...repeats.gaps(route))
       if (pickers.skipped) {
         const existing = gaps.findIndex(gap => gap.route === route && gap.reason === 'Value pickers not captured')
         const row = { route, reason: 'Value pickers not captured', skipped: pickers.skipped }
@@ -639,7 +760,7 @@ try {
   let visited = 0
   let seededStatic = Boolean(onlyRoutes?.length) || stream
   const tabs = []
-  async function runPool(nextTask, runTask) {
+  async function runPool(nextTask, runTask, finished) {
     let active = 0
     let wake = null
     const settle = () => { wake?.(); wake = null }
@@ -658,7 +779,7 @@ try {
           gaps.push({ route, reason: 'Browser tab failed: ' + error.message.split('\n')[0] })
           settlePlaceholder(route, 'Browser tab failed')
           await openTab(tab).catch(() => {})
-        } finally { active--; settle() }
+        } finally { finished?.(task); active--; settle() }
       }
     }
     while (tabs.length < concurrency) tabs.push(await openTab())
@@ -691,16 +812,52 @@ try {
       await openTab(tabs[0]).catch(() => {})
     }
   }
+  // A better-ranked route took over this frame's screen or state: drop the frame, what was
+  // captured on or under it and its links. Its route is listed on the kept frame instead.
+  function dropDisplaced({ frame, owner }) {
+    const under = item => item.route === frame.route && frame.steps.every((step, i) => JSON.stringify(item.steps[i]) === JSON.stringify(step))
+    const removed = frames.filter(under)
+    const gone = new Set(removed.map(item => item.id))
+    const staleFiles = removed.flatMap(item => [item.image, item.thumb]).filter(Boolean)
+    const prune = (list, keep) => { for (let i = list.length; i--;) if (!keep(list[i])) list.splice(i, 1) }
+    prune(frames, item => !gone.has(item.id))
+    prune(connections, edge => !gone.has(edge.from) && !gone.has(edge.to))
+    prune(pendingLinks, link => !gone.has(link.from))
+    prune(scans, scan => !gone.has(scan.page.frameId))
+    prune(probeTargets, target => !gone.has(target.base.id))
+    for (const id of gone) { frameIds.delete(id); takenIds.delete(id); baseShots.delete(id) }
+    if (staleFiles.length) {
+      if (stream && outputReady) writeMap()
+      writing = writing.catch(() => {}).then(() => Promise.all(staleFiles.map(file => rm(join(output, file), { force: true }).catch(() => {}))))
+    } else writeMapSoon()
+    if (frame.steps.length) return
+    const droppedRoutes = new Set([frame.route])
+    for (const [route, id] of frameForRoute) {
+      if (gone.has(id)) { droppedRoutes.add(route); frameForRoute.delete(route); duplicateRoutes.set(route, owner) }
+    }
+    for (const [path, owners] of apiRoutes) {
+      for (const route of droppedRoutes) owners.delete(route)
+      if (!owners.size) apiRoutes.delete(path)
+    }
+    prune(gaps, gap => !droppedRoutes.has(gap.route))
+    sameScreenRoutes.add(frame.route)
+  }
   // Base routes first; probes may discover more routes, which get their base pass next.
+  // Each probe batch starts in rank order and waits through a gate (see createProbeGate).
   do {
     await runPool(nextBase, runBase)
-    const batch = probeTargets.splice(0)
+    for (const item of baseScreens.displaced()) dropDisplaced(item)
+    baseScreens.seal()
+    const batch = probeTargets.splice(0).sort((a, b) => rankRoutes(a.route, b.route))
     if (!batch.length) break
-    await runPool(async () => batch.shift() ?? null, (tab, target) => probeRoute(tab, target).catch(error => {
+    const gate = createProbeGate(batch, rankRoutes)
+    await runPool(async () => batch.shift() ?? null, (tab, target) => probeRoute(tab, target, gate).catch(error => {
       if (brokenTab(error)) throw error
       gaps.push({ route: target.route, reason: 'Probe: ' + error.message.split('\n')[0] })
-    }))
+    }), target => gate.finish(target.route))
+    for (const item of openedStates.displaced()) dropDisplaced(item)
   } while (routes.size && visited < routeLimit)
+  for (const route of sameScreenRoutes) gaps.push({ route, reason: 'Same screen as ' + duplicateRoutes.get(route).route })
   await Promise.all(tabs.map(tab => tab.context.close().catch(() => {})))
 
   if (stateRoute) {
@@ -771,6 +928,18 @@ try {
   validateMap(map, { strict: true })
   capturing = stream && !pass1Only
   await writeMap()
+  if (!pass1Only) {
+    // Verified recipes (cached, approved, or compiled with --recipes) become frames before Pass 2.
+    await timed('recipes', () => mapRecipes({ browser, appRoot, origin: start.origin, viewport, map, contextOptions, gaps,
+      compile: options.recipes, allowAiData: Boolean(guard?.synthetic || guard?.sandbox), approve: options.approveRecipes,
+      add: async (recipe, result) => {
+        const frame = await capture(null, recipe.route, recipe.name, recipe.steps, [{ role: 'text', label: recipe.expectText }],
+          result.heading, { png: result.png, ...recipeFrameFields(recipe, result) })
+        // The recipe's card hangs off the state it continues from.
+        linkRecipeFrame(connections, frames, recipe, frame)
+      } }))
+    await writeMap()
+  }
   await encoderContext.close()
   if (!pass1Only) {
     // Pass 2: 2x desktop, hug, component photos, then authentic tablet and phone loads.
@@ -778,7 +947,7 @@ try {
     const lowered = stream && await lowerPriority()
     const priorityNote = lowered === 'all' ? ', below-normal CPU priority' : lowered === 'self' ? ', mapper process at below-normal priority' : ''
     console.log('Pass 2 previews: ' + previewConcurrency + ' at a time' + priorityNote)
-    await timed('previews', () => capturePreviews(browser, output, map, { ...contextOptions, presets, concurrency: previewConcurrency, priorityFrames: options.priorityFrames }))
+    await timed('previews', () => capturePreviews(browser, output, currentMap({}), { ...contextOptions, presets, concurrency: previewConcurrency, priorityFrames: options.priorityFrames }))
     // Pass 2 re-encodes the 1x desktop picture and thumb from its 2x shot; keep the content hashes true.
     for (let i = 0; i < frames.length; i += 16) {
       await Promise.all(frames.slice(i, i + 16).map(async frame => {

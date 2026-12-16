@@ -33,7 +33,7 @@ async function request(path, body) {
   return result.value
 }
 
-export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame, frames = [], appViewport = null, livePhotoInspect = false }) {
+export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame, frames = [], appViewport = null, livePhotoInspect = false, replayPolicy = {} }) {
   const host = ui.element('section', 'ds-sheet-host')
   host.id = 'design-system-sheet'
   host.hidden = true
@@ -91,7 +91,7 @@ export function createDesignSystemSheet({ viewport, dock, onClose, onOpenFrame, 
   const sources = createSourceList()
   const layers = createDesignSystemLayers({ onReveal: id => revealFrame(id) })
   const shelves = createShelves()
-  const livePhoto = createLivePhoto({ dock, frames, viewport: appViewport, enabled: livePhotoInspect, layers, findItem: id => findItem(id) })
+  const livePhoto = createLivePhoto({ dock, frames, viewport: appViewport, enabled: livePhotoInspect, replayPolicy, layers, findItem: id => findItem(id) })
   const state = { sheet: null, error: null, loading: null, query: '', categories: new Set(), verdict: 'all',
     showAppComponents: false, source: null, drill: null, selected: null, mode: 'canvas' }
   try { state.mode = ['grid', 'column'].includes(sessionStorage.getItem(modeKey)) ? 'grid' : 'canvas' } catch {}

@@ -1,6 +1,7 @@
 import { opendir, readFile, stat } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { packageBoundary } from './package-boundary.mjs'
+import { observePage } from './page-state.mjs'
 
 const skippedDirs = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '.next', '.git', 'public'])
 const pageFile = /^page\.[jt]sx?$/
@@ -171,10 +172,52 @@ export async function routeTopology(root) {
   }
 }
 
-export { observePage } from './page-state.mjs'
+export { observePage }
 
+// The one control lookup for saved { role, label, inMain, popup, nth } steps: page-state's
+// observePage('control'), the exact search the Canvas replays with. The mapper, Pass 2 previews,
+// recapture and the workbench all click through it, so a disabled first row, an uppercase-styled
+// label or a hidden shortcut hint can never make them pick different elements.
+// Resolves to an ElementHandle, or null when the control is missing or ambiguous.
+export async function findTrigger(page, step, { includeHidden = false } = {}) {
+  const handle = await page.evaluateHandle(observePage, { mode: 'control', find: step, includeHidden })
+  const element = handle.asElement()
+  if (!element) await handle.dispose()
+  return element
+}
+
+// Polls for the step's control for up to `timeout` ms (0 checks once).
+export async function waitForTrigger(page, step, { timeout = 0, includeHidden = false } = {}) {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    const element = await findTrigger(page, step, { includeHidden })
+    if (element || Date.now() >= deadline) return element
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+}
+
+// Clicks the step's control as a person would. False when it never appeared; a control that
+// re-renders between lookup and click is looked up again.
+export async function clickTrigger(page, step, { timeout = 0, clickTimeout = 1500 } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const element = await waitForTrigger(page, step, { timeout })
+    if (!element) return false
+    try {
+      await element.click({ timeout: clickTimeout })
+      return true
+    } catch (error) {
+      if (attempt >= 2 || !/not attached|detached/i.test(error.message)) throw error
+    } finally {
+      await element.dispose().catch(() => {})
+    }
+  }
+}
+
+// Walkthrough actions (fill, select, click by accessible name) use Playwright's role locators,
+// which pierce open shadow roots as observePage does. Saved map steps use findTrigger instead.
 export function locateTrigger(page, trigger, includeHidden = false) {
   const scope = trigger.inMain ? page.locator('main, [role="main"]').first() : page
-  const control = scope.getByRole(trigger.role, { name: trigger.label, exact: true, includeHidden })
-  return trigger.popup ? control.and(page.locator('button[aria-haspopup]:not(th button), button[popovertarget]:not(th button)')) : control
+  const named = scope.getByRole(trigger.role, { name: trigger.label, exact: true, includeHidden })
+  const control = trigger.popup ? named.and(page.locator('button[aria-haspopup]:not(th button), button[popovertarget]:not(th button)')) : named
+  return Number.isInteger(trigger.nth) ? control.nth(trigger.nth) : control
 }

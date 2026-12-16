@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { flowPath } from './flow-path.mjs'
 
 export const photoRoute = 'api/design-system/component-preview/'
 const imageName = /^[a-f0-9]{64}\.webp$/
@@ -50,7 +51,7 @@ export async function readPhotoIndex(canvasDir) {
   const photos = new Map()
   for (const { image, width, height, source, componentName, frameId, frameLabel, route, locator } of await mappedPhotos(canvasDir)) {
     photos.set(JSON.stringify([source, componentName]), { source: 'capture',
-      imageUrl: '/__inspector-flow/' + photoRoute + image, width, height, frameId, frameLabel, route,
+      imageUrl: flowPath + photoRoute + image, width, height, frameId, frameLabel, route,
       ...(validLocator(locator) && { locator: { matchKind: locator.matchKind, key: locator.key, index: locator.index, total: locator.total, textHash: locator.textHash } }) })
   }
   return photos

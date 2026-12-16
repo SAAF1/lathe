@@ -28,14 +28,16 @@ async function selectedVariants() {
     return []
   })
 }
-const variants = overviewOnly ? [] : selected ? await selectedVariants() : await canvasVariants(root)
-if (selected && !variants.length) throw Error('Unknown saved variant step')
+const listed = overviewOnly ? [] : selected ? await selectedVariants() : await canvasVariants(root)
+if (selected && !listed.length) throw Error('Unknown saved variant step')
+// Gathered screens show the map's own photos; there is no preview to capture.
+const variants = listed.filter(frame => !frame.sourceFrame)
 const assets = join(root, 'variant-previews')
 await mkdir(assets, { recursive: true })
 const stage = await mkdtemp(join(assets, '.capture-'))
 const index = Object.create(null)
 let browser
-let failures = selected ? selected.size - variants.length : 0
+let failures = selected ? selected.size - listed.length : 0
 if (failures) console.error('Some requested variant steps are no longer available.')
 
 async function publish(file) {

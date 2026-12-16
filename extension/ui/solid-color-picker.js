@@ -47,6 +47,7 @@
   }
 
   const clamp = value => Math.min(1, Math.max(0, value))
+  let pickerCount = 0
 
   ui.solidColorPicker = (initialValue, onChange, onPreview, { validate, invalidMessage = 'Enter a solid color.' } = {}) => {
     const panel = ui.element('div', 'li-solid-color')
@@ -84,6 +85,7 @@
     input.spellcheck = false
     field.append(input)
     const error = ui.element('p', 'li-color-picker-message')
+    error.id = 'li-solid-color-error-' + ++pickerCount
     error.setAttribute('role', 'alert')
     error.hidden = true
     panel.append(plane, tracks, field, error)
@@ -97,6 +99,13 @@
     function showError(message) {
       error.textContent = message
       error.hidden = !message
+      if (message) {
+        input.setAttribute('aria-invalid', 'true')
+        input.setAttribute('aria-describedby', error.id)
+      } else {
+        input.removeAttribute('aria-invalid')
+        input.removeAttribute('aria-describedby')
+      }
     }
     function display() {
       const { hue: angle, saturation, brightness, alpha } = state
@@ -210,10 +219,21 @@
     hue.onchange = opacity.onchange = () => { void commit() }
     input.onchange = () => { if (!pointer) void commit(input.value) }
     input.onkeydown = event => {
-      if (event.key !== 'Enter' || event.isComposing) return
+      if (event.isComposing) return
+      // Escape on a typed or rejected draft restores the last accepted color and keeps this
+      // picker (and any parent popup) open. A clean Escape reaches the popup, which closes one layer.
+      if (event.key === 'Escape' && !pending && (input.value !== ui.colorText(currentValue) || !error.hidden)) {
+        event.preventDefault()
+        event.stopPropagation()
+        reset(acceptedValue)
+        showError('')
+        return
+      }
+      if (event.key !== 'Enter') return
       event.preventDefault()
       void commit(input.value)
     }
+    input.oninput = () => { if (!error.hidden) showError('') }
 
     function stopSampling() {
       sampler?.abort()

@@ -145,7 +145,7 @@
         node, style, run, commit, contentSized: true,
         commitPaddingPair: (axis, value) => commit('padding-' + axis, value),
       }, layout, refresh)
-      for (const input of section.querySelectorAll('input[type="number"]')) input.max = '1000'
+      for (const input of section.querySelectorAll('input[data-numeric]')) input.max = '1000'
       section.lastElementChild.append(ui.row(action('Ungroup Auto layout', 'unlink', 'ungroup'),
         ...(geometry.sketch?.canUndoGrouping ? [action('Undo grouping', 'undoPreview', 'undo-group')] : [])))
       if (geometry.name && geometry.name !== kind) return [summary, section]

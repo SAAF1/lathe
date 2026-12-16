@@ -116,9 +116,11 @@
     opacity.disabled = context.disabled || color === null
     opacity.defaultValue = color === null ? '' : String(Number((alpha(color) * 100).toFixed(2)))
     opacity.placeholder = '—'
+    ui.bindSelectOnClick(opacity)
     controls.inputEvents(opacity, input => context.commitStroke({ type: 'opacity', value: input.valueAsNumber }),
       'Enter an opacity from 0 to 100%.')
-    field.append(opacity, ui.element('span', 'li-stroke-percent', '%'))
+    if (!opacity.disabled) ui.bindNumericStep(opacity, null, null, false)
+    field.append(ui.paintAlphaLane(opacity))
     if (color === null) field.classList.add('li-stroke-mixed')
     return ui.colorBinding(context, controls, {
       property, label: 'Stroke color', title: 'Stroke', literal: field,

@@ -1,4 +1,7 @@
-import { flowRoute, hasRenderedText, observePage, observeSurfaces } from './page-state.mjs'
+import { flowRoute, hasRenderedText, observeOverlays, observePage, observeSurfaces, tierTwoRoles } from './page-state.mjs'
+import { findControl, hasVisibleText, isRecipeFrame, isRecipeStep, isSelectedItem, openControl, recipeInputGuard, runRecipeStep } from './replay-actions.mjs'
+
+export { findControl, openControl }
 
 let lastObservedLoadMs = 0
 const authRoutePattern = /(?:^|\/)(?:login|log-in|signin|sign-in|auth|pair|sso|oauth)(?:\/|$|\?|#)/i
@@ -7,6 +10,22 @@ const opaqueSegmentPattern = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 export function isAuthRoute(route) {
   return typeof route === 'string' && authRoutePattern.test(route)
 }
+
+// Guardrail: see docs/decisions/recipes-and-live-replay.md. A frame whose capture saw a write (`writeCount`, a recipe's
+// non-GET requests, an unreadable count) or marked `liveAllowed: false` replays live only in declarative sandbox mode.
+export const frameWrites = frame => frame?.liveAllowed === false || frame?.recipe?.readOnly === false ||
+  [frame?.writeCount, frame?.recipe?.nonGetRequests].some(count => !(Number(count ?? 0) <= 0))
+// Beyond that, a recipe replays live under synthetic or sandbox data, or once its verification sent only GETs;
+// a full-page reload or a sign-in recipe stays a screenshot. Older callers pass the synthetic flag alone.
+export function frameLiveAllowed(frame, { syntheticData = false, sandboxActive = false } = {}) {
+  if (!frame) return true
+  if (frameWrites(frame) && sandboxActive !== true) return false
+  if (!isRecipeFrame(frame)) return true
+  if (frame.recipe?.fullReload) return false
+  if (syntheticData === true || sandboxActive === true) return true
+  return !isAuthRoute(frame.route) && !isAuthRoute(frame.startRoute) && frame.recipe?.readOnly === true
+}
+export const recipeLiveAllowed = (frame, options = false) => frameLiveAllowed(frame, options && typeof options === 'object' ? options : { syntheticData: options === true })
 
 function normalizeRouteSkeleton(route) {
   const url = new URL(String(route), 'http://localhost')
@@ -56,10 +75,6 @@ export function waitFor(read, current, changedDocument, timeoutMs = 4500) {
   })
 }
 
-export function findControl(doc, step) {
-  return observePage(doc, 'control', step)
-}
-
 export function resetScrollPositions(doc) {
   if (!doc) return
   try {
@@ -71,29 +86,6 @@ export function resetScrollPositions(doc) {
     if (el.scrollTop) el.scrollTop = 0
     if (el.scrollLeft) el.scrollLeft = 0
   }
-}
-
-function scrollControlIntoView(control) {
-  if (typeof control.scrollIntoViewIfNeeded === 'function') {
-    control.scrollIntoViewIfNeeded(true)
-    return
-  }
-  const view = control.ownerDocument?.defaultView
-  const rect = control.getBoundingClientRect?.()
-  if (!view || !rect) return
-  if (rect.top < 0 || rect.bottom > view.innerHeight || rect.left < 0 || rect.right > view.innerWidth) {
-    control.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
-  }
-}
-
-export function openControl(control) {
-  scrollControlIntoView(control)
-  const view = control.ownerDocument.defaultView
-  const events = { bubbles: true, cancelable: true, composed: true, button: 0, view }
-  // Some tabs and popovers open on press rather than click.
-  control.dispatchEvent(new view.PointerEvent('pointerdown', { ...events, pointerType: 'mouse', isPrimary: true, buttons: 1 }))
-  control.dispatchEvent(new view.MouseEvent('mousedown', { ...events, buttons: 1 }))
-  control.click()
 }
 
 function surfaceMatches(check, item) {
@@ -108,9 +100,17 @@ function surfaceMatches(check, item) {
 export function matchesCheckpoint(doc, frame, surfaces) {
   if (frame.kind === 'component-matrix') return Boolean(doc.defaultView?.__liComponentMatrixReady)
   if (frame.heading && observePage(doc, 'heading') !== frame.heading) return false
+  // A recipe's checkpoint names the text its last step reveals, or the row or chip it selects.
+  const recipeChecks = new Map([['text', hasVisibleText], ['selected-item', (page, label) => isSelectedItem(page, label, observePage)]])
+  if (frame.checkpoint.some(check => recipeChecks.has(check.role))) {
+    if (!frame.checkpoint.every(check => !recipeChecks.has(check.role) || recipeChecks.get(check.role)(doc, check.label))) return false
+    frame = { ...frame, checkpoint: frame.checkpoint.filter(check => !recipeChecks.has(check.role)) }
+  }
   if (!frame.checkpoint.length) return true
   const version = frame.checkpointVersion ?? 1
-  const currentSurfaces = version >= 2 ? observeSurfaces(doc, version) : (surfaces ?? observeSurfaces(doc, 1))
+  let currentSurfaces = version >= 2 ? observeSurfaces(doc, version) : (surfaces ?? observeSurfaces(doc, 1))
+  // The Tier-2 scan reads computed styles, so it runs only for a checkpoint that needs it.
+  if (frame.checkpoint.some(check => tierTwoRoles.has(check.role))) currentSurfaces = [...currentSurfaces, ...observeOverlays(doc)]
   if (frame.checkpoint.every(check => currentSurfaces.some(item => surfaceMatches(check, item)))) return true
   if (version < 2) {
     const v2Surfaces = observeSurfaces(doc, 2)
@@ -120,14 +120,30 @@ export function matchesCheckpoint(doc, frame, surfaces) {
 }
 
 export async function replayStepsAndCheckpoint(doc, app, frame, current, timeoutMs = 4500) {
+  const guard = isRecipeFrame(frame) ? recipeInputGuard(app) : null
+  try { return await replayWithin(doc, app, frame, guard ? () => { guard.check(); return current() } : current, timeoutMs, guard) }
+  finally { guard?.release() }
+}
+
+async function replayWithin(doc, app, frame, current, timeoutMs, guard) {
   const expectAuth = isAuthRoute(frame.route)
   let redirectSince = 0
+  // A recipe may start on another route and move to its own in the same document; once there, it stays.
+  let reachedRoute = !frame.startRoute
   const routeStillMatches = () => {
-    if (doc !== app.contentDocument) return false
+    if (doc !== app.contentDocument) {
+      if (!guard) return false
+      throw Object.assign(Error('The page reloaded during replay'), { stage: 'reloaded' })
+    }
     const actual = flowRoute(doc.location)
     if (routesEquivalent(actual, frame.route)) {
       redirectSince = 0
+      reachedRoute = true
       return true
+    }
+    if (!reachedRoute && routesEquivalent(actual, frame.startRoute)) {
+      redirectSince = 0
+      return !stepsDone
     }
     // Allow brief same-origin intermediate redirect hops (e.g. /draft/<stale> -> / -> /draft/<fresh>)
     // to settle, while still failing fast on confirmed auth redirects or persistent route mismatches.
@@ -141,7 +157,15 @@ export async function replayStepsAndCheckpoint(doc, app, frame, current, timeout
     }
     return false
   }
-  for (const step of frame.steps) {
+  let stepsDone = false
+  const lastAction = frame.steps.findLastIndex(step => step.op !== 'expectText')
+  for (const [index, step] of frame.steps.entries()) {
+    if (isRecipeStep(step)) {
+      await runRecipeStep(doc, step, { observe: observePage, hasText: hasVisibleText, timeoutMs,
+        alive: () => { routeStillMatches(); return current() }, absentText: index === lastAction ? frame.expectText : null })
+      guard?.afterStep()
+      continue
+    }
     let control
     try {
       control = await waitFor(() => routeStillMatches() && findControl(doc, step), current, () => doc, timeoutMs)
@@ -153,7 +177,9 @@ export async function replayStepsAndCheckpoint(doc, app, frame, current, timeout
       throw error
     }
     openControl(control)
+    guard?.afterStep()
   }
+  stepsDone = true
   try {
     const checkpointTimeout = frame.kind === 'component-matrix' ? 25000 : timeoutMs
     let mismatchHeading = null
@@ -220,17 +246,20 @@ export async function replayStepsAndCheckpoint(doc, app, frame, current, timeout
   return doc
 }
 
-export async function replayFrame(app, frame, current) {
+// `retryReload` replays once more when the page reloads itself mid-replay (a dev server
+// re-optimizing dependencies); the caller allows it only where writes cannot reach real data.
+export async function replayFrame(app, frame, current, { retryReload = false, staleDocument = null } = {}) {
   const loadStart = performance.now()
   const loadTimeout = Math.max(4500, Math.min(12000, lastObservedLoadMs ? Math.round(lastObservedLoadMs * 2.5) : 7000))
-  const expectAuth = isAuthRoute(frame.route)
+  const entryRoute = frame.startRoute ?? frame.route
+  const expectAuth = isAuthRoute(entryRoute)
   let lastRoute = null
   let authRedirectSince = 0
   let doc
   try {
     doc = await waitFor(() => {
       const loaded = app.contentDocument
-      if (!loaded || loaded.readyState === 'loading') return false
+      if (!loaded || loaded === staleDocument || loaded.readyState === 'loading') return false
       const actual = flowRoute(loaded.location)
       const hasContent = hasRenderedText(loaded)
       if (hasContent) {
@@ -247,12 +276,12 @@ export async function replayFrame(app, frame, current) {
           authRedirectSince = 0
         }
       }
-      return routesEquivalent(actual, frame.route) && hasContent && loaded
+      return routesEquivalent(actual, entryRoute) && hasContent && loaded
     }, current, () => app.contentDocument, loadTimeout)
     lastObservedLoadMs = Math.max(lastObservedLoadMs * 0.5, performance.now() - loadStart)
   } catch (error) {
     if (!error.stage) {
-      if (lastRoute && !routesEquivalent(lastRoute, frame.route)) {
+      if (lastRoute && !routesEquivalent(lastRoute, entryRoute)) {
         error.stage = 'redirect'
         error.actualRoute = lastRoute
       } else {
@@ -261,5 +290,11 @@ export async function replayFrame(app, frame, current) {
     }
     throw error
   }
-  return replayStepsAndCheckpoint(doc, app, frame, current)
+  try { return await replayStepsAndCheckpoint(doc, app, frame, current) }
+  catch (error) {
+    if (error.stage !== 'reloaded' || !retryReload || !current()) throw error
+    const stale = app.contentDocument
+    app.src = entryRoute
+    return replayFrame(app, frame, current, { staleDocument: stale })
+  }
 }

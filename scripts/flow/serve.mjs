@@ -13,7 +13,7 @@ import { readFile, realpath } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { serveWorkspaceAsset, servePreviewAsset } from './workspace-assets.mjs'
 import { canvasRecordedFlows, recordedTestsPath, serveCanvasRecording, serveRecordedTestAsset } from './recorded-test-assets.mjs'
-import { flowPath } from '../../extension/flow-attachment.js'
+import { flowPath, innerOpenShadow, innerPublicOrigin } from './flow-path.mjs'
 
 import { handleVariantInspector, variantJournal } from './variant-journal.mjs'
 import { validateMap } from './map-validate.mjs'
@@ -91,7 +91,8 @@ function queueNewVariantPreviews(variants) {
     return
   }
   for (const item of variants) {
-    if (!seenVariants.has(item.id) && !item.snapshot) queueCapture(item.id, 'publish')
+    // Gathered screens reuse map photos and have no preview to capture.
+    if (!seenVariants.has(item.id) && !item.snapshot && !item.sourceFrame) queueCapture(item.id, 'publish')
     seenVariants.add(item.id)
   }
 }
@@ -197,7 +198,8 @@ function watchVariants() {
 function streamProposalLink(origin, response, deferOrigins, knownVersion) {
   const watcher = watch(mapRoot, (_, name) => {
     if (!name || name === 'proposal-preview.json') void publish()
-    if (!name || name === 'map.json' || name === activityFile || name === activityFile + '-journal') scheduleActivity()
+    // A single-screen recapture rewrites previews.json; gathered screens show those photos.
+    if (!name || name === 'map.json' || name === 'previews.json' || name === activityFile || name === activityFile + '-journal') scheduleActivity()
   })
   response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
   let revision = 0
@@ -261,6 +263,10 @@ function streamProposalLink(origin, response, deferOrigins, knownVersion) {
 
 // Proxy-Canvas under synthetic data only (set at startup, the same gate as blockedApi).
 let proxySynthetic = false
+// Either live host under a synthetic-data attestation: form recipes may replay live there.
+let liveSynthetic = false
+// Only declarative sandbox mode gives every Canvas session its own disposable store; write-capable frames replay live only there.
+let liveSandbox = false
 const jsonType = /^application\/json\s*(?:;.*)?$/i
 
 // The person's browser asks once, after an auth redirect, for the saved fake-data
@@ -456,12 +462,15 @@ async function serve(request, response) {
         }
         if (editor) map.recordedFlows = await canvasRecordedFlows(mapRoot).catch(() => [])
         else delete map.recordedFlows
-        map.origin = origin
+        // Inner Lathe is opened through Outer Lathe's proxy, at the exact origin the workbench pinned.
+        map.origin = innerPublicOrigin ?? origin
         map.comparison = link
         map.proposalEvents = comparison?.role !== 'proposal'
         map.designSystem = Boolean(reviewApi)
         // A photo card can turn into its live component only where the app itself runs on this origin.
         map.livePhotoInspect = Boolean(editor && reviewApi && (proxyMode || sourceMode))
+        map.syntheticData = liveSynthetic
+        map.sandboxActive = liveSandbox
         if (link?.role === 'proposal') {
           for (const frame of map.frames) delete frame.image
         }
@@ -505,7 +514,7 @@ function handleRequest(request, response) {
     if (!missing) {
       // Parser snippets, arbitrary exception messages and asset paths can contain private data.
       const pathname = URL.parse(request.url, 'http://localhost')?.pathname
-      const publicPath = pathname?.match(/^\/__inspector-flow\/[a-zA-Z0-9_.-]*$/)?.[0]
+      const publicPath = pathname?.startsWith(flowPath) && /^[a-zA-Z0-9_.-]*$/.test(pathname.slice(flowPath.length)) ? pathname : null
       const message = ['Map belongs to another app', 'Invalid asset'].includes(error.message) ? error.message
         : error instanceof SyntaxError ? 'Invalid JSON' : error instanceof URIError ? 'Invalid request path' : 'Unexpected server error'
       console.error('[serve] ' + request.method + ' ' + (publicPath ?? '/[asset]') + ': ' + message)
@@ -517,6 +526,7 @@ function handleRequest(request, response) {
 
 if (sourceMode) {
   // Use the project's own Vite configuration, aliases, React version and file watcher.
+  const launchCwd = process.cwd()
   process.chdir(appRoot)
   const { loadVite } = await import('./load-vite.mjs')
   const { createServer: createViteServer } = await loadVite(appRoot)
@@ -542,7 +552,10 @@ if (sourceMode) {
           .end(Buffer.concat([Buffer.from(SERVICE_WORKER_BYPASS), script])), () => next())
       })
       server.middlewares.use((request, response, next) => {
-        if (request.url?.split('?')[0].startsWith(flowPath)) handleRequest(request, response)
+        const [pathname, query] = request.url?.split(/\?(.*)/s) ?? []
+        // Inner Lathe's Outer canvas frame route is the canonical /__inspector-flow.
+        if (innerOpenShadow && pathname === flowPath.slice(0, -1)) return response.writeHead(307, { location: flowPath + (query ? '?' + query : '') }).end()
+        if (pathname?.startsWith(flowPath)) handleRequest(request, response)
         else next()
       })
     },
@@ -551,23 +564,32 @@ if (sourceMode) {
   // entries a private syntheticApi attests as local fake-data backends stay.
   const { data, api, syntheticApi } = await captureDataSettings(appRoot, { data: process.env.INSPECTOR_DATA || undefined })
   const keepViteKeys = data === 'synthetic' && syntheticApi.length ? (await forwardedPaths(appRoot, { api, syntheticApi })).keepViteKeys : []
+  liveSynthetic = data === 'synthetic'
   const server = await createViteServer({
     root: appRoot,
-    ...(comparison?.role === 'proposal' ? { cacheDir: resolve(appRoot, '../vite-cache') } : {}),
-    plugins: [workspace, ...(data === 'synthetic' ? [withoutViteProxy(keepViteKeys)] : []), inspectorSourceTaggerPlugin({ root: appRoot }), ...(matrixSpec?.groups.length ? [componentMatrixPlugin(matrixSpec)] : []), componentPreviewSites(appRoot), tableRenderSites(appRoot)],
+    ...(comparison?.role === 'proposal' ? { cacheDir: resolve(appRoot, '../vite-cache') } : innerOpenShadow ? { cacheDir: resolve(appRoot, 'node_modules/.vite-workbench') } : {}),
+    plugins: [workspace, ...(innerOpenShadow ? [{ name: 'lathe-workbench-deps-v1' }] : []), ...(data === 'synthetic' ? [withoutViteProxy(keepViteKeys)] : []), inspectorSourceTaggerPlugin({ root: appRoot }), ...(matrixSpec?.groups.length ? [componentMatrixPlugin(matrixSpec)] : []), componentPreviewSites(appRoot), tableRenderSites(appRoot)],
     server: { host: '127.0.0.1', port: Number(port), strictPort: true, open: false },
   })
   await server.listen()
+  // Inner Lathe: the helper of the Outer Lathe that opens this server checks the listener's working
+  // directory against the app it binds (the master repository), not the sample app.
+  if (innerOpenShadow) process.chdir(launchCwd)
   console.log('Inspector project preview listening on ' + port)
 } else if (proxyMode) {
   const { startProxyHost } = await import('./proxy-host.mjs')
   // Under a synthetic-data attestation, live backend paths stay closed, as during capture.
-  const { data, api, syntheticApi } = await captureDataSettings(appRoot, { data: process.env.INSPECTOR_DATA || undefined })
+  const { root, data, api, syntheticApi, sandbox: sandboxMode } = await captureDataSettings(appRoot, { data: process.env.INSPECTOR_DATA || undefined })
   const blockedApi = data === 'synthetic' ? (await forwardedPaths(appRoot, { api, syntheticApi })).rules : []
   proxySynthetic = data === 'synthetic'
+  liveSandbox = sandboxMode === 'declarative'
+  liveSynthetic = proxySynthetic || liveSandbox
+  // Private sandbox mode answers API calls from declarative stubs and never forwards a write or credential.
+  const sandbox = sandboxMode === 'declarative' ? await (await import('./sandbox-guard.mjs'))
+    .loadSandbox({ root, appRoot, api, upstreamOrigin: 'http://127.0.0.1:' + upstreamPort }) : null
   const proxy = await startProxyHost({ listenHost: proxyOrigin.hostname, listenPort: Number(port),
     targetPort: upstreamPort, stateDir: process.env.INSPECTOR_CANVAS_HELPER_STATE,
-    canvasRequest: handleRequest, blockedApi, ...helperOptions })
+    canvasRequest: handleRequest, blockedApi, sandbox, ...helperOptions })
   process.send?.({ origin: proxy.origin })
   console.log('Inspector proxy canvas listening on ' + proxy.origin)
 } else {

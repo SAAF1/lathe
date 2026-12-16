@@ -306,3 +306,53 @@ test('the Effects grammar accepts CSS whitespace and rejects non-CSS spaces ever
   }
   assert.equal(validValue('filter', '\r blur(\t4px\n)\f'), true)
 })
+
+test('the journal saves one Typography value on several text layers as one undoable operation', async () => {
+  const journal = { edits: [], revision: 0 }
+  const route = value => value
+  const context = { validators: journalValidators(route), journalRoute: route }
+  const records = ['headline', 'description'].map((key, index) => ({
+    ...change(randomUUID(), index ? '16px' : '24px', '20px', { tag: 'p', key, id: null, slot: null }), property: 'font-size',
+  }))
+  const save = records => applyJournalOperation({ type: 'saveTypography', records }, journal, context)
+  for (const changed of [
+    records.slice(1),
+    [records[0], { ...records[1], requested: '21px', observed: '21px' }],
+    [records[0], { ...records[1], property: 'line-height' }],
+    [records[0], { ...records[1], route: '/another' }],
+    records.map(record => ({ ...record, property: 'width' })),
+    [records[0], { ...records[1], id: records[0].id }],
+  ]) {
+    await assert.rejects(save(changed), /Invalid (?:edit record|grouped Typography operation)/)
+    assert.deepEqual(journal, { edits: [], revision: 0 })
+  }
+  await save(records)
+  assert.ok(journal.edits.length === 2 && journal.edits.every(edit => edit.group === records[0].id))
+  await applyJournalOperation({ type: 'undo', id: records[1].id }, journal, context)
+  assert.deepEqual(journal, { edits: [], revision: 2 })
+})
+
+test('the journal saves both Grid quick-pick axes as one undoable operation', async () => {
+  const journal = { edits: [], revision: 0 }
+  const route = value => value
+  const context = { validators: journalValidators(route), journalRoute: route }
+  const target = { tag: 'div', key: 'product-grid', id: null, slot: null }
+  const records = [['grid-template-columns', 'repeat(3, 1fr)', 'repeat(4, 1fr)'], ['grid-template-rows', 'repeat(2, 1fr)', 'repeat(3, 1fr)']]
+    .map(([property, before, requested]) => ({ ...change(randomUUID(), before, requested, target), property,
+      gridLayout: true, intent: 'selected occurrence only' }))
+  const save = records => applyJournalOperation({ type: 'saveGridTracks', records }, journal, context)
+  for (const changed of [
+    records.slice(1),
+    records.toReversed(),
+    [records[0], { ...records[1], target: { ...target, key: 'other' } }],
+    [records[0], { ...records[1], gridLayout: undefined }],
+    [records[0], { ...records[1], requested: 'repeat(3, minmax(0, 1fr))', observed: 'repeat(3, minmax(0, 1fr))' }],
+  ]) {
+    await assert.rejects(save(changed), /Invalid (?:edit record|grouped Grid tracks operation)/)
+    assert.deepEqual(journal, { edits: [], revision: 0 })
+  }
+  await save(records)
+  assert.ok(journal.edits.length === 2 && journal.edits.every(edit => edit.group === records[0].id))
+  await applyJournalOperation({ type: 'undo', id: records[0].id }, journal, context)
+  assert.deepEqual(journal, { edits: [], revision: 2 })
+})

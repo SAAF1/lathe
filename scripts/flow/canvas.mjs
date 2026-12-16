@@ -1,7 +1,6 @@
 import { withSourcePreview } from './source-preview.mjs'
 import { copyComponentPhotos } from './component-photo-files.mjs'
 import { cp, link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile, lstat } from 'node:fs/promises'
-import { statSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
@@ -11,7 +10,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { canvasActivity, recordResponse } from './canvas-activity.mjs'
 import { validateMap, validateRoute } from './map-validate.mjs'
 import { runContextCli } from './context-cli.mjs'
-import { stageVariantContext, validateContextInput } from './context-docs.mjs'
+import { resolveManifestContext, stageVariantContext, validateContextInput } from './context-docs.mjs'
+import { isGatheredFlow } from './gathered-steps.mjs'
+import { canvasVariants, invalidateCanvasCatalog } from './canvas-catalog.mjs'
 
 const marker = 'canvas-project.json'
 const captureFile = /^(map\.json|audit\.json|previews\.json|frame-\d+(?:\.png|-thumb\.webp|-(desktop|tablet|phone)(-hug)?(-2x)?\.webp))$/
@@ -131,13 +132,6 @@ async function add(directory, id, anchor, label, preview, route, source, section
   } finally { await rm(stage, { recursive: true, force: true }) }
 }
 
-async function resolveManifestContext(value, baseDir) {
-  if (value === undefined) return undefined
-  if (typeof value !== 'string') throw Error('Expected manifest context to be a markdown string or file path')
-  if (value.startsWith('---\n') || value.startsWith('---\r\n')) return value
-  return readFile(resolve(baseDir, value), 'utf8')
-}
-
 async function addFlow(directory, id, anchor, preview, manifest, source, config, build) {
   const manifestDir = dirname(resolve(manifest))
   const { section, steps, context: flowContext } = await json(manifest)
@@ -178,70 +172,12 @@ async function attachSource(directory, id, source) {
   const frame = join(directory, 'variants', owner)
   const record = await json(join(frame, 'frame.json'))
   if (record.id !== owner || (step && !record.steps?.some(entry => entry.key === step))) throw Error('Unknown saved frame')
+  // Guardrail: see docs/decisions/gathered-live-screens.md
+  if (isGatheredFlow(record)) throw Error('A gathered section edits the real app and has no separate source to attach')
   await register(join(frame, 'source.json'), { path: relative(await realpath(directory), await realpath(source)) })
 }
 
-const catalogs = new Map()
-
-export function invalidateCanvasCatalog(directory, owner) {
-  const key = resolve(directory)
-  if (!owner) { catalogs.delete(key); return }
-  const catalog = catalogs.get(key)
-  if (catalog) {
-    catalog.names = null
-    catalog.frames.delete(owner)
-  }
-}
-
-function sameFile(left, right) {
-  return left && right && left.ino === right.ino && left.size === right.size &&
-    left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs
-}
-
-export async function canvasVariants(directory, owner) {
-  const key = resolve(directory)
-  const root = join(key, 'variants')
-  let catalog = catalogs.get(key)
-  if (!catalog) {
-    catalog = { frames: new Map() }
-    catalogs.set(key, catalog)
-  }
-  const directoryStamp = await stat(root)
-  if (!catalog.names || !sameFile(catalog.stamp, directoryStamp)) {
-    const entries = await readdir(root, { withFileTypes: true })
-    catalog.names = new Set(entries.filter(item => item.isDirectory() && validId.test(item.name)).map(item => item.name))
-    catalog.stamp = directoryStamp
-    for (const name of catalog.frames.keys()) if (!catalog.names.has(name)) catalog.frames.delete(name)
-  }
-  const names = owner ? (catalog.names.has(owner) ? [owner] : []) : [...catalog.names]
-  async function read(name) {
-    const path = join(root, name, 'frame.json')
-    const version = statSync(path)
-    const cached = catalog.frames.get(name)
-    if (sameFile(cached?.version, version)) return cached.read
-    const read = json(path).then(frame => {
-      if (frame.id !== name) throw Error('Mismatched saved frame ID')
-      return frame
-    }).catch(error => {
-      if (catalog.frames.get(name)?.read === read) catalog.frames.delete(name)
-      throw error
-    })
-    catalog.frames.set(name, { version, read })
-    return read
-  }
-  const frames = []
-  for (let i = 0; i < names.length; i += 64) {
-    frames.push(...await Promise.all(names.slice(i, i + 64).map(read)))
-  }
-  return structuredClone(frames.sort((a, b) => a.created - b.created || a.id.localeCompare(b.id)).flatMap(frame => {
-    if (!frame.steps?.length) return [frame]
-    return frame.steps.map(({ key, label, route, note, reviewNote, sectionPath, respondedAt }) => {
-      if (typeof key !== 'string' || !validId.test(key)) throw Error('Invalid saved flow step')
-      return { id: frame.id + '~' + key, anchor: frame.anchor, section: frame.section, created: frame.created,
-        label, route, note, reviewNote, sectionPath, respondedAt }
-    })
-  }))
-}
+export { canvasVariants, invalidateCanvasCatalog } from './canvas-catalog.mjs'
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [command, ...args] = process.argv.slice(2)
@@ -277,6 +213,12 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   }
   else if (command === 'bind' && args.length === 2) await bindCanvas(...args)
   else if (command === 'attach-source' && args.length === 3) await attachSource(...args)
+  else if (command === 'gather' && args.length === 4) {
+    if (!(await canvasProject(args[0]))) throw Error('Expected an initialized canvas')
+    const { gatherFlow } = await import('./canvas-gather.mjs')
+    console.log(JSON.stringify(await gatherFlow(...args), null, 2))
+    invalidateCanvasCatalog(args[0])
+  }
   else if (command === 'add-flow' && args[3] === '--from-source') {
     const build = args.at(-2) === '--build' ? JSON.parse(args.splice(-2)[1]) : undefined
     const [directory, id, anchor, , source, manifest, config] = args
@@ -319,5 +261,5 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       : undefined
     await add(...args.slice(0, 6), args[6], options.get('--section'), options.get('--note'), undefined, context)
   }
-  else throw Error('Usage: canvas.mjs activity CANVAS_OR_APP | respond CANVAS_OR_APP ID [ID ...] | hook install|uninstall|status|check | context|section|marks <subcommand> CANVAS_OR_APP ... | components PROJECT (--used-in SOURCE_FILE | --find COMPONENT_NAME) | export CANVAS ZIP BUILT_ORIGINAL [PORTABLE_INSPECTOR_STATE_JSON] | import ZIP NEW_CANVAS | init CANVAS MAP [APP_DIRECTORY] | refresh CANVAS NEW_MAP | bind CANVAS APP_DIRECTORY | attach-source CANVAS ID EDITABLE_SOURCE | add-flow CANVAS ID ANCHOR BUILT_PREVIEW MANIFEST_JSON [EDITABLE_SOURCE] | add CANVAS ID ANCHOR LABEL BUILT_PREVIEW ROUTE [EDITABLE_SOURCE] [--section NAME] [--note TEXT] [--context FILE] [--derived-from ID]')
+  else throw Error('Usage: canvas.mjs activity CANVAS_OR_APP | respond CANVAS_OR_APP ID [ID ...] | hook install|uninstall|status|check | context|section|marks <subcommand> CANVAS_OR_APP ... | components PROJECT (--used-in SOURCE_FILE | --find COMPONENT_NAME) | export CANVAS ZIP BUILT_ORIGINAL [PORTABLE_INSPECTOR_STATE_JSON] | import ZIP NEW_CANVAS | init CANVAS MAP [APP_DIRECTORY] | refresh CANVAS NEW_MAP | bind CANVAS APP_DIRECTORY | attach-source CANVAS ID EDITABLE_SOURCE | gather CANVAS ID ANCHOR MANIFEST_JSON | add-flow CANVAS ID ANCHOR BUILT_PREVIEW MANIFEST_JSON [EDITABLE_SOURCE] | add CANVAS ID ANCHOR LABEL BUILT_PREVIEW ROUTE [EDITABLE_SOURCE] [--section NAME] [--note TEXT] [--context FILE] [--derived-from ID]')
 }

@@ -17,7 +17,7 @@
     }
     return [family,
       ui.row(controls.select('font-weight', 'Font weight', ui.choices.weights, ui.weightName),
-        controls.numeric('font-size', 'Font size')),
+        controls.numeric('font-size', 'Font size', null, { scrub: scrub('font-size') })),
       ui.row(
         ui.stack('Line height', controls.numeric('line-height', 'Line height', 'lineHeight', {
           scrub: scrub('line-height', 1.2 * ui.scrubPixels(controls.value('font-size'))),
@@ -62,7 +62,9 @@
         const changes = targets
           .filter(target => getComputedStyle(target).getPropertyValue(property).trim() !== requested)
           .map(target => [property, requested, target])
-        return ui.commitChanges(context.commit, changes)
+        // Several text layers save as one undoable operation when the Inspector can group them.
+        const grouped = changes.length > 1 ? context.commitTextGroup?.(changes) : null
+        return grouped ?? ui.commitChanges(context.commit, changes)
       },
     }
     const controls = ui.createControls(textContext)
@@ -147,7 +149,7 @@
           return save(hex.slice(0, 6) + Math.round(255 * number / (100 * row.opacity)).toString(16).padStart(2, '0'))
         })
         alpha.classList.add('li-selection-alpha')
-        field.append(alpha, ui.element('small', '', '%'))
+        field.append(ui.paintAlphaLane(alpha))
       }
       const layers = [...row.layers]
       const locate = ui.action('Select item using this color', 'selectColorLayer', () => context.locate(layers))
@@ -160,8 +162,8 @@
     return section
   }
 
-  function paintSection(title, binding, ...fields) {
-    const section = ui.section(title, binding.field, ...fields)
+  function paintSection(title, binding, layers, ...fields) {
+    const section = ui.section(title, ...(layers ?? []), binding.field, ...fields)
     section.classList.add('li-paint-section')
     if (binding.trigger) section.firstElementChild.append(binding.trigger)
     return section
@@ -178,8 +180,9 @@
       if (focusProperty) container.querySelector('#control-' + focusProperty)?.focus()
     }
     const appearance = ui.appearanceSection(context, controls)
-    const fillBinding = ui.colorBinding(context, controls, { property: 'background-color', label: 'Fill color', title: 'Fill' })
-    const fill = paintSection('Fill', fillBinding, fillBinding.notice)
+    const fillBinding = ui.colorBinding(context, controls, { property: 'background-color', label: 'Fill color', title: 'Fill',
+      literal: ui.fillColorField(context, controls) })
+    const fill = paintSection('Fill', fillBinding, ui.backgroundImageLayers(context.style), fillBinding.notice)
     const sections = [
       ui.buttonSizeSection(context),
       ui.layoutControls(context, controls, refresh),

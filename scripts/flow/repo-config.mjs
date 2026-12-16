@@ -6,11 +6,12 @@ import { dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path'
 import { loopbackUrl } from './canvas-probe.mjs'
 import { detectProjectEntry, resolveWebAppRoot } from './setup.mjs'
 
-export const slots = ['app', 'url', 'upstream', 'start', 'storybook', 'componentsUrl', 'build', 'api', 'data', 'scenarios', 'signIn', 'syntheticApi']
+export const slots = ['app', 'url', 'upstream', 'start', 'storybook', 'componentsUrl', 'build', 'api', 'data', 'scenarios', 'signIn', 'syntheticApi', 'sandbox']
 // Only the person running the capture can attest that the app serves synthetic
 // data. Backend paths and saved sign-in sessions describe one machine's setup.
 // syntheticApi attests that some forwarded paths reach a local fake-data backend.
-export const privateSlots = ['data', 'scenarios', 'api', 'signIn', 'syntheticApi']
+// sandbox: "declarative" (fake API answers from a private stub file) is one person's local choice too.
+export const privateSlots = ['data', 'scenarios', 'api', 'signIn', 'syntheticApi', 'sandbox']
 const secretKey = /(?:secret|password|passwd|token|credential|authorization|cookie|api[-_]?key|private[-_]?key|pairing[-_]?key)/i
 // Bearer headers, JWTs, and long opaque strings are credentials, not settings.
 const secretValue = /^(?:bearer|basic)\s+\S|^eyJ[\w-]{8,}\.[\w-]{8,}\.|^(?:sk|pk|ghp|gho|xox[abp])[-_][\w-]{12,}|^(?=\S*\d)(?=\S*[a-z])[\w+=-]{40,}$/i
@@ -65,7 +66,7 @@ function checkCommandLiterals(command) {
 function validate(config, committed = false) {
   if (!object(config) || Object.keys(config).some(key => !slots.includes(key))) throw Error('Expected only supported repo config slots')
   if (committed && privateSlots.some(key => key in config))
-    throw Error('data and scenarios are private attestations (as is syntheticApi), and api and signIn are private settings. Set them with node scripts/flow/config-cli.mjs <repo> set, or with --data, never in inspector.config.json')
+    throw Error('data and scenarios are private attestations (as is syntheticApi), and api, signIn and sandbox are private settings. Set them with node scripts/flow/config-cli.mjs <repo> set, or with --data, never in inspector.config.json')
   if (committed) {
     const { start, build, ...data } = config
     inspectCommitted(data)
@@ -92,6 +93,7 @@ function validate(config, committed = false) {
   if ('api' in config && !(typeof config.api === 'string' || object(config.api) ||
       (Array.isArray(config.api) && config.api.every(item => typeof item === 'string')))) throw Error('Expected api string, string array, or object')
   if ('data' in config && config.data !== 'synthetic') throw Error("Expected data: 'synthetic'")
+  if ('sandbox' in config && config.sandbox !== 'declarative') throw Error("Expected sandbox: 'declarative'")
   if ('scenarios' in config && (!object(config.scenarios) || Object.entries(config.scenarios).some(([name, scenario]) =>
     !/^[a-z0-9][a-z0-9-]{0,31}$/.test(name) || name === 'default' || !object(scenario) || Object.keys(scenario).some(key => !['query', 'localStorage'].includes(key)) ||
     Object.values(scenario).some(values => !object(values) || Object.values(values).some(value => typeof value !== 'string')))))
@@ -182,7 +184,8 @@ export async function captureDataSettings(directory, cli = {}) {
   validate(merged)
   const signIn = merged.signIn && { ...merged.signIn,
     ...(merged.signIn.storageState ? { storageStatePath: join(privateRepoState(root), merged.signIn.storageState) } : {}) }
-  return { root, data: merged.data ?? null, scenarios: merged.scenarios ?? {}, api: merged.api, syntheticApi: merged.syntheticApi ?? [], signIn: signIn ?? null }
+  return { root, data: merged.data ?? null, scenarios: merged.scenarios ?? {}, api: merged.api, syntheticApi: merged.syntheticApi ?? [], signIn: signIn ?? null,
+    sandbox: merged.sandbox ?? null }
 }
 
 export function privateRepoState(root) {
@@ -226,14 +229,22 @@ export async function loadRepoConfig(directory, cli = {}, { publication = false,
   const commands = inProcess && !proxy ? [] : publication ? ['build'] : ['start', 'build']
   for (const key of commands) {
     if (!(key in committed) || key in overrides || key in local) continue
-    const fingerprint = digest(JSON.stringify([key, app, config[key]]))
-    const approval = join(state, 'approved-' + fingerprint)
-    if (cli['approve-commands']) {
-      await mkdir(state, { recursive: true, mode: 0o700 })
-      await writeFile(approval, fingerprint, { mode: 0o600 })
-    } else if (await readFile(approval, 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error }) !== fingerprint) {
+    if (!await approvedOnce(state, [key, app, config[key]], cli['approve-commands'])) {
       throw Error('Review the committed ' + key + ' command in inspector.config.json, then repeat the same npm run open command with --approve-commands.')
     }
   }
   return { config, entry, state, root }
+}
+
+// Committed, executable content (start and build commands, replay recipes) runs only after the
+// person approved these exact contents once on this machine; any change asks again.
+export async function approvedOnce(state, parts, approve = false) {
+  const fingerprint = digest(JSON.stringify(parts))
+  const approval = join(state, 'approved-' + fingerprint)
+  if (approve) {
+    await mkdir(state, { recursive: true, mode: 0o700 })
+    await writeFile(approval, fingerprint, { mode: 0o600 })
+    return true
+  }
+  return await readFile(approval, 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error }) === fingerprint
 }

@@ -29,10 +29,22 @@ export async function refreshCanvas(directory, captureDirectory) {
     const frame = await json(path).catch(() => null)
     if (!frame?.anchor) continue
     const anchor = remap.get(frame.anchor)
-    if (anchor) {
-      await atomicWrite(path, JSON.stringify({ ...frame, anchor }))
-      moved.push({ variant: frame.id, from: frame.anchor, to: anchor })
-    } else detached.add(frame.anchor)
+    if (anchor) moved.push({ variant: frame.id, from: frame.anchor, to: anchor })
+    else detached.add(frame.anchor)
+    // A gathered step follows its screen to the new ID. A screen with no match
+    // stays as kept history, so the step, its notes and its marks remain.
+    // Guardrail: see docs/decisions/gathered-live-screens.md
+    let stepsMoved = false
+    const steps = frame.steps?.map(step => {
+      if (typeof step?.sourceFrame !== 'string') return step
+      const sourceFrame = remap.get(step.sourceFrame)
+      if (!sourceFrame) { detached.add(step.sourceFrame); return step }
+      if (sourceFrame === step.sourceFrame) return step
+      stepsMoved = true
+      moved.push({ variant: frame.id + '~' + step.key, from: step.sourceFrame, to: sourceFrame })
+      return { ...step, sourceFrame }
+    })
+    if (anchor || stepsMoved) await atomicWrite(path, JSON.stringify({ ...frame, anchor: anchor ?? frame.anchor, ...(steps && { steps }) }))
   }
   const nextIds = new Set(next.frames.map(frame => frame.id))
   const kept = current.frames.filter(frame => detached.has(frame.id) && !nextIds.has(frame.id))

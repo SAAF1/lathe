@@ -71,23 +71,35 @@ test('Typography shows only for actual text and aggregates a text-only group per
     assert.equal(await h.css('font-size', '#headline'), '20px')
     assert.equal(await h.css('font-size', '#description'), '20px')
     assert.equal(await h.app.locator('#text-group').evaluate(node => node.style.fontSize), '')
-    assert.deepEqual((await h.journal()).slice(1).map(edit => edit.target.id), ['headline', 'description'])
+    const grouped = (await h.journal()).slice(1)
+    assert.deepEqual(grouped.map(edit => edit.target.id), ['headline', 'description'])
+    assert.deepEqual(grouped.map(edit => edit.group), [grouped[0].id, grouped[0].id], 'Both text layers share one operation')
     assert.equal(await h.field('Font size').inputValue(), '20')
   } finally { await h.close() }
 })
 
-test('a partial group save preserves the successful text target and offers Undo', async () => {
-  const h = await createHarness({ failSave: 2 })
+test('a failed grouped text save rolls back every target and one Undo restores both layers and priorities', async () => {
+  const h = await createHarness({ failSave: 1 })
   try {
     await addTextFixtures(h)
+    await h.app.locator('#description').evaluate(node => node.style.setProperty('font-size', '16px', 'important'))
     await h.open(); await h.select('#text-group')
     await h.enter('Font size', 20); await h.settled()
-    assert.equal(await h.css('font-size', '#headline'), '20px')
-    assert.equal(await h.css('font-size', '#description'), '16px')
-    assert.match(await h.host.locator('#status').innerText(), /First change saved.*Undo is available/)
-    assert.equal((await h.journal()).length, 1)
-    await h.previewAction('Undo last preview'); await h.settled()
     assert.equal(await h.css('font-size', '#headline'), '24px')
+    assert.equal(await h.css('font-size', '#description'), '16px')
+    assert.match(await h.host.locator('#status').innerText(), /Simulated save failure/)
+    assert.doesNotMatch(await h.host.locator('#status').innerText(), /change saved/)
+    assert.deepEqual(await h.journal(), [])
+    await h.enter('Font size', 20); await h.settled()
+    assert.equal(await h.css('font-size', '#headline'), '20px')
+    assert.equal(await h.css('font-size', '#description'), '20px')
+    assert.equal((await h.operations()).length, 1)
+    await h.previewAction('Undo last preview'); await h.settled()
+    assert.deepEqual(await h.journal(), [])
+    assert.deepEqual(await h.app.evaluate(() => ['#headline', '#description'].map(selector => {
+      const { style } = document.querySelector(selector)
+      return [style.getPropertyValue('font-size'), style.getPropertyPriority('font-size')]
+    })), [['24px', ''], ['16px', 'important']])
   } finally { await h.close() }
 })
 

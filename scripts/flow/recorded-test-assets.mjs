@@ -1,6 +1,6 @@
 import { readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
-import { flowPath } from '../../extension/flow-attachment.js'
+import { flowPath } from './flow-path.mjs'
 import { serveWorkspaceAsset } from './workspace-assets.mjs'
 
 const suiteAssets = new Set(['journey-suite-view.mjs', 'journey-suite.css', 'workspace.css'])

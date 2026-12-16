@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { reviewUrl } from '../proposal-context.mjs'
 import { canvasActivity } from './canvas-activity.mjs'
 import {
@@ -21,12 +21,25 @@ function buildVariantReviewUrl(origin, entry) {
   try {
     const url = new URL(reviewUrl(origin, { frame: entry.anchor, page: entry.route, expanded: true }))
     const hash = new URLSearchParams(url.hash.slice(1))
+    // A gathered step's route belongs to its map screen, not its anchor. The
+    // anchor alone opens the section; a foreign page would read as missing.
+    // Guardrail: see docs/decisions/gathered-live-screens.md
+    if (entry.sourceFrame) hash.delete('page')
     hash.set('variant', entry.id)
     url.hash = hash.toString()
     return url.href
   } catch {
     return null
   }
+}
+
+// A manifest context is inline markdown with front matter, or a file path
+// relative to the manifest.
+export async function resolveManifestContext(value, baseDir) {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') throw Error('Expected manifest context to be a markdown string or file path')
+  if (value.startsWith('---\n') || value.startsWith('---\r\n')) return value
+  return readFile(resolve(baseDir, value), 'utf8')
 }
 
 async function readContextFile(storeDir) {
@@ -56,6 +69,7 @@ function makeStore(kind, storeDir, frame, step = null) {
       note: (step ? step.note : frame.note) ?? null,
       created: frame.created,
       respondedAt: step ? step.respondedAt : frame.respondedAt,
+      ...(typeof step?.sourceFrame === 'string' && { sourceFrame: step.sourceFrame }),
     },
   }
 }
@@ -161,7 +175,8 @@ export async function setVariantContext(canvasDir, id, rawInput, { derivedFrom }
 }
 
 async function inspectVariantEntry({ kind, storeDir, entry }, origin, respondedAt) {
-  const status = kind === 'flow' ? { revision: 0, hasEdits: false } : await variantJournal(storeDir, entry.id).status()
+  // Gathered steps edit the real app; they have no journal of their own.
+  const status = kind === 'flow' || entry.sourceFrame ? { revision: 0, hasEdits: false } : await variantJournal(storeDir, entry.id).status()
   const base = {
     id: entry.id,
     kind,

@@ -1,3 +1,20 @@
+// The element summary the review trail and voice feedback receive. `view` is
+// the window whose viewport the bounds are measured in.
+export function describeElement(node, bounds, view = window) {
+  const clean = value => value?.replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 120)
+  const tag = clean(node.localName)
+  const component = clean(node.getAttribute('data-inspector-component'))
+  const slot = clean(node.getAttribute('data-slot'))
+  const role = clean(node.getAttribute('role'))
+  const id = clean(node.id)
+  const label = component || slot || clean(node.getAttribute('aria-label')) || role || tag
+  const clamp = n => Math.round(Math.max(0, Math.min(1, n)) * 10000)
+  const x = clamp(bounds.left / view.innerWidth), y = clamp(bounds.top / view.innerHeight)
+  const w = clamp(bounds.right / view.innerWidth) - x, h = clamp(bounds.bottom / view.innerHeight) - y
+  return { tag, label, ...(component && { component }), ...(slot && { slot }), ...(role && { role }), ...(id && { id }),
+    ...(w > 0 && h > 0 && { rect: [x, y, w, h].map(n => n / 10000) }) }
+}
+
 // Selection lives in the variant document, including when its dock is on a sibling frame.
 export function connectVariantSelection(receiver, origin) {
   let selected
@@ -42,20 +59,6 @@ export function connectVariantSelection(receiver, origin) {
   document.addEventListener('pointercancel', clearPointer, true)
   window.addEventListener('blur', clearPointer)
   document.addEventListener('visibilitychange', () => { if (document.hidden) clearPointer() })
-  function describeElement(node, bounds) {
-    const clean = value => value?.replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 120)
-    const tag = clean(node.localName)
-    const component = clean(node.getAttribute('data-inspector-component'))
-    const slot = clean(node.getAttribute('data-slot'))
-    const role = clean(node.getAttribute('role'))
-    const id = clean(node.id)
-    const label = component || slot || clean(node.getAttribute('aria-label')) || role || tag
-    const clamp = n => Math.round(Math.max(0, Math.min(1, n)) * 10000)
-    const x = clamp(bounds.left / innerWidth), y = clamp(bounds.top / innerHeight)
-    const w = clamp(bounds.right / innerWidth) - x, h = clamp(bounds.bottom / innerHeight) - y
-    return { tag, label, ...(component && { component }), ...(slot && { slot }), ...(role && { role }), ...(id && { id }),
-      ...(w > 0 && h > 0 && { rect: [x, y, w, h].map(n => n / 10000) }) }
-  }
   function mark(node) {
     selected?.removeAttribute(attribute)
     selected = node?.closest('svg') || node

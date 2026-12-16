@@ -116,9 +116,6 @@
     const value = effects.colorCSS(row.color)
     const field = ui.element('div', 'li-field li-effect-color')
     const swatch = ui.colorSwatchTrigger('Change effect color', value, togglePicker)
-    const chip = swatch.firstElementChild
-    chip.style.setProperty('--li-effect-swatch-alpha', value)
-    chip.style.setProperty('--li-effect-swatch-solid', effects.colorCSS([...row.color.slice(0, 3), 1]))
     swatch.id = 'control-effect-swatch'
     swatch.setAttribute('aria-expanded', String(expanded))
     const hex = ui.element('input')
@@ -140,8 +137,10 @@
     alpha.id = 'control-effect-opacity'
     alpha.setAttribute('aria-label', 'Effect opacity')
     alpha.defaultValue = String(Number((row.color[3] * 100).toFixed(4)))
+    ui.bindSelectOnClick(alpha)
     controls.inputEvents(alpha, input => submit({ kind: 'opacity', value: input.valueAsNumber }), 'Enter 0 to 100%.')
-    field.append(swatch, hex, alpha, ui.element('span', 'li-effect-percent', '%'))
+    ui.bindNumericStep(alpha, null, null, false)
+    field.append(swatch, hex, ui.paintAlphaLane(alpha))
     return field
   }
 
@@ -177,8 +176,20 @@
       pending: () => pending > 0,
       after: action => { void tail.then(action) },
     })
+    // Escape peels one layer: an open color picker first (focus returns to its swatch), then Settings.
     popup.onkeydown = event => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() }
+      if (event.key !== 'Escape' || event.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!picker) { close(); return }
+      closePicker()
+      content.querySelector('#control-effect-swatch')?.focus({ preventScroll: true })
+    }
+    function closePicker() {
+      picker.stopSampling()
+      picker.panel.remove()
+      picker = null
+      content.querySelector('#control-effect-swatch')?.setAttribute('aria-expanded', 'false')
     }
     const run = (action, options = {}) => {
       pending++
@@ -201,11 +212,8 @@
     function togglePicker() {
       if (pending) { void tail.then(togglePicker); return }
       if (!popup.isConnected || !context.effectCurrent(snapshot)) return
-      if (picker) {
-        picker.stopSampling()
-        picker.panel.remove()
-        picker = null
-      } else {
+      if (picker) closePicker()
+      else {
         const row = snapshotRow(snapshot, id)
         pickerColor = effects.colorCSS(row.color)
         picker = ui.solidColorPicker(pickerColor, value => run(() => submit({ kind: 'color', value }), { rethrow: true }), undefined, {
@@ -267,11 +275,7 @@
         }
         number('x', 'Position')
         number('y', '')
-      } else if (picker) {
-        picker.stopSampling()
-        picker.panel.remove()
-        picker = null
-      }
+      } else if (picker) closePicker()
       number('blur', 'Blur', 'effectBlur')
       if (row.color) {
         number('spread', 'Spread', 'effectSpread')

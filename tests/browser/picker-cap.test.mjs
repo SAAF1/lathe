@@ -33,8 +33,8 @@ const pages = {
     <dialog id="invite" aria-label="Invite member"><p>Invite a synthetic teammate.</p></dialog>
     <button aria-haspopup="menu" onclick="${show('actions-menu')}">Actions</button>
     <div id="actions-menu" role="menu" aria-label="Actions menu" hidden><p>Rename workspace</p></div></main>`,
-  // A drawer with five pickers plus a plain menu button shares the route's allowance with the page's own picker,
-  // and tests that pickers ordered past the 4-slot follow-up slice are still counted as skipped.
+  // A drawer with eight pickers plus a plain menu button shares the route's allowance with the page's own picker,
+  // and tests that pickers ordered past the 8-slot follow-up slice are still counted as skipped.
   '/team': `<!doctype html><title>Team</title><main><h1>Team</h1>
     ${listboxButton('sort', 'Sort', ['Newest', 'Oldest'])}
     <button aria-haspopup="dialog" onclick="document.getElementById('filters').showModal()">Filters</button>
@@ -44,6 +44,9 @@ const pages = {
       ${combobox('region-filter', 'Region', ['North', 'South'])}
       ${combobox('tier-filter', 'Tier', ['Starter', 'Team'])}
       ${combobox('plan-filter', 'Plan', ['Monthly', 'Annual'])}
+      ${combobox('office-filter', 'Office', ['Remote', 'Onsite'])}
+      ${combobox('shift-filter', 'Shift', ['Early', 'Late'])}
+      ${combobox('badge-filter', 'Badge', ['Blue', 'Green'])}
       <button aria-haspopup="menu" onclick="${show('filter-views')}">Saved views</button>
       <div id="filter-views" role="menu" aria-label="Saved views" hidden><p>Active owners</p></div>
     </dialog></main>`,
@@ -83,7 +86,7 @@ test('mapper probes value pickers last, caps them per route, and keeps frame ste
     assert.deepEqual(labels(map, '/team'), ['Filters', 'Role', 'Saved views', 'Seat'], 'plain follow-up button runs before drawer pickers; page picker waits')
     assert.deepEqual(pickerGaps(map).sort((a, b) => a.route.localeCompare(b.route)), [
       { route: '/', reason: 'Value pickers not captured', skipped: 3 },
-      { route: '/team', reason: 'Value pickers not captured', skipped: 4 },
+      { route: '/team', reason: 'Value pickers not captured', skipped: 7 },
     ])
     assert.ok(!map.gaps.some(gap => gap.reason === 'Control budget reached'), 'capped pickers do not spend the control budget')
 
@@ -102,8 +105,8 @@ test('mapper probes value pickers last, caps them per route, and keeps frame ste
     const map = await read(output)
     assert.deepEqual(labels(map, '/'), ['Actions', 'Country', 'Invite'], 'the control budget reaches pickers only after the dialog and menu')
     assert.deepEqual(map.gaps.filter(gap => gap.reason === 'Control budget reached'), [{ route: '/', reason: 'Control budget reached', skipped: 4 }])
-    assert.deepEqual(labels(map, '/team'), ['Filters', 'Region', 'Role', 'Saved views', 'Seat', 'Sort'])
-    assert.deepEqual(pickerGaps(map), [{ route: '/team', reason: 'Value pickers not captured', skipped: 2 }])
+    assert.deepEqual(labels(map, '/team'), ['Filters', 'Office', 'Plan', 'Region', 'Role', 'Saved views', 'Seat', 'Shift', 'Sort', 'Tier'])
+    assert.deepEqual(pickerGaps(map), [{ route: '/team', reason: 'Value pickers not captured', skipped: 1 }], 'Badge is past the 8 follow-up slots')
   })
 
   await t.test('override: zero skips every picker and Pass 2 takes its own concurrency', async () => {
@@ -113,6 +116,6 @@ test('mapper probes value pickers last, caps them per route, and keeps frame ste
     const map = await read(output)
     assert.deepEqual(labels(map, '/'), ['Actions', 'Invite'])
     assert.deepEqual(labels(map, '/team'), ['Filters', 'Saved views'])
-    assert.deepEqual(pickerGaps(map).map(gap => gap.skipped).sort(), [5, 6])
+    assert.deepEqual(pickerGaps(map).map(gap => gap.skipped).sort(), [5, 9])
   })
 })

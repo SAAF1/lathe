@@ -5,10 +5,12 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { serveWorkspaceAsset } from './workspace-assets.mjs'
-import { flowPath } from '../../extension/flow-attachment.js'
+import { flowPath } from './flow-path.mjs'
+import { frameScript, workspaceCsp } from './sandbox-guard.mjs'
 
 const PROXY_API_PATH = flowPath + 'proxy-api'
 const BRIDGE_PATH = flowPath + 'proxy-bridge.mjs'
+const SANDBOX_FRAME_PATH = flowPath + 'sandbox-frame.js'
 const MAX_API_BODY = 64_000
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1'])
 const JSON_HEADERS = { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
@@ -39,7 +41,7 @@ export async function startProxyHost(options = {}) {
   const {
     listenPort = 0, listenHost = 'localhost', targetPort, targetHost: requestedHost,
     stateDir, helperPort = 5188, allowDirectWrite = false, noAi = false, manualSave = false,
-    serveAsset = defaultServeAsset, canvasRequest, blockedApi = [],
+    serveAsset = defaultServeAsset, canvasRequest, blockedApi = [], sandbox = null,
   } = options
   if (!LOOPBACK_HOSTS.has(listenHost)) throw Error(`listenHost must be a loopback address, got: ${listenHost}`)
   if (requestedHost !== undefined && !LOOPBACK_HOSTS.has(requestedHost)) throw Error(`targetHost must be a loopback address, got: ${requestedHost}`)
@@ -50,7 +52,7 @@ export async function startProxyHost(options = {}) {
   const pinned = await loadPinnedBinding(stateDir, targetHost, targetPort)
   const forward = helperClient(stateDir, pinned, { helperPort, allowDirectWrite, noAi, manualSave })
   const stats = { httpRequests: 0, htmlInjections: 0, wsUpgrades: 0, wsFramesProxied: 0 }
-  const transport = createPassThrough({ targetHost, targetPort, stats, canvas: Boolean(canvasRequest), blockedApi })
+  const transport = createPassThrough({ targetHost, targetPort, stats, canvas: Boolean(canvasRequest), blockedApi, sandbox })
   let publicHost = ''
   let origin = ''
 
@@ -89,6 +91,14 @@ export async function startProxyHost(options = {}) {
     if (address?.origin !== origin) return sendJson(res, 400, { ok: false, error: 'Expected a local path' })
     const pathname = address.pathname
     if (pathname === PROXY_API_PATH) return handleProxyApi(req, res)
+    if (sandbox && pathname.startsWith(flowPath)) {
+      // Guardrail: see docs/decisions/sandbox-declarative.md
+      res.setHeader('content-security-policy', workspaceCsp)
+      if (pathname === SANDBOX_FRAME_PATH && req.method === 'GET') {
+        return res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+          .end(await frameScript(sandbox))
+      }
+    }
     if (canvasRequest && pathname.startsWith(flowPath) && pathname !== BRIDGE_PATH) return canvasRequest(req, res)
     if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith(flowPath)) {
       if (await serveAsset(pathname, res)) return

@@ -8,7 +8,8 @@ import { variantCatalogs } from './variant-catalogs.mjs'
 import { overviewMinimum } from './variant-window.mjs'
 import { canvasVariants } from './canvas.mjs'
 import { servePreviewAsset } from './workspace-assets.mjs'
-import { flowPath } from '../../extension/flow-attachment.js'
+import { flowPath } from './flow-path.mjs'
+import { gatheredPhoto } from './gathered-steps.mjs'
 
 export const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json',
   '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.webp': 'image/webp',
@@ -240,7 +241,9 @@ export function savedPreviewFrames(directory, onEdit) {
   async function resolveOrigin(id, client) {
     if (typeof id !== 'string' || id.length > 257) return
     const [owner, step] = id.split('~')
-    if (!owner || !(await canvasVariants(directory, owner)).some(frame => frame.id === id)) return
+    const saved = owner && (await canvasVariants(directory, owner)).find(frame => frame.id === id)
+    // Guardrail: see docs/decisions/gathered-live-screens.md
+    if (!saved || saved.sourceFrame) return
     const path = join(directory, 'variants', owner)
     return originFor(id, path, step ? join(path, 'steps', step) : path, client)
   }
@@ -249,11 +252,21 @@ export function savedPreviewFrames(directory, onEdit) {
     const [index, overrides] = await Promise.all([readMetadata('', join(directory, 'variant-previews.json')), listOverrides()])
     const frames = new Map((map.variants ?? []).map(frame => [frame.id, frame]))
     const saved = await canvasVariants(directory)
+    const mapPreviews = saved.some(frame => frame.sourceFrame) ? await readMetadata(':map-previews', join(directory, 'previews.json')) : null
     // A plain catalog read must not allocate a listening socket for every
     // picture on a large board. Small legacy catalogs still include origins.
     const largeCatalog = saved.length >= 100
     const useOnDemand = deferOrigins || largeCatalog
-    await Promise.all(saved.map(async ({ id, anchor, label, route, section, sectionPath, note, reviewNote, created, respondedAt }) => {
+    await Promise.all(saved.map(async ({ id, anchor, label, route, section, sectionPath, note, reviewNote, created, respondedAt, sourceFrame }) => {
+      if (sourceFrame) {
+        // A gathered screen shows the map's own photo and opens the one live
+        // app. It never starts a preview server or opens a journal.
+        // Guardrail: see docs/decisions/gathered-live-screens.md
+        const photo = gatheredPhoto(directory, map, mapPreviews, sourceFrame)
+        frames.set(id, { id, anchor, label, route, section, sectionPath, note, reviewNote, created, respondedAt, sourceFrame,
+          editable: false, hasEdits: false, revision: 0, ...(photo ? { photo } : { sourceMissing: true }) })
+        return
+      }
       const [owner, step] = id.split('~')
       const path = join(directory, 'variants', owner)
       const journalPath = step ? join(path, 'steps', step) : path

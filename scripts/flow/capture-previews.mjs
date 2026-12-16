@@ -5,19 +5,34 @@ import { pathToFileURL } from 'node:url'
 import { launchBrowser } from './browser-launch.mjs'
 import { captureContext } from './capture-context.mjs'
 import { createPhotoCapture } from './component-photos.mjs'
-import { locateTrigger } from './discover.mjs'
+import { clickTrigger, findTrigger } from './discover.mjs'
 import { contentOverflow, framePresets, growToContents } from './frame-view.mjs'
-import { flowRoute, observePage, renderedText } from './page-state.mjs'
+import { flowRoute, observePage, renderedText, tierTwoRoles } from './page-state.mjs'
 import { mergeJsonFile } from './json-merge.mjs'
+import { refuseDestructiveGets } from './map-writes.mjs'
+import { captureRecipePreviews } from './recipe-runner.mjs'
+import { hasVisibleText, isRecipeFrame } from './replay-actions.mjs'
 import { settleVisuals } from './settle-visuals.mjs'
 
 // Older callers import the context factory from here.
 export { captureContext }
 
+// The page's heading and open surfaces, plus Tier-2 overlays only when the checkpoint names one,
+// and a recipe's expected text when it is visible.
+export async function readCheckpointState(page, frame) {
+  const { heading, surfaces } = await page.evaluate(observePage, frame.checkpointVersion >= 2 ? 'page-v2' : 'page')
+  const checkpoint = frame.checkpoint ?? []
+  if (checkpoint.some(check => tierTwoRoles.has(check.role))) surfaces.push(...(await page.evaluate(observePage, 'overlays')).overlays)
+  for (const check of checkpoint.filter(item => item.role === 'text')) {
+    if (await page.evaluate(`(${hasVisibleText})(document, ${JSON.stringify(check.label)})`)) surfaces.push(check)
+  }
+  return { heading, surfaces }
+}
+
 export async function verifyCaptureState(page, frame, origin) {
   const url = new URL(page.url())
   if (url.origin !== origin || flowRoute(url) !== frame.route) return false
-  const { heading, surfaces } = await page.evaluate(observePage, frame.checkpointVersion >= 2 ? 'page-v2' : 'page')
+  const { heading, surfaces } = await readCheckpointState(page, frame)
   return (!frame.heading || frame.heading === heading) && frame.checkpoint.every(check =>
     surfaces.some(surface => surface.role === check.role && surface.label === check.label))
 }
@@ -84,8 +99,8 @@ export async function capture(page, encoder, output, file, overviewWidth, thumbF
 async function firstStepVisibility(page, steps) {
   const visible = new Map()
   for (const step of steps) {
-    const trigger = locateTrigger(page, step, true)
-    if (await trigger.count() === 1) visible.set(JSON.stringify(step), await trigger.isVisible())
+    const trigger = await findTrigger(page, step, { includeHidden: true })
+    if (trigger) visible.set(JSON.stringify(step), await trigger.isVisible().finally(() => trigger.dispose()))
   }
   return visible
 }
@@ -129,7 +144,7 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
     const ordered = [...frames.filter(frame => priority.has(frame.id)), ...frames.filter(frame => !priority.has(frame.id))]
     for (const [preset, size] of chosenPresets) {
       for (const frame of ordered) {
-        if (isScreenshotOnly(frame) || (frame.status && frame.status !== 'captured')) continue
+        if (isScreenshotOnly(frame) || isRecipeFrame(frame) || (frame.status && frame.status !== 'captured')) continue
         const url = new URL(frame.route, origin)
         if (/^frame-\d+$/.test(frame.id) && url.origin === origin) work.push({ preset, size, frame, url })
       }
@@ -138,11 +153,12 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
     // A state whose first control is hidden there is marked without reloading.
     const firstSteps = new Map()
     for (const frame of frames) {
-      if (!frame.steps?.length) continue
+      if (!frame.steps?.length || isRecipeFrame(frame)) continue
       const steps = firstSteps.get(frame.route) ?? new Map()
       steps.set(JSON.stringify(frame.steps[0]), frame.steps[0])
       firstSteps.set(frame.route, steps)
     }
+    // Each base screen's check is a promise, so a state waits when another worker has already started it.
     const baseVisibility = new Map()
     const workers = Math.max(1, Math.min(concurrency, work.length || 1))
     let next = 0
@@ -152,8 +168,13 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
       try {
         while (next < work.length) {
           const { preset, size: { width, height }, frame, url } = work[next++]
+          const baseKey = preset + '\0' + frame.route
+          let reportVisibility = null
+          if (preset !== 'desktop' && !frame.steps?.length && firstSteps.has(frame.route) && !baseVisibility.has(baseKey)) {
+            baseVisibility.set(baseKey, new Promise(done => { reportVisibility = done }))
+          }
           if (preset !== 'desktop' && frame.steps?.length &&
-              baseVisibility.get(preset + '\0' + frame.route)?.get(JSON.stringify(frame.steps[0])) === false) {
+              (await baseVisibility.get(baseKey))?.get(JSON.stringify(frame.steps[0])) === false) {
             (previews[frame.id] ??= {})[preset] = { unavailable: 'hidden-control' }
             gaps.push({ id: frame.id, label: frame.label, preset, stage: 'step-click', reason: 'hidden-control',
               detail: 'Control is hidden on the base screen at this size' })
@@ -161,8 +182,7 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
             continue
           }
           let stage = 'goto'
-          let isolatedContext = null
-          let page = sharedPage
+          let isolatedContext = null, allowGets = null, page = sharedPage
           try {
             if (ctxOpts.guard?.synthetic && frame.steps?.length) {
               isolatedContext = await captureContext(browser, origin, { width, height }, 2, ctxOpts)
@@ -180,14 +200,14 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
               throw Error(`Redirected to ${landed}`)
             }
             stage = 'step-click'
+            if (frame.steps?.length) allowGets = await refuseDestructiveGets(page, origin)
             for (const step of frame.steps) {
               try {
-                await locateTrigger(page, step).click({ timeout: 2000 })
+                if (!await clickTrigger(page, step, { timeout: 2000, clickTimeout: 2000 })) throw Error('Control "' + step.label + '" was not found')
               } catch (error) {
-                const trigger = locateTrigger(page, step, true)
-                const opened = new URL(page.url())
+                const trigger = await findTrigger(page, step, { includeHidden: true }), opened = new URL(page.url())
                 if (preset !== 'desktop' && opened.origin === origin && flowRoute(opened) === frame.route &&
-                    await trigger.count() === 1 && !(await trigger.isVisible())) {
+                    trigger && !(await trigger.isVisible().finally(() => trigger.dispose()))) {
                   const variants = (previews[frame.id] ??= {})
                   variants[preset] = { unavailable: 'hidden-control' }
                 }
@@ -203,10 +223,7 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
               }
               await pause(40)
             }
-            if (preset !== 'desktop' && !frame.steps?.length && firstSteps.has(frame.route)) {
-              const visible = await firstStepVisibility(page, firstSteps.get(frame.route).values()).catch(() => null)
-              if (visible) baseVisibility.set(preset + '\0' + frame.route, visible)
-            }
+            if (reportVisibility) reportVisibility(await firstStepVisibility(page, firstSteps.get(frame.route).values()).catch(() => null))
             stage = 'capture'
             const prefix = frame.id + '-' + preset
             const fixed = prefix + '.webp'
@@ -239,6 +256,8 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
               })
             }
           } finally {
+            reportVisibility?.(null)
+            await allowGets?.()
             await isolatedContext?.close().catch(() => {})
           }
           if (previews[frame.id]) dirty.add(frame.id)
@@ -249,6 +268,19 @@ export async function capturePreviews(browser, output, map, contextOptions = {})
       }
     }
     await Promise.all(Array.from({ length: workers }, () => runWorker()))
+    const desktop = chosenPresets.find(([name]) => name === 'desktop')
+    const recipes = desktop ? frames.filter(frame => isRecipeFrame(frame) && !isScreenshotOnly(frame) && frame.status === 'captured' && /^frame-\d+$/.test(frame.id)) : []
+    if (recipes.length) {
+      const recipeContext = await captureContext(browser, origin, desktop[1], 1, { ...ctxOpts, allowSameOriginWebSocket: false })
+      try {
+        gaps.push(...await captureRecipePreviews(recipeContext, origin, recipes, desktop[1], async (page, encoder, frame) => {
+          const thumbFile = typeof frame.thumb === 'string' && /^frame-\d+-thumb\.webp$/.test(frame.thumb) ? frame.thumb : undefined
+          const fixed = frame.id + '-desktop.webp'
+          ;(previews[frame.id] ??= {}).desktop = { fixed, sharp: await capture(page, encoder, output, fixed, undefined, thumbFile) }
+          dirty.add(frame.id)
+        }))
+      } finally { await recipeContext.close().catch(() => {}) }
+    }
     for (const id of Object.keys(previews)) dirty.add(id)
     await flush(true)
     if (photos) await photos.publish().catch(error => console.warn('Component photo index unavailable:', error.message))

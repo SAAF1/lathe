@@ -10,10 +10,13 @@ import { overviewMinimum, VariantWindow, WindowedVariant } from './variant-windo
 import { prepareWorkspaceInspector } from './inspector-request.mjs'
 import { mountVariantSections, sectionBounds, sectionColumns, variantSectionName } from './variant-sections.mjs'
 import { addLinkedFrame, addVariantFrame, localPreviewUrl, proposalEntry, resolveProposalFrame, trackContext, variantPreviewUrl } from './proposal-view.mjs'
+import { addGatheredFrame, gatheredStatus } from './gathered-frame.mjs'
+import { describeElement } from './variant-inspection.mjs'
 import { connectSidebar } from './workspace-sidebar.mjs'
 import { canvasCamera, frameGap, flowHeadingSpace, groupFlowFrames, renderFrames } from './render-frames.mjs'
-import { flowRoute, hasRenderedText, observeSurfaces } from './page-state.mjs'
-import { isAuthRoute, matchesCheckpoint, replayFrame, replayStepsAndCheckpoint, resetScrollPositions, routesEquivalent, waitFor } from './replay.mjs'
+import { flowRoute, hasRenderedText, observeOverlays, observeSurfaces, tierTwoRoles } from './page-state.mjs'
+import { frameLiveAllowed, frameWrites, isAuthRoute, matchesCheckpoint, replayFrame, replayStepsAndCheckpoint, resetScrollPositions, routesEquivalent, waitFor } from './replay.mjs'
+import { isRecipeFrame } from './replay-actions.mjs'
 import { contentOverflow, fitFrame, framePresets, sizeFrame } from './frame-view.mjs'
 import { applyFrameTheme } from './frame-theme.mjs'
 import { createSharpPreviews } from './sharp-previews.mjs'
@@ -105,6 +108,10 @@ let disclosureRequest
 let disclosureVersion = 0
 let focusedSection
 let focusedRoots = new Set()
+// The gathered card (a saved flow step with `sourceFrame`) that currently hosts
+// the one live #app-preview. `active` stays the map screen it shows.
+// Guardrail: see docs/decisions/gathered-live-screens.md
+let liveStep = null
 const { cards, headings, layout: layoutFrames, updateVisible: updateFlowWindow, ensureMounted: ensureFlowMounted, updateFrames, boardArea } = renderFrames(map, canvasData, groups, activate, viewOf, previewIndex,
   anchor => changeView({ preset: 'desktop', anchor }), { windowing: true })
 function layout() {
@@ -180,6 +187,16 @@ function layout() {
   const scoped = focusedFrames()
   variantWindow.rebuild(focusedSection ? scoped : variantFrames.values())
   syncFocusedRoots(scoped)
+  if (liveStep) {
+    // A collapsed section returns its live screen to the photo; otherwise
+    // the live app follows its card to the new place.
+    const live = variantFrames.get(liveStep)
+    if (!live?.bounds || live.hidden) leaveLiveStep()
+    else if (expanded) {
+      sizeFrame(preview, live.bounds)
+      drawCamera(displayedCamera)
+    }
+  }
   schedulePreviewUpdate()
 }
 const updateSharpPreviews = createSharpPreviews(cards)
@@ -190,6 +207,7 @@ const review = createVariantReview(viewport, framesById, {
   onSelectSection: key => toggleFilterSection(key),
   onChooseLens: lens => setFilterLens(lens),
   onFocusCanvasVariant: variantId => {
+    if (variantId === liveStep) leaveLiveStep()
     const frame = variantFrames.get(variantId)
     if (!frame || frame.hidden) return
     const panelWidth = document.querySelector('#variant-properties')?.offsetWidth || dock.offsetWidth
@@ -221,6 +239,7 @@ canvasMarks = createCanvasScreenMarks({
   getActiveTool: () => sketches?.activeTool ?? null,
   onEnsureVisible: () => review.setAnnotationsVisible(true),
   onSelectMark: (variantId, markId) => {
+    if (variantId === liveStep) leaveLiveStep()
     review.openFloatingFeedback()
     review.focusVariant(variantId, { scrollRail: true })
     review.setActiveMark(markId)
@@ -267,7 +286,15 @@ function mappedRoute(route) {
   return flowRoute(address)
 }
 const framesByRoute = Map.groupBy(data.frames, frame => frame.route)
-const isScreenshotOnly = frame => Boolean(frame && (frame.edgeState || (frame.reopenable === false && !frame.theme)))
+// Guardrail: see docs/decisions/recipes-and-live-replay.md
+const liveGate = { syntheticData: data.syntheticData === true, sandboxActive: data.sandboxActive === true }
+const isScreenshotOnly = frame => Boolean(frame && (frame.edgeState || (frame.reopenable === false && !frame.theme) ||
+  !frameLiveAllowed(frame, liveGate)))
+const screenshotReason = frame => frame.reopenReason || (frameWrites(frame) && !liveGate.sandboxActive
+  ? `${frame.label} stays a screenshot: opening it live would repeat clicks that change data. It opens live only in sandbox mode.`
+  : `${frame.label} is a screenshot-only preview.`)
+// Hover, Command-hover included, may stage a frame's route but never clicks, fills or submits: steps wait for a click.
+const hoverMayReplay = frame => !frame.steps.length && !isRecipeFrame(frame)
 const frameStates = new Map(await Promise.all(data.frames.filter(frame => scenarioRoutes.has(frame.route)).map(async frame => {
   const extra = frame.theme || frame.edgeState ? [frame.theme ?? null, frame.edgeState ?? null] : []
   const state = new TextEncoder().encode(JSON.stringify(frame.steps.length
@@ -292,6 +319,7 @@ let keepReloadedPosition = false
 let active
 let sidebar
 let request = 0
+let activationId = 0
 let pendingCard
 let pendingIndicatorTimer
 let candidate
@@ -328,6 +356,7 @@ async function changeView(change) {
     position()
     return
   }
+  leaveLiveStep()
   const id = active
   const frame = framesById.get(id)
   const iframe = preview
@@ -564,10 +593,13 @@ function drawCamera(view, fromWheel = false) {
   projectCamera(view, !fromWheel)
   sketches?.project(view)
   if (expanded && active) {
-    const card = cards.get(active)
+    const card = liveCard()
     const x = view.x + card.x * view.scale
     const y = view.y + (card.y + card.labelHeight) * view.scale
     preview.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + view.scale + ')'
+    preview.style.visibility = ''
+  } else if (expanded) {
+    preview.style.visibility = 'hidden'
   }
   const percent = Math.round(view.scale * 100) + '%'
   if (zoom.value !== percent) zoom.value = percent
@@ -619,11 +651,11 @@ function getOutline() {
   }
   const flowKey = groupByFrame.get(flowFrameId)?.key
   const scope = outlinesByFlow.get(flowKey)
-  const liveKey = inspectedVariant ? 'variant:' + inspectedVariant : active && !focusedSection ? 'frame:' + active : null
+  const liveKey = inspectedVariant ? 'variant:' + inspectedVariant : liveStep ? 'variant:' + liveStep : active && !focusedSection ? 'frame:' + active : null
   const sourceKey = scope?.keys.has(liveKey) ? liveKey : null
   const activeKey = inspectedVariant || preview.hasAttribute('data-frame-selected') ? sourceKey : null
   let selectedKey = activeKey
-  if (selectedOriginal) selectedKey = 'frame:' + selectedOriginal
+  if (selectedOriginal) selectedKey = liveStep && selectedOriginal === active ? 'variant:' + liveStep : 'frame:' + selectedOriginal
   if (selectedComparison && linkedFrame) selectedKey = 'comparison:' + linkedFrame.id
   if (selectedFrameSurface) selectedKey = 'variant:' + selectedFrameSurface.variant
   if (selectedSection) selectedKey = selectedSection.dataset.sectionKey
@@ -781,7 +813,8 @@ function setFrameSelected(selected) {
   selectedOriginal = selected ? active : null
   if (selectedOriginal) {
     markFlow(null)
-    flowFrameId = selectedOriginal
+    // A gathered card keeps its own section's flow in Layers.
+    flowFrameId = liveStep ? variantFrames.get(liveStep).id : selectedOriginal
     markSection(null)
     selectedComparison = false
     cards.get(selectedOriginal).button.setAttribute('aria-pressed', 'true')
@@ -807,13 +840,68 @@ function syncFrameSelected() {
   sidebar?.refreshOutline()
 }
 
-function setActive(id, keepSelection = false) {
+function setActive(id, keepSelection = false, step = null) {
   if (active) cards.get(active).button.classList.remove('active')
   active = id
+  // The live screen moves onto a gathered card only once its activation has
+  // finished, so a loading screen never jumps onto the new card early.
+  applyLiveStep(id ? step : null)
   refreshViewControls()
   if (id) cards.get(id).button.classList.add('active')
   if (keepSelection) syncFrameSelected()
   else setFrameSelected(Boolean(id))
+}
+
+// Guardrail: see docs/decisions/gathered-live-screens.md
+function liveCard() {
+  return (liveStep && variantFrames.get(liveStep)?.bounds) || cards.get(active)
+}
+
+function liveKey() {
+  return liveStep ? 'variant:' + liveStep : active ? 'frame:' + active : null
+}
+
+function applyLiveStep(step) {
+  const previous = liveStep
+  const target = step && active ? variantFrames.get(step) : null
+  liveStep = target?.bounds && !target.hidden && target.wrapper?.isConnected &&
+    !target.wrapper.closest('[hidden], [data-collapsed]') ? step : null
+  if (previous && previous !== liveStep) variantFrames.get(previous)?.setLive?.(false)
+  const live = liveStep && variantFrames.get(liveStep)
+  live?.setLive(true)
+  live?.setStatus(null)
+  document.body.toggleAttribute('data-live-step', Boolean(liveStep))
+  if (live) sizeFrame(preview, live.bounds)
+  else if (previous && active) sizeFrame(preview, viewOf(active))
+}
+
+// Return a gathered card to its photo. The live app goes back to its map card.
+function leaveLiveStep() {
+  if (!liveStep) return
+  const wasSelected = selectedOriginal === active
+  applyLiveStep(null)
+  if (wasSelected && active) flowFrameId = active
+  if (expanded) position()
+  sidebar?.refreshOutline()
+}
+
+const gatheredPhotoOnly = item => Boolean(item.photo?.screenshotOnly) || isScreenshotOnly(framesById.get(item.sourceFrame))
+
+// Plain click and Command-click both open the real app over the card. Regular
+// clicks inside it stay blocked by lockAppClick, exactly as on the map.
+async function openGathered(handle, event) {
+  const item = handle.definition
+  if (!expanded || resizing || event?.currentTarget?.getAttribute?.('aria-disabled') === 'true') return
+  review.focusCanvasVariant(item.id)
+  const frame = framesById.get(item.sourceFrame)
+  if (item.sourceMissing || !frame || gatheredPhotoOnly(item)) return
+  if (!clearCanvasSelection(frame.id)) return
+  if (liveStep !== item.id) handle.setStatus(gatheredStatus.opening)
+  try { await activate(frame, undefined, false, event, handle) }
+  finally {
+    // A newer click can supersede this one; only a real failure stays shown.
+    if (handle.definition && liveStep !== item.id && handle.status === gatheredStatus.opening) handle.setStatus(null)
+  }
 }
 
 function inspectVariant(frame, action, details) {
@@ -952,7 +1040,10 @@ function clearCanvasInspection() {
 }
 
 function center(id, width = viewport.clientWidth) {
-  const card = cards.get(id)
+  centerCard(cards.get(id), width)
+}
+
+function centerCard(card, width = viewport.clientWidth) {
   camera.x = Math.round((width - card.width * camera.scale) / 2 - card.x * camera.scale)
   camera.y = Math.round((viewport.clientHeight - card.height * camera.scale) / 2 - card.y * camera.scale)
 }
@@ -1010,7 +1101,7 @@ function navigateToFrame(id) {
 
 function focusEditFrame() {
   camera.scale = .9
-  center(active, viewport.clientWidth - dock.offsetWidth)
+  centerCard(liveCard(), viewport.clientWidth - dock.offsetWidth)
   position()
 }
 
@@ -1074,12 +1165,29 @@ function verifiedFrameState(frame) {
   return !matches.length && base.length === 1 ? frameStates.get(base[0].id) : 'unverified'
 }
 
+let syncRetryTimer
+let syncRetryCount = 0
 function syncLiveFrame() {
+  clearTimeout(syncRetryTimer)
   if (!expanded || candidate) return
   const recordingSelected = selectedFlow?.recorded || cards.get(selectedOriginal)?.recorded
   const frame = currentFrame()
   if (!frame) {
-    if (preview.contentDocument?.readyState !== 'complete' || preview.contentDocument?.URL === 'about:blank') return
+    const doc = preview.contentDocument
+    if (!doc || doc.readyState !== 'complete' || doc.URL === 'about:blank' || !hasRenderedText(doc)) {
+      preview.style.visibility = 'hidden'
+      // Initial app or nested iframe is still mounting: position the board now and retry briefly.
+      if (!active && !keepReloadedPosition && !map.style.transform && data.frames[0]) {
+        center(data.frames[0].id)
+        position()
+      }
+      if (syncRetryCount < 40) {
+        syncRetryCount++
+        syncRetryTimer = setTimeout(syncLiveFrame, 150)
+      }
+      return
+    }
+    syncRetryCount = 0
     setActive(null, recordingSelected)
     preview.style.visibility = 'hidden'
     const hasCanvasContent = cards.size > 0 || variantFrames.size > 0
@@ -1088,6 +1196,7 @@ function syncLiveFrame() {
     message(hasCanvasContent ? '' : 'The current page is outside this map')
     return
   }
+  syncRetryCount = 0
   setActive(frame.id, recordingSelected)
   if (preview.contentDocument) applyFrameTheme(preview.contentDocument, frame.theme || 'light')
   showLinkedFrame()
@@ -1112,8 +1221,9 @@ function cancelCandidate() {
   setPending(null)
 }
 
-function prepare(frame) {
-  if (preparation?.frame.id === frame.id) return preparation
+// `fixed` skips hug fitting: a gathered card already has its screen's size.
+function prepare(frame, fixed = false) {
+  if (preparation?.frame.id === frame.id && preparation.fixed === fixed) return preparation
   cancelCandidate()
   const signal = request
   const current = () => signal === request
@@ -1125,8 +1235,8 @@ function prepare(frame) {
   const frameTheme = frame.theme === 'dark' ? 'dark' : 'light'
   next.name = 'li-frame-theme:' + frameTheme
   next.style.colorScheme = frameTheme
-  const view = viewOf(frame.id)
-  sizeFrame(next, expanded ? presets[view.preset] : { width: preview.clientWidth, height: preview.clientHeight })
+  const view = fixed ? { ...presets.desktop, preset: 'desktop', mode: 'fixed' } : viewOf(frame.id)
+  sizeFrame(next, expanded || !preview.clientWidth ? presets[view.preset] : { width: preview.clientWidth, height: preview.clientHeight })
   next.addEventListener('load', () => {
     if (!current()) return
     const doc = next.contentDocument
@@ -1141,13 +1251,14 @@ function prepare(frame) {
       }
     }
   }, { once: true })
-  next.src = frame.route
+  next.src = frame.startRoute ?? frame.route
   preview.after(next)
   async function replay() {
-    const doc = await replayFrame(next, frame, current)
+    const doc = await replayFrame(next, frame, current, { retryReload: data.syntheticData === true })
     applyFrameTheme(doc, frame.theme || 'light')
     let result
     if (view.mode === 'fixed') result = view
+    else if (fixed) result = { ...presets[view.preset], preset: view.preset, mode: 'fixed' }
     else {
       const fitted = await fitFrame(next, frame, { preset: view.preset, mode: 'hug' }, presets[view.preset], current)
       if (fitted) result = fitted
@@ -1161,7 +1272,7 @@ function prepare(frame) {
     return result
   }
   let ready
-  const entry = { frame, next, current, readyDone: false, get ready() { return ready ??= replay() } }
+  const entry = { frame, fixed, next, current, readyDone: false, get ready() { return ready ??= replay() } }
   preparation = entry
   return preparation
 }
@@ -1211,16 +1322,22 @@ function allowedSurfacesFor(frame) {
   return allowed
 }
 
-function hasUnrelatedSurfaces(doc, allowed) {
-  return observeSurfaces(doc).some(surface =>
-    surface.role !== 'tabpanel' && surface.role !== 'selected-tab' &&
-    !allowed.some(item => item.role === surface.role && item.label === surface.label))
+// `leftovers` are the previous frame's Tier-2 entries (a floating panel, a pressed toggle). They
+// are rechecked only when that frame had one, so an ordinary switch never pays for the style scan.
+function hasUnrelatedSurfaces(doc, allowed, leftovers = []) {
+  const unrelated = surface => !allowed.some(item => item.role === surface.role && item.label === surface.label)
+  if (observeSurfaces(doc).some(surface => surface.role !== 'tabpanel' && surface.role !== 'selected-tab' && unrelated(surface))) return true
+  const stale = leftovers.filter(unrelated)
+  return stale.length > 0 && observeOverlays(doc).some(item => stale.some(old => old.role === item.role && old.label === item.label))
 }
+
+const tierTwoOf = frame => (frame?.checkpoint ?? []).filter(check => tierTwoRoles.has(check.role))
 
 function deliverInspectPoint(iframe) {
   if (!pendingInspectPoint || !iframe.contentDocument?.defaultView || !iframe.dataset.inspectorDocument) return
   const pt = pendingInspectPoint
   pendingInspectPoint = null
+  review.leaveFeedbackTab()
   const doc = iframe.contentDocument
   const pointed = doc.defaultView?.LocalhostInspector?.pointedElement ?? window.LocalhostInspector?.pointedElement
   const target = pointed?.(doc, {
@@ -1260,12 +1377,13 @@ function canFastSpaHover(frame) {
   return prevRoute === frame.route || spaConfirmed || isPushStatePatched(win)
 }
 
-async function trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation) {
+async function trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation, gathered = null) {
   // Yield to a staged candidate only if it has already finished loading.
   // An unfinished hover candidate must never veto a faster live SPA transition,
   // and must stay intact so fallback prepare(frame) reuses it if SPA reuse fails.
   if (!expanded || (preparation && preparation.frame.id === frame.id && isCandidateLoaded(preparation))) return null
-  if (frame.kind === 'component-matrix' || currentFrame()?.kind === 'component-matrix') return null
+  // A recipe always replays from a fresh hidden document, never over the live page's state.
+  if (isRecipeFrame(frame) || frame.kind === 'component-matrix' || currentFrame()?.kind === 'component-matrix') return null
   const doc = preview.contentDocument
   const win = doc?.defaultView
   const prevRoute = routeOf(preview)
@@ -1290,7 +1408,7 @@ async function trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation
   const prevTheme = prevFrame?.theme || 'light'
   const prevVisibility = preview.style.visibility
   const prevView = active ? viewOf(active) : viewBeforeActivation
-  const targetView = viewOf(frame.id)
+  const targetView = gathered ? { ...presets.desktop, preset: 'desktop', mode: 'fixed' } : viewOf(frame.id)
   const pushPatched = isPushStatePatched(win)
   // Keep the outgoing active card's photo visible underneath while the live iframe
   // transitions invisibly so the previously active card never disappears.
@@ -1301,15 +1419,16 @@ async function trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation
     applyFrameTheme(doc, frame.theme || 'light')
     if (sameRoute) {
       const allowed = allowedSurfacesFor(frame)
-      if (hasUnrelatedSurfaces(doc, allowed)) {
+      const leftovers = tierTwoOf(prevFrame)
+      if (hasUnrelatedSurfaces(doc, allowed, leftovers)) {
         const target = doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : doc.body
         target?.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
         try {
-          await waitFor(() => routeOf(preview) !== prevRoute || !hasUnrelatedSurfaces(doc, allowed), current, () => doc, 200)
+          await waitFor(() => routeOf(preview) !== prevRoute || !hasUnrelatedSurfaces(doc, allowed, leftovers), current, () => doc, 200)
         } catch { /* Fall through to check below. */ }
         if (!current()) return false
       }
-      if (routeOf(preview) !== prevRoute || hasUnrelatedSurfaces(doc, allowed)) throw Error('unrelated-surfaces')
+      if (routeOf(preview) !== prevRoute || hasUnrelatedSurfaces(doc, allowed, leftovers)) throw Error('unrelated-surfaces')
       // Ensure base-route surfaces (e.g. a parent Settings dialog) were not dismissed.
       const baseSurfaces = data.frames.find(f => !f.steps.length && f.route === frame.route && f.checkpoint?.length)?.checkpoint
       if (baseSurfaces?.length && !matchesCheckpoint(doc, { ...frame, heading: null, checkpoint: baseSurfaces })) {
@@ -1367,13 +1486,13 @@ async function trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation
     if (!current()) return false
     if (expectedState && verifiedFrameState(preview) !== expectedState) throw Error('state-mismatch')
     let fitted = targetView
-    if (targetView.mode === 'hug') {
+    if (targetView.mode === 'hug' && !gathered) {
       fitted = await fitFrame(preview, frame, { preset: targetView.preset, mode: 'hug' }, presets[targetView.preset], current) ||
         { ...presets[targetView.preset], preset: targetView.preset, mode: 'fixed' }
       if (fitted.mode === 'fixed') sizeFrame(preview, presets[targetView.preset])
     }
     if (!current()) return false
-    if (fitted.mode !== viewBeforeActivation.mode || fitted.height !== viewBeforeActivation.height) {
+    if (!gathered && (fitted.mode !== viewBeforeActivation.mode || fitted.height !== viewBeforeActivation.height)) {
       saveView(frame.id, fitted)
       layout()
     }
@@ -1384,7 +1503,7 @@ async function trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation
       candidate = null
       preparation = null
     }
-    setActive(frame.id, hoverOnly)
+    setActive(frame.id, hoverOnly, gathered?.variant)
     preview.style.visibility = ''
     if (spaSignal === spaReuseRequest) viewport.removeAttribute('data-spa-switching')
     position()
@@ -1413,7 +1532,7 @@ async function trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation
         }
       }
       applyFrameTheme(doc, prevTheme)
-      sizeFrame(preview, prevView)
+      sizeFrame(preview, (liveStep && liveCard()) || prevView)
       if (navigatedAway && active && prevFrame) {
         let restored = false
         if (!prevFrame.steps.length) {
@@ -1429,6 +1548,7 @@ async function trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation
           prevCard?.button.classList.remove('active')
           prevCard?.button.setAttribute('aria-pressed', 'false')
           active = null
+          applyLiveStep(null)
           setFrameSelected(false)
           preview.style.visibility = 'hidden'
         }
@@ -1439,6 +1559,7 @@ async function trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation
     if (!current()) return false
     if (active) preview.style.visibility = prevVisibility
     if (settledMismatch) {
+      gathered?.setStatus(gatheredStatus.failed)
       if (!hoverOnly) message(`Could not reopen ${frame.label} (page showed "${err.actualHeading}")`)
       setPending(null)
       return false
@@ -1457,6 +1578,7 @@ async function trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation
         const prevCard = cards.get(active)
         prevCard?.button.classList.remove('active')
         active = null
+        applyLiveStep(null)
         preview.style.visibility = 'hidden'
         syncFrameSelected()
       }
@@ -1484,20 +1606,25 @@ async function applySavedSignIn() {
   } catch { return false }
 }
 
-async function activate(frame, expectedState, hoverOnly = false, clickEvent = null) {
+// `gathered` is the gathered card that was clicked, if any. Its photo supplies
+// the Command-click point and the spinner, and the live app lands on it.
+async function activate(frame, expectedState, hoverOnly = false, clickEvent = null, gathered = null) {
   if (resizing) return
+  if (hoverOnly) gathered = null
   if (frame.recorded) return !hoverOnly && selectFrameSurface(frame.id)
   if (isScreenshotOnly(frame)) {
-    if (!hoverOnly) message(frame.reopenReason || `${frame.label} is a screenshot-only preview.`)
+    if (!hoverOnly) message(screenshotReason(frame))
     return false
   }
+  if (hoverOnly && !hoverMayReplay(frame)) return false
   ensureFlowMounted(frame.id)
   if (!hoverOnly) {
     pendingInspectTarget = null
     pendingInspectPoint = null
     if (clickEvent?.metaKey) {
+      review.leaveFeedbackTab()
       const card = cards.get(frame.id)
-      const img = card?.sharpImage || (card?.image && !card.image.hidden ? card.image : null) || card?.button
+      const img = gathered ? gathered.photoElement : card?.sharpImage || (card?.image && !card.image.hidden ? card.image : null) || card?.button
       const rect = img?.getBoundingClientRect()
       if (rect && rect.width > 0 && rect.height > 0) {
         pendingInspectPoint = {
@@ -1515,25 +1642,33 @@ async function activate(frame, expectedState, hoverOnly = false, clickEvent = nu
         surface.role === 'tabpanel' || surface.role === 'selected-tab' ||
         frame.checkpoint.some(item => item.role === surface.role && item.label === surface.label))))) {
     if (!hoverOnly) {
+      activationId++
       if (candidate) cancelCandidate()
+      // Already live: move it to the clicked card (gathered or map) at once.
+      applyLiveStep(gathered?.variant)
+      if (expanded) position()
       setFrameSelected(true)
       deliverInspectPoint(preview)
     }
     return true
   }
-  if (pendingCard === cards.get(frame.id).button) return
+  const pendingTarget = gathered?.wrapper ?? cards.get(frame.id).button
+  if (pendingCard === pendingTarget) return
+  const activation = ++activationId
   const viewBeforeActivation = viewOf(frame.id)
-  setPending(cards.get(frame.id).button, expanded && !hoverOnly ? frame : null)
+  setPending(pendingTarget, expanded && !hoverOnly ? frame : null)
   message('')
-  const reused = await trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation)
+  const reused = await trySpaReuse(frame, expectedState, hoverOnly, viewBeforeActivation, gathered)
+  if (activation !== activationId) return false
   if (reused !== null) {
     if (reused) setPending(null)
     return reused
   }
-  const { next, current, ready } = prepare(frame)
+  const { next, current: prepCurrent, ready } = prepare(frame, Boolean(gathered))
+  const current = () => activation === activationId && prepCurrent()
   let retryWithSavedSignIn = false
   if (!hoverOnly && document.body.hasAttribute('data-canvas-editor')) next.inspectorStartup ??= prepareWorkspaceInspector()
-  setPending(cards.get(frame.id).button, expanded && !hoverOnly ? frame : null)
+  setPending(pendingTarget, expanded && !hoverOnly ? frame : null)
   message('')
   try {
     const fitted = await ready
@@ -1554,11 +1689,11 @@ async function activate(frame, expectedState, hoverOnly = false, clickEvent = nu
     if (!expanded) preview.removeAttribute('style')
     candidate = null
     preparation = null
-    if (fitted.mode !== viewBeforeActivation.mode || fitted.height !== viewBeforeActivation.height) {
+    if (!gathered && (fitted.mode !== viewBeforeActivation.mode || fitted.height !== viewBeforeActivation.height)) {
       saveView(frame.id, fitted)
       layout()
     }
-    setActive(frame.id, hoverOnly)
+    setActive(frame.id, hoverOnly, gathered?.variant)
     position()
     if (fitted.mode === 'fixed' && viewBeforeActivation.mode === 'hug') message('Opened with fixed height. The page could not expand.')
     watchLiveFrame(preview)
@@ -1593,18 +1728,22 @@ async function activate(frame, expectedState, hoverOnly = false, clickEvent = nu
         ? ` (redirected to ${error.actualRoute} — sign in in App view to inspect live)`
         : error?.stage === 'redirect' && error.actualRoute
           ? ` (redirected to ${error.actualRoute})`
+          : error?.stage === 'cancelled'
+            ? ' (stopped by your input)'
           : error?.stage === 'control' && error.controlLabel
             ? ` (control "${error.controlLabel}" not found)`
             : error?.stage === 'checkpoint' && error.actualHeading
               ? ` (page showed "${error.actualHeading}")`
               : error?.stage === 'checkpoint'
                 ? ' (expected state did not appear)'
-                : ''
+                : error?.stage === 'load'
+                  ? ' (page did not finish loading)'
+                  : ''
       const action = authRedirect
         ? {
           label: 'Open App to sign in',
           onClick: () => {
-            pendingAuthFrame = frame
+            pendingAuthFrame = { frame, gathered }
             message('')
             preview.src = new URL(error.actualRoute, data.origin).href
             if (expanded) toggleView()
@@ -1612,6 +1751,7 @@ async function activate(frame, expectedState, hoverOnly = false, clickEvent = nu
         }
         : null
       message('Could not reopen ' + frame.label + suffix, action)
+      gathered?.setStatus(gatheredStatus.failed)
     }
   } finally {
     if (current()) {
@@ -1622,7 +1762,7 @@ async function activate(frame, expectedState, hoverOnly = false, clickEvent = nu
       setPending(null)
     }
   }
-  if (retryWithSavedSignIn && current()) return activate(frame, expectedState, hoverOnly, clickEvent)
+  if (retryWithSavedSignIn && current()) return activate(frame, expectedState, hoverOnly, clickEvent, gathered)
 }
 
 // Measure newly mounted text together, after placement. Retain those exact
@@ -1661,16 +1801,21 @@ function refreshVariants() {
     queueMicrotask(() => { marksSyncQueued = false; canvasMarks?.syncFrames(variantFrames) })
   }
   const createFrame = (parent, item) => {
-    const created = addVariantFrame(parent, item, frameGap, inspectVariant, layout, () => {
+    const focusSection = () => {
       const current = data.variants.find(variant => variant.id === item.id)
       if (current) focusVariantSection(JSON.stringify([item.anchor, variantSectionName(current, framesById.get(item.anchor))]))
-    })
+    }
+    const created = item.sourceFrame
+      ? addGatheredFrame(parent, item, { gap: frameGap, open: openGathered, isPhotoOnly: gatheredPhotoOnly, focusSection,
+        sourceSize: () => presets.desktop })
+      : addVariantFrame(parent, item, frameGap, inspectVariant, layout, focusSection)
     scheduleCanvasMarksSync()
     return created
   }
   const ids = new Set(definitions.map(item => item.id))
   for (const [id, frame] of variantFrames) {
     if (!ids.has(id)) {
+      if (liveStep === id) leaveLiveStep()
       if (inspectedVariant === id) sidebar?.leaveVariant()
       if (selectedFrameSurface === frame) markSection(null)
       frame.remove()
@@ -1697,7 +1842,7 @@ function refreshVariants() {
         variantWindow.mounted.add(frame)
       }
       variantFrames.set(item.id, frame)
-      if (!lazy) background.restore(frame.paintSurface)
+      if (!lazy && frame.paintSurface) background.restore(frame.paintSurface)
     }
     return frame
   }, selectSection, layout, focusVariantSection)
@@ -1738,6 +1883,7 @@ function syncFocusedRoots(frames) {
 
 function setFocusedSection(section, { syncCanvas = true } = {}) {
   focusedSection = section && { key: section.key, name: section.name, ids: new Set(section.entries.map(item => item.id)) }
+  if (liveStep && focusedSection && !focusedSection.ids.has(liveStep)) leaveLiveStep()
   document.body.toggleAttribute('data-variant-focus', Boolean(focusedSection))
   focusBar.hidden = !focusedSection
   review.lensPill.setVisible(Boolean(focusedSection))
@@ -1767,7 +1913,7 @@ function toggleFilterSection(key) {
     clearFilter()
     return
   }
-  applyFilter(key, 'canvas')
+  applyFilter(key, review.visible ? 'grid' : 'canvas')
 }
 
 function applyFilter(key, lens = 'canvas', anchorCard = null) {
@@ -1789,6 +1935,7 @@ function setFilterLens(lens, anchorCard = null) {
   if (!section) return false
   review.lensPill.setLens(lens)
   if (lens === 'grid') {
+    leaveLiveStep()
     sketches?.leave()
     setReview(true)
     layout()
@@ -1846,10 +1993,15 @@ function toggleView() {
   schedulePreviewUpdate()
   refreshViewControls()
   if (expanded) {
+    syncRetryCount = 0
     if (!layoutVariantSections) refreshVariants()
     if (preview.contentDocument) applyFrameTheme(preview.contentDocument, framesById.get(active)?.theme || 'light')
     sizeFrame(preview, viewOf(active))
     syncLiveFrame()
+    if (!active && !keepReloadedPosition && !map.style.transform && data.frames[0]) {
+      center(data.frames[0].id)
+      position()
+    }
     setTimeout(() => {
       if (expanded && !gestureIdleTimer) {
         updateSharpPreviews.warmNearby(expanded, displayedCamera,
@@ -1860,7 +2012,7 @@ function toggleView() {
     if (pendingAuthFrame) {
       const retry = pendingAuthFrame
       pendingAuthFrame = null
-      void activate(retry)
+      void activate(retry.frame, undefined, false, null, retry.gathered?.wrapper.isConnected ? retry.gathered : null)
     }
   } else {
     viewport.removeAttribute('data-pinching')
@@ -1875,6 +2027,7 @@ function toggleView() {
     clearHover()
     cancelCandidate()
     message('')
+    applyLiveStep(null)
     preview.removeAttribute('style')
     if (!active && !preview.getAttribute('src') && data.frames[0]?.route) preview.src = data.frames[0].route
     dock.inert = dock.hasAttribute('data-attachment-status')
@@ -2317,7 +2470,7 @@ function fillsCanvas(card) {
 }
 
 function hoverTargetKey(node) {
-  if (node === preview) return active ? 'frame:' + active : null
+  if (node === preview) return liveKey()
   const flow = node?.closest('[data-outline-flow]')
   if (flow) return flow.dataset.outlineFlow
   const frame = node?.closest('.flow-frame, .linked-frame, .variant-section-surface')
@@ -2344,8 +2497,9 @@ function warmAt(x, y, inspect = false) {
   const card = target?.closest('.flow-frame')
   if (pendingCard || resizing) return
   // A single original document owns the user's live element selection.
-  // Keep that document mounted while merely pointing at a different frame.
-  if (inspectedVariant || selectedFlow || selectedSection || selectedFrameSurface || selectedComparison ||
+  // Keep that document mounted while merely pointing at a different frame,
+  // and never let hover pull the live app off a gathered card.
+  if (liveStep || inspectedVariant || selectedFlow || selectedSection || selectedFrameSurface || selectedComparison ||
       preview.contentDocument?.querySelector('#localhost-inspector-outlines #outline:not([hidden])')) {
     clearHover()
     return
@@ -2376,7 +2530,7 @@ function warmAt(x, y, inspect = false) {
     }, 150)
   }
   clearTimeout(activateTimer)
-  if (fillsCanvas(card) && !isScreenshotOnly(frame)) {
+  if (fillsCanvas(card) && !isScreenshotOnly(frame) && hoverMayReplay(frame)) {
     activateTimer = setTimeout(() => {
       if (stillOver() && fillsCanvas(card)) void activate(frame, undefined, true)
     }, 250)
@@ -2384,7 +2538,7 @@ function warmAt(x, y, inspect = false) {
 }
 
 function inspectAfterHover(card, frame) {
-  if (inspectHover === card || isScreenshotOnly(frame)) return
+  if (inspectHover === card || isScreenshotOnly(frame) || isRecipeFrame(frame)) return
   clearHoverTimers()
   inspectHover = card
   warmTimer = setTimeout(async () => {
@@ -2393,9 +2547,11 @@ function inspectAfterHover(card, frame) {
     if (canFastSpaHover(frame)) {
       // Avoid flooding the dev server and main thread with a cold iframe while hovering
       // an SPA frame. Only step-free frames auto-activate on hover; scenario frames wait for click.
-      if (!frame.steps.length) void activate(frame, undefined, true)
+      if (hoverMayReplay(frame)) void activate(frame, undefined, true)
       return
     }
+    // A scenario frame only stages its route; awaiting `ready` would run its steps.
+    if (!hoverMayReplay(frame)) { prepare(frame); return }
     const warm = prepare(frame)
     try {
       await warm.ready
@@ -2415,7 +2571,7 @@ function updateInspectModifier(event) {
   } else if (pointer === preview) {
     // The live document reports the exact hovered element. Its key listener
     // can run before this one, so avoid replacing it with its enclosing frame.
-    hoverKey = expanded && active ? 'frame:' + active : null
+    hoverKey = expanded ? liveKey() : null
   } else if (pointer) {
     warmAt(pointer.x, pointer.y, true)
   }
@@ -2560,6 +2716,12 @@ function watchLiveFrame(frame) {
       if (frame === preview && dock.hasAttribute('data-attachment-status')) {
         dock.toggleAttribute('data-connecting-selection', event.composedPath()[0] !== doc)
       }
+      // Voice feedback and the review trail name the gathered step whose live
+      // screen the element was picked on.
+      const node = event.composedPath()[0]
+      if (frame === preview && liveStep && node !== doc && node instanceof doc.defaultView.Element) {
+        review.selectCanvasElement(liveStep, describeElement(node, node.getBoundingClientRect(), doc.defaultView))
+      }
     })
     pendingInspectTarget = null
     doc.addEventListener('workspace-inspector-listening', deliverPendingPick, { once: true })
@@ -2590,6 +2752,7 @@ function watchLiveFrame(frame) {
             prevActive?.button.classList.remove('active')
             if (selectedOriginal === wasActive) prevActive?.button.setAttribute('aria-pressed', 'false')
             active = null
+            applyLiveStep(null)
             if (selectedOriginal === wasActive) setFrameSelected(false)
             else syncFrameSelected()
             preview.style.visibility = 'hidden'
@@ -2602,7 +2765,7 @@ function watchLiveFrame(frame) {
     appWindow.addEventListener('pointermove', event => {
       if (frame !== preview || !expanded || event.pointerType === 'touch') return
       pointer = frame
-      hoverKey = event.metaKey && active ? 'frame:' + active : null
+      hoverKey = event.metaKey ? liveKey() : null
       const rect = frame.getBoundingClientRect()
       sketches?.setPointer?.(rect.left + event.clientX * displayedCamera.scale, rect.top + event.clientY * displayedCamera.scale)
     }, true)
@@ -2661,8 +2824,10 @@ function watchLiveFrame(frame) {
     appWindow.addEventListener('keydown', lockAppKey, true)
     appWindow.addEventListener('keyup', lockAppKey, true)
     appWindow.addEventListener('beforeinput', lockAppKey, true)
-    appWindow.addEventListener('wheel', event => {
+    const onAppWheel = (event, nestedFrame = null) => {
       if (frame !== preview) return
+      // If this workspace is itself inside an expanded outer Lathe, let Outer handle the canvas gesture.
+      if (window.frameElement?.ownerDocument.body?.hasAttribute('data-expanded')) return
       if (!expanded) {
         if (!event.ctrlKey || event.target.closest?.('#localhost-inspector') || consumePinchTail(event)) return
         if (!event.metaKey || event.deltaY <= 0 || resizing || !currentFrame()) return
@@ -2681,6 +2846,7 @@ function watchLiveFrame(frame) {
         clearHover()
         return
       }
+      event.preventDefault()
       event.stopImmediatePropagation()
       if (!event.ctrlKey) {
         clearHover()
@@ -2688,19 +2854,52 @@ function watchLiveFrame(frame) {
         return
       }
       clearHover()
-      const card = cards.get(active)
+      let localX = event.clientX
+      let localY = event.clientY
+      if (nestedFrame) {
+        const rect = nestedFrame.getBoundingClientRect()
+        const scaleX = nestedFrame.clientWidth ? rect.width / nestedFrame.clientWidth : 1
+        const scaleY = nestedFrame.clientHeight ? rect.height / nestedFrame.clientHeight : 1
+        localX = rect.left + event.clientX * scaleX
+        localY = rect.top + event.clientY * scaleY
+      }
+      const card = liveCard()
       if (card) {
         // The wheel point is already local to the scaled app. Use the same
         // card origin as drawCamera(), including any movement still pending.
-        zoomAt(event, displayedCamera.x + (card.x + event.clientX) * displayedCamera.scale,
-          displayedCamera.y + (card.y + card.labelHeight + event.clientY) * displayedCamera.scale, card.button)
+        zoomAt(event, displayedCamera.x + (card.x + localX) * displayedCamera.scale,
+          displayedCamera.y + (card.y + card.labelHeight + localY) * displayedCamera.scale, liveStep ? null : card.button)
       } else {
         const view = viewport.getBoundingClientRect()
         const app = preview.getBoundingClientRect()
-        zoomAt(event, app.x - view.x + event.clientX * displayedCamera.scale,
-          app.y - view.y + event.clientY * displayedCamera.scale)
+        zoomAt(event, app.x - view.x + localX * displayedCamera.scale,
+          app.y - view.y + localY * displayedCamera.scale)
       }
-    }, { capture: true, passive: false })
+    }
+    appWindow.addEventListener('wheel', event => onAppWheel(event), { capture: true, passive: false })
+    // When the embedded page is itself a same-origin workspace (Real Lathe-in-Lathe),
+    // intercept wheel gestures on its inner #app-preview too so Outer's Canvas pans instead of Inner's.
+    const nestedDocs = new WeakSet()
+    const bindNestedPreview = nested => {
+      if (!nested || nested.tagName !== 'IFRAME') return
+      const attach = () => {
+        try {
+          const childWin = nested.contentWindow
+          const childDoc = nested.contentDocument
+          if (!childWin || !childDoc || childDoc.URL === 'about:blank' || nestedDocs.has(childDoc)) return
+          nestedDocs.add(childDoc)
+          childWin.addEventListener('wheel', event => onAppWheel(event, nested), { capture: true, passive: false })
+        } catch { /* Cross-origin nested iframe. */ }
+      }
+      nested.addEventListener('load', attach)
+      attach()
+    }
+    const existingNested = doc.querySelector('#app-preview')
+    if (existingNested) {
+      bindNestedPreview(existingNested)
+      new MutationObserver(() => bindNestedPreview(doc.querySelector('#app-preview')))
+        .observe(doc.querySelector('#viewport') ?? doc.body ?? doc.documentElement, { childList: true })
+    }
     if (expanded && !active) syncLiveFrame()
   }
   new MutationObserver(() => {
@@ -2755,7 +2954,7 @@ sidebar = connectSidebar({
     node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
     if (expanded && active) {
       setFrameSelected(true)
-      const card = cards.get(active)
+      const card = liveCard()
       if (!isBoxInExposedViewport(card)) {
         const box = node.getBoundingClientRect()
         focusSidebarPoint(card.x + box.left + box.width / 2, card.y + card.labelHeight + box.top + box.height / 2)
@@ -2769,7 +2968,11 @@ if (document.body.hasAttribute('data-canvas-editor')) {
     onHover: key => sidebar?.hoverSketch(key), sketchesPromise,
     onToggleAnnotations: () => review.toggleAnnotations(),
     onScreenToolPointerDown: (tool, event) => canvasMarks?.handleToolPointerDown(tool, event) ?? false,
-    onToolChange: tool => { if (tool) review.setActiveMark(null) },
+    onToolChange: tool => {
+      if (!tool) return
+      review.setActiveMark(null)
+      leaveLiveStep()
+    },
     getActiveFilter: () => focusedSection?.key ?? null,
     getNextCallsign: () => review.store.nextCallsign(),
     onSelectionChange: has => {

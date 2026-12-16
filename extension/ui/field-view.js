@@ -1,7 +1,7 @@
 (() => {
   const ui = window.LocalhostInspector
   const inspectedTargets = new WeakMap()
-  const handlers = ['onclick', 'onkeydown', 'oninput', 'onchange', 'onfocus', 'onblur', 'onpointerdown']
+  const handlers = ['onclick', 'onkeydown', 'oninput', 'onchange', 'onfocus', 'onblur', 'onpointerdown', 'onmouseup']
   const validationAttributes = ['aria-invalid', 'aria-describedby']
 
   function sameControl(current, next) {

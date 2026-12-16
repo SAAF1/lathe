@@ -1,6 +1,6 @@
 import { forwardPreviewWheel } from './preview-wheel.mjs'
 import { resolveProposalFrame } from './proposal-view.mjs'
-import { replayFrame } from './replay.mjs'
+import { frameLiveAllowed, replayFrame } from './replay.mjs'
 
 const app = document.querySelector('#app-preview')
 const status = document.querySelector('output')
@@ -31,6 +31,9 @@ try {
       document.defaultView.addEventListener(type, reserveCanvasClick, true)
     }
   })
+  if (!frameLiveAllowed(frame, { syntheticData: map.syntheticData === true, sandboxActive: map.sandboxActive === true })) {
+    throw Error('Static screenshot only')
+  }
   app.src = page || frame.route
   await replayFrame(app, { ...frame, route: app.getAttribute('src') }, () => app.isConnected)
   status.hidden = true

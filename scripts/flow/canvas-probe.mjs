@@ -1,4 +1,4 @@
-import { flowPath } from '../../extension/flow-attachment.js'
+import { flowPath } from './flow-path.mjs'
 
 export const probeHeaders = { 'X-Inspector-Preview-Origins': 'on-demand', 'X-Inspector-Probe': '1' }
 

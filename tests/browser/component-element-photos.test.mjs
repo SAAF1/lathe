@@ -255,8 +255,8 @@ export function App() { return <AuthProvider><Button /><ButtonBase /><Shared /><
   const map = JSON.parse(await readFile(join(canvas, 'map.json'), 'utf8'))
   const baseFrame = map.frames.find(f => !f.steps.length)
   assert.deepEqual(baseFrame.checkpoint, [], 'Docked permanent Drawer is not treated as an open modal surface')
-  assert.ok(!map.frames.some(f => ['Save', 'Run report'].includes(f.label)), 'Plain header action buttons are not clicked as triggers')
-  assert.ok(!map.gaps.some(g => ['Save', 'Run report'].includes(g.action)), 'Plain header action buttons are not probed or added to gaps')
+  assert.ok(!map.frames.some(f => ['Save', 'Run report'].includes(f.label)), 'No-op header action buttons do not produce false frames')
+  assert.ok(map.gaps.some(g => g.action === 'Run report' && g.reason === 'No distinct state appeared after activation'), 'No-op header buttons are probed under the universal rule and recorded as gaps')
   const photos = JSON.parse(await readFile(join(canvas, 'component-previews.json'), 'utf8'))
   assert.deepEqual(photos.map(p => [p.source, p.componentName]).sort((a, b) => a[1].localeCompare(b[1])),
     [['@mui/material', 'Badge'], ['src/BarrelCard/BarrelCard.jsx', 'BarrelCard'], ['@mui/material', 'Button'],

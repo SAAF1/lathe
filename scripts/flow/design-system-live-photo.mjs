@@ -5,7 +5,7 @@
 import { inspectPhotoRoots } from './component-photo-roots.mjs'
 import { inspectLiveFrameTarget, provenance, restoreAppInspector } from './design-system-frames.mjs'
 import { applyFrameTheme } from './frame-theme.mjs'
-import { replayFrame } from './replay.mjs'
+import { frameLiveAllowed, replayFrame } from './replay.mjs'
 
 const ui = window.LocalhostInspector
 const rim = 16
@@ -30,7 +30,7 @@ function centerInApp(iframe, target) {
   }
 }
 
-export function createLivePhoto({ dock, frames = [], viewport, enabled = false, findItem, layers }) {
+export function createLivePhoto({ dock, frames = [], viewport, enabled = false, replayPolicy = {}, findItem, layers }) {
   const size = { width: viewport?.width || 1440, height: viewport?.height || 900 }
   const edited = new Set()
   const notes = new Map()
@@ -194,7 +194,7 @@ export function createLivePhoto({ dock, frames = [], viewport, enabled = false, 
     const id = item.id, preview = item.preview
     setNote(block, id, null)
     const frame = frames.find(entry => entry.id === preview.frameId)
-    if (!frame || screenshotOnly(frame)) return setNote(block, id, 'Static screenshot only')
+    if (!frame || screenshotOnly(frame) || !frameLiveAllowed(frame, replayPolicy)) return setNote(block, id, 'Static screenshot only')
     if (!preview.locator) return setNote(block, id, 'Recapture to inspect live')
     const img = block.querySelector('img'), width = img?.offsetWidth, height = img?.offsetHeight
     if (!width || !height || !preview.width || !preview.height) return

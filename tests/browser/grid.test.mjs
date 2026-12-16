@@ -78,7 +78,8 @@ test('uniform Grid counts support typing, integer scrubbing, quick pick, Origina
     await picker(h).getByRole('button', { name: '12 columns × 8 rows', exact: true }).click()
     await h.settled()
     assert.equal(await tile(h).innerText(), '12 × 8')
-    assert.deepEqual((await h.journal()).slice(-2).map(edit => [edit.property, edit.group]), [[columns, undefined], [rows, undefined]])
+    const picked = (await h.journal()).slice(-2)
+    assert.deepEqual(picked.map(edit => [edit.property, edit.group]), [[columns, picked[0].id], [rows, picked[0].id]])
     await h.previewAction('Show original')
     assert.equal(await picker(h).count(), 0)
     assert.equal(await tile(h).innerText(), '3 × 2')
@@ -90,7 +91,7 @@ test('uniform Grid counts support typing, integer scrubbing, quick pick, Origina
     await h.previewAction('Show previews')
     assert.equal(await tile(h).innerText(), '12 × 8')
     await undo(h)
-    assert.equal(await tile(h).innerText(), '12 × 6')
+    assert.equal(await tile(h).innerText(), '4 × 6', 'One Undo restores both quick-pick axes')
     assert.equal(await h.css('display'), 'grid')
     assert.equal(await h.css('grid-auto-flow'), 'row')
     journal = await h.journal()
@@ -98,9 +99,9 @@ test('uniform Grid counts support typing, integer scrubbing, quick pick, Origina
   const reopened = await createHarness({ appStyles: uniform, journal })
   try {
     await setup(reopened)
-    assert.equal(await tile(reopened).innerText(), '12 × 6')
-    await undo(reopened)
     assert.equal(await tile(reopened).innerText(), '4 × 6')
+    await undo(reopened)
+    assert.equal(await tile(reopened).innerText(), '4 × 3')
     await reopened.enter('Width', 600); await reopened.settled()
     await reopened.enter('Horizontal padding', 20); await reopened.settled()
     assert.equal(await reopened.css('width'), '600px')
@@ -251,10 +252,10 @@ test('Grid alignment edits one logical property per menu and preserves the curre
   } finally { await h.close() }
 })
 
-test('a failed second quick-pick save preserves the first and a breakpoint invalidates its stale replay', async () => {
+test('a failed quick-pick save rolls back both axes and a breakpoint invalidates a saved pick replay', async () => {
   const responsive = '#target { grid-template-columns: repeat(3, minmax(0, 3fr)); }'
   const appStyles = uniform + '#target { width: 622px; } @media (max-width: 800px) { ' + responsive + ' }'
-  const h = await createHarness({ appStyles, failSave: 2 })
+  const h = await createHarness({ appStyles, failSave: 1 })
   let journal
   try {
     await target(h).evaluate((node, property) => node.style.setProperty(property, '2fr 2fr', 'important'), rows)
@@ -262,18 +263,26 @@ test('a failed second quick-pick save preserves the first and a breakpoint inval
     const originalPixels = await h.css(columns)
     await tile(h).click()
     await picker(h).getByRole('button', { name: '5 columns × 4 rows', exact: true }).click(); await h.settled()
-    assert.match(await h.host.locator('#status').innerText(), /First change saved.*Undo is available.*Simulated save failure/)
+    assert.match(await h.host.locator('#status').innerText(), /Simulated save failure/)
+    assert.doesNotMatch(await h.host.locator('#status').innerText(), /change saved/)
     assert.deepEqual(await inline(h, rows), ['2fr 2fr', 'important'])
-    assert.equal(await tile(h).innerText(), '5 × 2')
+    assert.deepEqual(await inline(h, columns), ['', ''])
+    assert.equal(await tile(h).innerText(), '3 × 2')
+    assert.deepEqual(await h.journal(), [])
+    await picker(h).getByRole('button', { name: '5 columns × 4 rows', exact: true }).click(); await h.settled()
+    assert.equal(await tile(h).innerText(), '5 × 4')
     journal = await h.journal()
-    assert.equal(journal.length, 1)
+    assert.equal(journal.length, 2)
+    assert.deepEqual(journal.map(edit => edit.group), [journal[0].id, journal[0].id])
     await h.page.setViewportSize({ width: 740, height: 1000 })
     await button(h, 'Grid tracks: 3 × 2').waitFor()
     assert.deepEqual(await inline(h, columns), ['', ''])
+    assert.deepEqual(await inline(h, rows), ['2fr 2fr', 'important'], 'The stale pick is suspended as one operation')
     assert.equal(await typed(h, columns), 'repeat(3, minmax(0px, 3fr))')
     assert.equal(await h.css(columns), originalPixels)
     await undo(h)
     assert.deepEqual(await h.journal(), [])
+    assert.deepEqual(await inline(h, rows), ['2fr 2fr', 'important'])
   } finally { await h.close() }
   const reopened = await createHarness({ appStyles: appStyles + responsive, journal })
   try {

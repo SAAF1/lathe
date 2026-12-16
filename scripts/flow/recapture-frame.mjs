@@ -3,9 +3,13 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { launchBrowser } from './browser-launch.mjs'
 import { captureContext, captureGuard } from './capture-context.mjs'
+import { readCheckpointState } from './capture-previews.mjs'
 import { mergeJsonFile } from './json-merge.mjs'
-import { locateTrigger } from './discover.mjs'
-import { flowRoute, observePage } from './page-state.mjs'
+import { refuseDestructiveGets } from './map-writes.mjs'
+import { waitForTrigger } from './discover.mjs'
+import { flowRoute } from './page-state.mjs'
+import { replayRecipe } from './recipe-runner.mjs'
+import { isRecipeFrame } from './replay-actions.mjs'
 import { isAuthRoute, routesEquivalent } from './replay.mjs'
 import { settleVisuals } from './settle-visuals.mjs'
 
@@ -44,6 +48,26 @@ function routeAllowed(page, frame, origin) {
   return routesEquivalent(actual, frame.route)
 }
 
+// `cleanup` collects the destructive-GET refusal installed before the clicks; the caller removes it.
+async function replayClicks(page, frame, origin, theme, cleanup) {
+  const targetUrl = new URL(frame.route || '/', origin).href
+  const response = await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 15_000 })
+  if (response && response.status() >= 400) return false
+  if (!routeAllowed(page, frame, origin)) return false
+  await applyRecaptureTheme(page, theme)
+  if (frame.steps?.length) cleanup.push(await refuseDestructiveGets(page, origin))
+  for (const step of frame.steps ?? []) {
+    if (!routeAllowed(page, frame, origin)) return false
+    const trigger = await waitForTrigger(page, step, { timeout: 3000 })
+    if (!trigger) throw Error('Control "' + step.label + '" was not found')
+    try {
+      if (!routeAllowed(page, frame, origin)) return false
+      await trigger.click({ timeout: 3000 })
+    } finally { await trigger.dispose().catch(() => {}) }
+  }
+  return true
+}
+
 async function verifyRecaptureState(page, frame, origin, theme) {
   if (!routeAllowed(page, frame, origin)) return false
   const mode = await page.evaluate(() => ({
@@ -51,7 +75,7 @@ async function verifyRecaptureState(page, frame, origin, theme) {
     colorScheme: document.documentElement.style.colorScheme,
   }))
   if (theme === 'dark' && (!mode.dark || mode.colorScheme !== 'dark')) return false
-  const { heading, surfaces } = await page.evaluate(observePage, frame.checkpointVersion >= 2 ? 'page-v2' : 'page')
+  const { heading, surfaces } = await readCheckpointState(page, frame)
   if (frame.heading && frame.heading !== heading) return false
   const checkpoint = frame.checkpoint ?? []
   if (!checkpoint.every(check => surfaces.some(surface => surface.role === check.role && surface.label === check.label))) {
@@ -112,21 +136,10 @@ async function captureNow({ origin, mapRoot, route, frameId, appRoot, data }) {
           if (!files || (frame.status && frame.status !== 'captured')) continue
           if (frame.kind === 'component-matrix' || frame.edgeState || frame.scenario) continue
           const staged = []
+          const cleanup = []
           try {
-            const targetUrl = new URL(frame.route || '/', origin).href
-            const response = await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 15_000 })
-            if (response && response.status() >= 400) continue
-            if (!routeAllowed(page, frame, origin)) continue
-            await applyRecaptureTheme(page, theme)
-            let stepsOk = true
-            for (const step of frame.steps ?? []) {
-              if (!routeAllowed(page, frame, origin)) { stepsOk = false; break }
-              const trigger = locateTrigger(page, step)
-              await trigger.waitFor({ state: 'visible', timeout: 3000 })
-              if (!routeAllowed(page, frame, origin)) { stepsOk = false; break }
-              await trigger.click({ timeout: 3000 })
-            }
-            if (!stepsOk) continue
+            if (isRecipeFrame(frame)) await replayRecipe(page, frame, origin)
+            else if (!await replayClicks(page, frame, origin, theme, cleanup)) continue
             await applyRecaptureTheme(page, theme)
             const deadline = Date.now() + 1500
             let verified = false
@@ -158,6 +171,7 @@ async function captureNow({ origin, mapRoot, route, frameId, appRoot, data }) {
           } catch {
             // Preserve the previous verified screenshot when the state cannot be reproduced or encoded.
           } finally {
+            for (const allowGets of cleanup) await allowGets()
             await Promise.all(staged.map(([tmp]) => rm(tmp, { force: true }).catch(() => {})))
           }
         }

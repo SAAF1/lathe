@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { inspectorModules } from '../../extension/inspector-modules.js'
-import { flowPath } from '../../extension/flow-attachment.js'
+import { flowPath, innerOpenShadow, nestedMode } from './flow-path.mjs'
+import { nestedAssetRewrites } from './nested-assets.mjs'
 
 export const assets = new Map([
   ['', ['workspace.html', 'text/html']],
@@ -45,6 +46,7 @@ export const assets = new Map([
   ['workspace-editor.mjs', ['workspace-editor.mjs', 'text/javascript']],
   ['specimen-editor.mjs', ['specimen-editor.mjs', 'text/javascript']],
   ['variant-sections.mjs', ['variant-sections.mjs', 'text/javascript']],
+  ['gathered-frame.mjs', ['gathered-frame.mjs', 'text/javascript']],
   ['workspace.mjs', ['workspace.mjs', 'text/javascript']],
   ...['tokens', 'styles', 'panel-styles', 'icons', 'tooltip', 'dom', 'menu', 'variables-panel',
     'variables-typography', 'variables-styles', 'authored-styles', 'policy', 'text-style-values', 'color-bindings', 'solid-color-picker', 'spacing-gap', 'grid'].map(
@@ -88,6 +90,7 @@ export const assets = new Map([
   ['sharp-previews.mjs', ['sharp-previews.mjs', 'text/javascript']],
   ['render-frames.mjs', ['render-frames.mjs', 'text/javascript']],
   ['replay.mjs', ['replay.mjs', 'text/javascript']],
+  ['replay-actions.mjs', ['replay-actions.mjs', 'text/javascript']],
   ['page-state.mjs', ['page-state.mjs', 'text/javascript']],
 ])
 
@@ -98,6 +101,8 @@ const workspaceFiles = new Map(await Promise.all([...assets].map(async ([name, [
 const runtimeParts = await Promise.all(inspectorModules.filter(file => file !== 'bridge.js').map(file =>
   readFile(new URL('../../extension/' + file, import.meta.url), 'utf8')))
 workspaceFiles.set('variant-runtime.mjs', { type: 'text/javascript', data: runtimeParts.join('\n;\n') })
+// Real Lathe-in-Lathe only; a normal launch serves the files above unchanged.
+if (nestedMode || innerOpenShadow) nestedAssetRewrites(workspaceFiles, { outer: nestedMode, innerOpenShadow, flowPath })
 
 export function serveWorkspaceAsset(path, response, canvasEditor = false) {
   if (!path.startsWith(flowPath)) return false

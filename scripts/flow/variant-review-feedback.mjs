@@ -311,6 +311,9 @@ export function createFeedbackRail(dock, {
       selectFeedbackTab()
       syncVisibility()
     },
+    leaveTab() {
+      wantTab = false
+    },
     show(active) {
       wantTab = Boolean(active)
       if (active) { attachToHost(); selectFeedbackTab(); syncVisibility() }

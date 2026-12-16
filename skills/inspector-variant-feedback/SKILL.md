@@ -69,3 +69,17 @@ canvas add-flow CANVAS FLOW_ID ANCHOR BUILT_PREVIEW MANIFEST_JSON EDITABLE_SOURC
 ```
 
 Publish revisions under fresh owner IDs so prior versions and their editable source remain available. Promote only the winning component and dependencies it requires. Whole-draft proposal acceptance would include the losing directions.
+
+## Gather mapped screens
+
+To file screens that are already on the map (for an audit or a review section) without building anything, gather them. Each step names a map frame ID from `map.json`; the label defaults to that screen's label. Gathered cards edit the real app, not a copy.
+
+```json
+{ "section": "Audit", "steps": [{ "key": "settings-dialog", "frameId": "FRAME_ID", "note": "Optional note." }] }
+```
+
+```sh
+node scripts/flow/canvas.mjs gather CANVAS SECTION_ID ANCHOR_FRAME_ID MANIFEST_JSON
+```
+
+Gather at most 24 screens per section. Recorded, still-capturing, failed and component-matrix screens are refused. Use the returned `SECTION_ID~KEY` IDs for marks and context.

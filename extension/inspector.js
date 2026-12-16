@@ -889,10 +889,12 @@
         commitGridPick: edits => {
           requireLayoutTarget()
           for (const [property, , baseline] of edits) requireGridTrack(node, property, baseline)
+          const changes = edits.filter(([, requested]) => requested !== null)
+          if (changes.length > 1) return commitGridTracks(node, version, changes)
           return ui.commitChanges((property, requested, baseline) => {
             requireLayoutTarget()
             return commitGrid(node, property, requested, baseline)
-          }, edits.filter(([, requested]) => requested !== null))
+          }, changes)
         },
         commitGap: (property, requested) => {
           requireLayoutTarget()
@@ -971,6 +973,11 @@
             }
             throw error
           }
+        },
+        commitTextGroup: changes => {
+          // Template-scoped text previews keep their per-target path; see commitTextGroup.
+          if (templatePreviews && changes.some(([, , target]) => ui.templatePreview.of(target))) return null
+          return commitTextGroup(node, version, changes)
         },
         commit: async (property, requested, target = node, tokenOptions) => {
           if (selection.current !== node || !node.isConnected || !isCurrentRoute(currentRoute, version) || loadingRoute || journalRevision === null ||
@@ -1407,13 +1414,131 @@
     return commitStyleGroup(node, version, changes, 'saveFlexLayout')
   }
 
+  // Both axes of one Grid quick pick save as one operation, so a single Undo restores the original size.
+  async function commitGridTracks(node, version, changes) {
+    const editRoute = currentRoute
+    const selected = selection.current
+    const selectedVersion = selectionVersion
+    const isCurrent = () => isCurrentRoute(editRoute, version)
+    // Like a single Grid edit, a quick pick stays tied to the selection that opened its picker.
+    const targetCurrent = () => isCurrent() && selectedVersion === selectionVersion && selection.current === selected
+    if (selected !== node || !targetCurrent() || comparing || loadingRoute || journalRevision === null ||
+        changes.some(([property]) => !canEdit(node, property) || !ui.gridLayoutSupports(node, property))) {
+      throw Error('The selected container no longer supports this Grid edit.')
+    }
+    const target = ui.describePreviewTarget(node)
+    const sourceContext = ui.describeSourceContext(node)
+    const entries = []
+    const sameTarget = () => targetCurrent() && ui.matchesPreviewTarget(node, target) && entries.every(entry =>
+      ui.ownsPreviewDeclaration(entry) && ui.gridLayoutSupports(node, entry.property) && ui.gridTrackCurrent(entry))
+    const rollback = () => { for (const entry of entries.toReversed()) discardTemporary(entry) }
+    const evidence = ++evidenceVersion
+    let records, captureEnabled
+    try {
+      for (const [property, requested, baseline] of changes) {
+        if (!sameTarget()) throw Error('Selection changed. Try the edit again.')
+        requireGridTrack(node, property, baseline)
+        const entry = await apply(node, property, requested, targetCurrent, { gridLayout: true })
+        entry.liveTarget = target
+        entries.push(entry)
+      }
+      const frameState = readFrameState()
+      records = await Promise.all(entries.map(async entry => ({
+        ...await editRecord(entry, target, { editRoute, sourceContext, capturedState: frameState }),
+        intent: 'selected occurrence only',
+      })))
+      if (!sameTarget()) throw Error('The grid template changed. Try the edit again.')
+      captureEnabled = (await write({ type: 'saveGridTracks', records }, editRoute, version)).visualEvidence === true
+    } catch (error) {
+      rollback()
+      throw error
+    }
+    if (!isCurrent()) {
+      rollback()
+      if (currentRoute === editRoute) window.phaseAInspectorReady = loadRoute()
+      return
+    }
+    const grouped = records.map(record => ({ ...record, group: records[0].id }))
+    if (sameTarget()) {
+      for (const entry of entries) temporary.delete(entry)
+      grouped.forEach((record, index) => recovery.remember(record, entries[index]))
+      if (captureEnabled) ui.captureEditEvidence?.(node, panel, records[0], () => evidence === evidenceVersion && sameTarget())
+    } else {
+      grouped.forEach((record, index) => {
+        const entry = entries[index]
+        const owned = ui.ownsPreviewDeclaration(entry)
+        if (node.isConnected && (!owned || !ui.gridTrackCurrent(entry))) recovery.rememberInterruptedGrid(record, entry, owned)
+        else recovery.remember(record)
+      })
+      rollback()
+      recoveryRequested = true
+    }
+    reportRecovery()
+  }
+
+  // One Typography value for several text layers of the selection saves as one operation:
+  // every target is previewed first, a failure rolls all of them back, and one Undo restores them.
+  // Template-scoped targets return null from the caller and keep the per-target path.
+  async function commitTextGroup(selected, version, changes) {
+    const editRoute = currentRoute
+    const isCurrent = () => isCurrentRoute(editRoute, version)
+    const textTargets = ui.textTargets(selected)
+    if (!isCurrent() || selection.current !== selected || !selected.isConnected || comparing || loadingRoute || journalRevision === null ||
+        changes.some(([property, requested, node]) => !textTargets.includes(node) || !canEdit(node, property) || !CSS.supports(property, requested))) {
+      throw Error('Selection changed. Try the edit again.')
+    }
+    const updates = changes.map(([property, requested, node]) => ({
+      node, property, requested, target: ui.describePreviewTarget(node), sourceContext: ui.describeSourceContext(node),
+    }))
+    const entries = []
+    const sameTargets = () => isCurrent() && updates.every(({ node, target }) => ui.matchesPreviewTarget(node, target))
+    const valid = () => sameTargets() && entries.every(ui.ownsPreviewDeclaration)
+    const rollback = () => { for (const entry of entries.toReversed()) discardTemporary(entry) }
+    const evidence = ++evidenceVersion
+    let records, captureEnabled
+    try {
+      for (const { node, property, requested, target } of updates) {
+        if (!sameTargets()) throw Error('Selection changed. Try the edit again.')
+        const entry = await apply(node, property, requested, sameTargets)
+        entry.liveTarget = target
+        entries.push(entry)
+      }
+      const frameState = readFrameState()
+      records = await Promise.all(entries.map((entry, index) =>
+        editRecord(entry, updates[index].target, { editRoute, sourceContext: updates[index].sourceContext, capturedState: frameState })))
+      if (!valid()) throw Error('The text target changed. Try the edit again.')
+      captureEnabled = (await write({ type: 'saveTypography', records }, editRoute, version)).visualEvidence === true
+    } catch (error) {
+      rollback()
+      throw error
+    }
+    const attached = valid()
+    if (!attached) rollback()
+    if (!isCurrent()) {
+      if (currentRoute === editRoute) window.phaseAInspectorReady = loadRoute()
+      return
+    }
+    records.forEach((record, index) => {
+      if (attached) temporary.delete(entries[index])
+      recovery.remember({ ...record, group: records[0].id }, attached ? entries[index] : undefined)
+    })
+    if (attached && captureEnabled) {
+      ui.captureEditEvidence?.(selected, panel, records[0], () => evidence === evidenceVersion && valid())
+    }
+    recoveryRequested ||= !attached
+    reportRecovery()
+  }
+
   async function commitStyleGroup(node, version, changes, type, effectContext) {
     const effects = Boolean(effectContext)
     const layout = type === 'saveFlexLayout' || type === 'saveGap'
     const label = effects ? 'effect' : type === 'saveGap' ? 'gap' : type === 'saveFlexLayout' ? 'flex layout' : 'corner radii'
     const editRoute = currentRoute
-    const isCurrent = () => isCurrentRoute(editRoute, version) && selection.current === node && (!effects || effectContext.stillSelected())
-    if (!isCurrent() || comparing || loadingRoute || journalRevision === null || changes.some(([property, value]) =>
+    // Selecting another element after the edit starts must not detach a saved preview from its own
+    // target: only the route, the target identity and the owned declarations decide that. Effects
+    // stay tied to their open settings and therefore to the selection.
+    const isCurrent = () => isCurrentRoute(editRoute, version) && (!effects || effectContext.stillSelected())
+    if (!isCurrent() || selection.current !== node || comparing || loadingRoute || journalRevision === null || changes.some(([property, value]) =>
       !canEdit(node, property) || !CSS.supports(property, value) || (layout && !ui.canRestoreLayoutDeclaration(node.style, property)))) {
       throw Error('The selected ' + label + ' cannot be edited and restored safely.')
     }
@@ -1591,8 +1716,9 @@
 
   async function commitPaddingPair(selected, version, axis, scope, requested, options) {
     const editRoute = currentRoute
-    const isCurrent = () => isCurrentRoute(editRoute, version) && selection.current === selected
-    if (!isCurrent() || comparing || !selected.isConnected || journalRevision === null) {
+    // As in commitStyleGroup, a later selection change leaves this padding preview attached.
+    const isCurrent = () => isCurrentRoute(editRoute, version)
+    if (!isCurrent() || selection.current !== selected || comparing || !selected.isConnected || journalRevision === null) {
       throw Error('Selection changed. Try the edit again.')
     }
     const { template, members: sharedMembers } = scope

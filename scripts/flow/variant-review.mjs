@@ -167,7 +167,7 @@ export function createVariantReview(viewport, frames, {
     if (focused) tile.setAttribute('data-focused', '')
     tile.tabIndex = focused ? 0 : -1
     tile.title = [item.label, item.note].filter(Boolean).join(' · ')
-    const preview = buildPreviewSurface(ui, item.snapshot)
+    const preview = buildPreviewSurface(ui, item.snapshot ?? item.photo)
     const overlay = createMarkOverlay(preview, item.id, {
       editable, variantLabel: item.label,
       getMarks: () => store.marksOf(item.id), getNextCallsign: () => store.nextCallsign(),
@@ -412,6 +412,7 @@ export function createVariantReview(viewport, frames, {
     toggleAnnotations: () => setAnnotationsVisible(!annotationsVisible),
     openFloatingFeedback: () => feedbackRail.openFloating(),
     showFeedbackTab: () => feedbackRail.showTab(),
+    leaveFeedbackTab: () => feedbackRail.leaveTab(),
     addMark: (variantId, payload) => { if (!annotationsVisible) setAnnotationsVisible(true); feedbackRail.openFloating(); focusVariant(variantId, { scrollRail: true, log: false }); return runMutation({ action: 'add', variantId, ...payload }) },
     updateMark: (variantId, markId, patch) => runMutation({ action: 'update', variantId, markId, ...patch }),
     deleteMark: (variantId, markId) => runMutation({ action: 'delete', variantId, markId }),

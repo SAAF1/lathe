@@ -24,6 +24,13 @@ body { margin: 0; }
 .linked-frame :is(.variant-picture, .variant-detail) { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 .linked-frame > button { position: absolute; inset: 0; width: 100%; background: transparent; border: 0; cursor: pointer; }
 .linked-frame > button:focus-visible, .linked-frame:focus-within iframe { outline: 3px solid #2563c9; }
+/* Gathered screens show the map's photo; the one live app moves over them. */
+.gathered-frame .gathered-photo { object-fit: cover; object-position: top left; }
+.gathered-frame .frame-caption .gathered-status { margin-top: 6px; font: 500 18px/1.3 system-ui; color: #4b5563; }
+.gathered-frame[data-source-missing] .gathered-status { color: #b42318; }
+.gathered-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; border: 2px dashed #c4c8cf; border-radius: 9px; font: 500 24px system-ui; color: #6b7280; }
+.gathered-empty[hidden] { display: none; }
+.gathered-frame[data-live] .canvas-mark-host { display: none; }
 #workspace-toolbar button { font: inherit; color: inherit; cursor: pointer; }
 #workspace-toolbar > button {
   width: var(--workspace-action-size); height: var(--workspace-action-size); border: 0;
@@ -144,6 +151,7 @@ html[data-reloading-canvas] #app-preview { visibility: hidden; position: absolut
   content: attr(data-opening-frame); color: var(--li-text); font-weight: 600;
 }
 body[data-expanded] #app-preview { position: absolute; top: 0; left: 0; transform-origin: top left; }
+body[data-expanded]:not([data-live-step], :has(#map .flow-frame.active)) #app-preview { visibility: hidden; pointer-events: none; }
 /* At overview scale the map can span tens of thousands of source pixels.
    Let the browser rasterize its thumbnails at the displayed size. */
 body[data-expanded] :is(#map[data-detail-scale], #app-preview) { will-change: transform; }
@@ -153,11 +161,11 @@ body[data-expanded] #app-preview[data-frame-selected] { outline: 3px solid #2563
 .flow-heading { position:absolute; left:0; margin:0; white-space:nowrap; font:600 48px/1.15 system-ui; }
 .flow-frame { grid-template-rows: 33px auto; align-content: start; cursor: pointer; position: absolute; display: grid; gap: 12px; padding: 0; background: none; border: 0; text-align: left; font: 500 27px system-ui; color: inherit; }
 .flow-frame.single-screen { display:block; }
-.flow-frame img { width: 100%; display: block; object-fit: cover; object-position: top left; border-radius: 5px; outline: 2px solid #d5d8d1; background: white; }
+.flow-frame img { width: 100%; display: block; object-fit: cover; object-position: top left; border-radius: 5px; outline: 2px solid var(--li-border, #d5d8d1); background: var(--li-surface, white); }
 #map:not([data-gesturing]) .flow-frame:not([data-source-applying]):hover img,
 .flow-frame:where(:focus-visible, [data-loading], [aria-pressed="true"]) img { outline-color: #2563c9; }
 .flow-frame[data-opening] :is(img, .flow-preview-unavailable) { outline: 2px solid #2563c9; }
-.flow-frame.active :is(img, .flow-preview-unavailable) { visibility: hidden; }
+body:not([data-live-step]) .flow-frame.active :is(img, .flow-preview-unavailable) { visibility: hidden; }
 #viewport[data-spa-switching] #app-preview { visibility: hidden; }
 #viewport[data-spa-switching] .flow-frame.active :is(img, .flow-preview-unavailable) { visibility: visible; }
 #viewport[data-pinching] #app-preview { pointer-events: none; }
@@ -259,20 +267,20 @@ body[data-expanded] #app-preview[data-source-applying] {
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--li-active, #0074cc) 24%, transparent);
   }
 }
-.flow-preview-unavailable { display: grid; place-items: center; box-sizing: border-box; background: #fff; border: 2px solid #d5d8d1; color: #626662; }
+.flow-preview-unavailable { display: grid; place-items: center; box-sizing: border-box; background: var(--li-surface, #fff); border: 2px solid var(--li-border, #d5d8d1); color: var(--li-muted, #626662); }
 .flow-frame[data-preview-pending] .flow-preview-unavailable { position: absolute; inset: 45px 0 auto; }
 .flow-frame.single-screen[data-preview-pending] .flow-preview-unavailable { top: 0; }
 .flow-preview-unavailable.compact {
   align-content: center; justify-items: start; gap: 8px; padding: 16px 20px;
-  border: 2px dashed #d5d8d1; border-radius: 8px; background: #fafaf8;
+  border: 2px dashed var(--li-border, #d5d8d1); border-radius: 8px; background: var(--li-surface, #fafaf8);
   font-size: 23px; line-height: 1.3;
 }
-.flow-preview-unavailable.compact strong { color: #252823; font-size: 26px; }
-.flow-unavailable-action { color: #005baa; font-weight: 600; }
+.flow-preview-unavailable.compact strong { color: var(--li-text, #252823); font-size: 26px; }
+.flow-unavailable-action { color: var(--li-active, #005baa); font-weight: 600; }
 .flow-frame:where(:hover, :focus-visible) .flow-unavailable-action { text-decoration: underline; }
 .flow-frame [hidden] { display: none; }
 svg.connections { position: absolute; overflow: visible; pointer-events: none; }
-#zoom, #notice { position: absolute; bottom: 14px; left: 14px; background: white; border: 1px solid #d9ded8; padding: 6px 9px; border-radius: 6px; }
+#zoom, #notice { position: absolute; bottom: 14px; left: 14px; color: var(--li-text, #1c1e21); background: var(--li-surface, white); border: 1px solid var(--li-border, #d9ded8); padding: 6px 9px; border-radius: 6px; }
 #zoom { contain: layout paint; }
 #notice { left: 14px; bottom: 64px; z-index: 4; display: inline-flex; align-items: center; gap: 8px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08); }
 #notice[hidden] { display: none; }
@@ -292,10 +300,11 @@ body:not([data-sidebar-open]) #design-system-sheet { --ds-toolbar-start: calc(va
   --ds-toolbar-end: calc(var(--workspace-toolbar-width, 94px) + 8px);
 }
 body[data-design-system-sheet] #workspace-toolbar { z-index: 2; }
-body[data-design-system-sheet] :is(#map, #app-preview, #canvas-sketch) { visibility: hidden; }
+body[data-design-system-sheet] :is(#map, #app-preview, #canvas-sketch) { visibility: hidden; opacity: 0; pointer-events: none; }
 body[data-design-system-sheet] #app-preview { grid-area: 1 / 1; }
 body[data-design-system-sheet] :is(#variant-review, .vr-lens-pill, .variant-focus-bar, #sketch-toolbar, #zoom, #notice, .vr-feedback-rail) { display: none; }
-body[data-variant-focus] :is(#app-preview, #map .section-disclosure),
+body[data-variant-focus]:not([data-live-step]) #app-preview,
+body[data-variant-focus] #map .section-disclosure,
 body[data-variant-focus] #map > :not([data-focus-root], .variant-overview) { display: none; }
 .variant-focus-bar {
   position: absolute; top: var(--action-inset); left: var(--action-inset); z-index: 4;

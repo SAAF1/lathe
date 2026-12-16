@@ -10,6 +10,13 @@ import { waitForSignedIn } from './sign-in.mjs'
 // screenshots to disk, so it needs the person's attestation that the data is fake.
 export function refuseUnattestedSession({ bootstrapUrl, storageStatePath, guard, source }) {
   if (!bootstrapUrl && !storageStatePath) return
+  // Guardrail: see docs/decisions/sandbox-declarative.md
+  // The bootstrap browser would reach the real app server outside the sandbox, and a real session is never used there.
+  if (guard?.sandbox) {
+    throw Error('Signed-in capture refused: sandbox mode never signs in. ' + (source === 'signIn' ? 'The private signIn setting' : storageStatePath ? '--storage-state' : '--bootstrap-url') +
+      ' would reach the real app server outside the sandbox; stubs answer the app\'s sign-in calls instead. ' +
+      (source === 'signIn' ? 'Remove the saved session: node scripts/flow/config-cli.mjs <repo> unset signIn' : 'Rerun without it.'))
+  }
   if (guard?.synthetic) return
   const saved = source === 'signIn'
   throw Error('Signed-in capture refused: ' + (saved ? 'the private signIn setting' : storageStatePath ? '--storage-state' : '--bootstrap-url') +

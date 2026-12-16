@@ -130,4 +130,111 @@
       }
     }
   }
+  // ArrowUp/ArrowDown step by 1 and Shift by 10. With a scrub plan, a burst previews live
+  // like a drag and saves one edit once it settles, on Enter, on Tab, or on blur.
+  // Escape cancels the burst back to its starting value; typing a replacement drops the
+  // preview without saving an intermediate step. Without a plan, the burst updates the
+  // draft and submits once through change while the field is still active.
+  const stepSettle = 400
+  const stepBursts = new WeakMap()
+  ui.bindNumericStep = (input, plan, begin, blocked) => {
+    const keydown = input.onkeydown
+    const blur = input.onblur
+    function start(target) {
+      const field = target.parentElement
+      const suffix = /%\s*$/.test(target.value) ? '%' : ''
+      const typed = ui.evaluateNumber(target.value, suffix || 'px')
+      const from = Number.isFinite(typed) ? typed : parseFloat(target.value)
+      if (!Number.isFinite(from) || !field) return null
+      const available = () => target.isConnected && field.contains(target) && !field.closest('[hidden]') &&
+        !field.closest('[aria-busy="true"]') && !target.disabled && !target.readOnly
+      const state = {
+        input: target, from, value: from, draft: target.value, timer: 0, session: null, finishing: false, available,
+        valueText: target.getAttribute('aria-valuetext'), suffix,
+      }
+      if (plan) state.session = begin(plan, available, () => {
+        clearTimeout(state.timer)
+        if (stepBursts.get(target) === state) stepBursts.delete(target)
+        if (!state.finishing) restore(state)
+      })
+      stepBursts.set(target, state)
+      return state
+    }
+    function restore(state) {
+      state.input.value = state.draft
+      if (state.valueText !== null) state.input.setAttribute('aria-valuetext', state.valueText)
+    }
+    function flush(target) {
+      const state = stepBursts.get(target)
+      if (!state) return
+      stepBursts.delete(target)
+      clearTimeout(state.timer)
+      const { session } = state
+      if (session) {
+        state.finishing = session.valid()
+        session.finish(state.value)
+        if (state.finishing) target.defaultValue = target.value
+      } else if (state.available() && state.value !== state.from) {
+        target.dispatchEvent(new Event('change'))
+        if (!target.hasAttribute('aria-invalid')) target.defaultValue = target.value
+      }
+    }
+    function cancel(target) {
+      const state = stepBursts.get(target)
+      if (!state) return
+      stepBursts.delete(target)
+      clearTimeout(state.timer)
+      if (state.session) state.session.cancel()
+      else restore(state)
+    }
+    function abortPreview(target) {
+      const state = stepBursts.get(target)
+      if (!state) return
+      stepBursts.delete(target)
+      clearTimeout(state.timer)
+      if (state.session) {
+        state.finishing = true
+        state.session.cancel()
+      }
+    }
+    function step(event) {
+      const target = event.currentTarget
+      const burst = stepBursts.get(target)
+      if (burst && event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        cancel(target)
+        return true
+      }
+      const arrow = (event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.isComposing
+      if (!arrow) {
+        if (burst && (event.key === 'Enter' || event.key === 'Tab')) flush(target)
+        else if (burst && !['Shift', 'Alt', 'Control', 'Meta'].includes(event.key)) abortPreview(target)
+        return false
+      }
+      // Native number stepping would save every press, so the arrows never reach it.
+      event.preventDefault()
+      if (event.altKey || event.ctrlKey || event.metaKey || blocked || target.readOnly || target.disabled || target.getAttribute('aria-valuetext') === 'Mixed') return true
+      const active = burst ?? start(target)
+      if (!active) return true
+      const { min = Number(target.min || 0), max = Number(target.max || 2000), integer = false, format } = plan ?? {}
+      const delta = (event.key === 'ArrowUp' ? 1 : -1) * (event.shiftKey ? 10 : 1)
+      const next = Math.min(max, Math.max(min, Number((active.value + delta).toFixed(integer ? 0 : 2))))
+      if (next !== active.value) {
+        if (active.session && !active.session.preview(next)) return true
+        active.value = next
+        target.value = format ? format(next) : next + active.suffix
+        target.removeAttribute('aria-valuetext')
+        target.select()
+      }
+      clearTimeout(active.timer)
+      active.timer = setTimeout(() => flush(target), stepSettle)
+      return true
+    }
+    input.onkeydown = event => { if (!step(event)) return keydown?.(event) }
+    input.onblur = event => {
+      flush(event.currentTarget)
+      return blur?.(event)
+    }
+  }
 })()
