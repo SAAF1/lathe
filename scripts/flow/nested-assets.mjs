@@ -10,11 +10,62 @@ export const outerStorageKeys = ['inspectorWorkspaceOpen:', 'inspectorWorkspaceO
   'inspectorDesignSystemMode', 'inspectorDesignSystemColumns', 'inspectorVariantReviewColumns', 'inspectorVariantsHeight',
   'inspectorDesignSystemSourcesHeight']
 
-// In Canvas view Outer keeps normal top-left / top-right controls; only in 1:1 full-screen view
-// do Outer's floating buttons move to the bottom edge so Inner's top-left and top-right stay clickable.
-const outerToolbarPlacement = '\n/* Real Lathe-in-Lathe: keep Inner top controls clear in 1:1 live view */\n' +
-  'body:not([data-expanded]) #workspace-toolbar { top: auto; bottom: var(--action-inset); }\n' +
-  'body:not([data-expanded]) #workspace-toolbar > #inspector-toggle:not([hidden]) { top: auto; bottom: var(--action-inset); left: var(--action-inset); }\n'
+// Deeper Contrast token overrides for Outer Lathe only (Light + Dark, including pop-ups).
+// Normal Lathe on any other repo never runs nestedAssetRewrites and stays byte-identical.
+const outerTokenOverrides = `
+    :host {
+      --li-surface: #f5f6f8;
+      --li-field: #eaecf0;
+      --li-border: #dcdfe6;
+      --li-text: #1c1c1c;
+      --li-muted: #666;
+      --li-menu-surface: #25262b;
+      --li-tooltip-surface: #25262b;
+    }
+    @media (prefers-color-scheme: dark) {
+      :host {
+        --li-surface: #212124;
+        --li-field: #2c2c30;
+        --li-border: #434348;
+        --li-text: #f2f2f4;
+        --li-muted: #b0b0b6;
+        --li-menu-surface: #18181b;
+        --li-tooltip-surface: #18181b;
+      }
+    }`
+
+// In 1:1 live view, Outer puts its hidden-UI controls in a slim top bar (instead of floating
+// over Inner's corners or dropping to the bottom) and frames Inner's viewport with a subtle
+// mode-tuned stroke so Outer's Darker/Lighter shell is immediately distinct even when Inner's
+// own panels are closed.
+const outerWorkbenchChrome = '\n/* Real Lathe-in-Lathe: slim Outer top bar in hidden 1:1 view + subtle Inner frame stroke */\n' +
+  'body:not([data-expanded]):not([data-sidebar-open]) #viewport:not(:has(#outer-lathe-inspector-dock:is([data-inspector-open], [data-variant-inspection]:not([data-inspector-floating])))) {\n' +
+  '  padding-top: 38px; box-sizing: border-box;\n' +
+  '}\n' +
+  'body:not([data-expanded]):not([data-sidebar-open]) #viewport:not(:has(#outer-lathe-inspector-dock:is([data-inspector-open], [data-variant-inspection]:not([data-inspector-floating])))) #workspace-toolbar {\n' +
+  '  top: 0; left: 0; right: 0; height: 38px; padding: 0 8px; box-sizing: border-box;\n' +
+  '  border: 0; border-bottom: 1px solid #d5d9e2; border-radius: 0; box-shadow: none;\n' +
+  '  justify-content: flex-end;\n' +
+  '}\n' +
+  'body:not([data-expanded]):not([data-sidebar-open]) #viewport:not(:has(#outer-lathe-inspector-dock:is([data-inspector-open], [data-variant-inspection]:not([data-inspector-floating])))) #workspace-toolbar > #inspector-toggle:not([hidden]) {\n' +
+  '  position: static; order: -1; margin-right: auto; width: 30px; height: 30px;\n' +
+  '  border: 0; border-radius: 6px; background: transparent; box-shadow: none;\n' +
+  '}\n' +
+  'body:not([data-expanded]):not([data-sidebar-open]) #viewport:not(:has(#outer-lathe-inspector-dock:is([data-inspector-open], [data-variant-inspection]:not([data-inspector-floating])))) #workspace-toolbar > #inspector-toggle:not([hidden]):hover {\n' +
+  '  background: var(--li-field);\n' +
+  '}\n' +
+  'body:not([data-expanded])[data-sidebar-open] #app-preview {\n' +
+  '  box-sizing: border-box;\n' +
+  '  border-inline: 1px solid #d5d9e2;\n' +
+  '}\n' +
+  '@media (prefers-color-scheme: dark) {\n' +
+  '  body:not([data-expanded]):not([data-sidebar-open]) #viewport:not(:has(#outer-lathe-inspector-dock:is([data-inspector-open], [data-variant-inspection]:not([data-inspector-floating])))) #workspace-toolbar {\n' +
+  '    border-bottom: 1px solid #56565f;\n' +
+  '  }\n' +
+  '  body:not([data-expanded])[data-sidebar-open] #app-preview {\n' +
+  '    border-inline: 1px solid #56565f;\n' +
+  '  }\n' +
+  '}\n'
 
 // Self-heal stale browser state on the workbench origin (leftover service workers from prior apps on
 // port 5485, or a corrupted shadcn-admin auth cookie whose JSON.parse crashes the sample app blank).
@@ -29,6 +80,8 @@ function outerRules(flowPath) {
     { from: 'LocalhostInspector', to: 'OuterLatheInspector', requiredIn: ['variant-runtime.mjs', 'tokens.js', 'workspace.mjs'] },
     // Outer skips its own chrome by id prefix; Inner's panel and dock must stay selectable.
     { from: 'localhost-inspector', to: 'outer-lathe-inspector', requiredIn: ['variant-runtime.mjs', 'workspace.html', 'workspace.css', 'page-state.mjs', 'view-controls.mjs'] },
+    // Deeper Contrast token overrides for Outer Lathe only (both tokens.js and variant-runtime.mjs).
+    { from: '--li-popup-diagram: #aad2fa;\n      }\n    }', to: '--li-popup-diagram: #aad2fa;\n      }\n    }' + outerTokenOverrides, requiredIn: ['tokens.js', 'variant-runtime.mjs'] },
     // Open Outer Lathe straight into Real Inner Lathe (/__inspector-flow) and its 9-state Canvas board.
     { from: "preview.src = data.frames.some(frame => frame.route === entry) ? entry : '/'", to: "preview.src = data.frames.some(frame => frame.route === entry) ? entry : (data.frames[0]?.route ?? '/')", requiredIn: ['workspace.mjs'], once: true },
     { from: 'if (data.capturing && !expanded) toggleView()', to: 'if (!expanded && !new URLSearchParams(location.hash.slice(1)).has("view")) toggleView()', requiredIn: ['workspace.mjs'], once: true },
@@ -75,7 +128,7 @@ export function nestedAssetRewrites(files, { outer, innerOpenShadow, flowPath })
   if (innerOpenShadow) return rewriteAssets(files, innerRules)
   rewriteAssets(files, outerRules(flowPath))
   const css = files.get('workspace.css')
-  files.set('workspace.css', { ...css, data: css.data + outerToolbarPlacement })
+  files.set('workspace.css', { ...css, data: css.data + outerWorkbenchChrome })
   const ws = files.get('workspace.mjs')
   files.set('workspace.mjs', { ...ws, data: outerOriginHygiene + ws.data })
 }
